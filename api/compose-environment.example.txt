@@ -1,0 +1,11 @@
+Add under the futurebridge-api service's environment section in compose.yml:
+
+  FB_USERNAME_HASH_KEY: ${FB_USERNAME_HASH_KEY:?Set FB_USERNAME_HASH_KEY in the root .env}
+  FB_USERNAME_HASH_KEY_VERSION: ${FB_USERNAME_HASH_KEY_VERSION:-v1}
+  SPI_ENROLLMENT_TOKEN: ${SPI_ENROLLMENT_TOKEN:-}
+  STEN_ADMIN_TOKEN: ${STEN_ADMIN_TOKEN:?Set STEN_ADMIN_TOKEN in the root .env}
+  IDENTITY_BRIDGE_TOKEN: ${IDENTITY_BRIDGE_TOKEN:-}
+
+Generate FB_USERNAME_HASH_KEY independently (e.g. 32 random bytes hex-encoded).
+Keep all secrets private and outside the database.
+The host Docker-log Identity Bridge is deprecated and not required with Add-on 1.121826.313+.

@@ -1,0 +1,72 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.35');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.31');
+
+test('BP and RP manifests are valid and paired properly', () => {
+  const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
+  const rp = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'manifest.json'), 'utf8'));
+  const script = fs.readFileSync(path.join(BP_DIR, 'scripts/main.js'), 'utf8');
+
+  assert.equal(bp.format_version, 2);
+  assert.equal('version' in bp, false);
+  assert.deepEqual(bp.header.version, [1, 0, 27]);
+  assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
+  assert.equal(bp.dependencies.some(d => d.uuid === rp.header.uuid), true);
+
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.27"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.35"/);
+
+  for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
+    const blockDef = JSON.parse(fs.readFileSync(path.join(BP_DIR, `blocks/portal_${color}.json`), 'utf8'));
+    assert.equal(blockDef['minecraft:block'].description.identifier, `futurebridge:portal_${color}`);
+    assert.equal(fs.existsSync(path.join(RP_DIR, `textures/blocks/fb_portal_${color}.png`)), true);
+  }
+});
+
+test('add-on scripts satisfy no-XUID, privacy, playerInteractWithBlock portal fix, Operator Management, gamemode sync, and My API register checks', () => {
+  const script = fs.readFileSync(path.join(BP_DIR, 'scripts/main.js'), 'utf8');
+  const adminUi = fs.readFileSync(path.join(BP_DIR, 'scripts/api-admin-ui.js'), 'utf8');
+
+  assert.equal(/xuid/i.test(script), false);
+  assert.equal(/xuid/i.test(adminUi), false);
+  assert.equal(/console\.\w+\([^)]*player\.name/.test(script), false);
+  assert.equal(/console\.\w+\([^)]*(recoveryCode|currentPin|\.pin\b|password)/i.test(script), false);
+  assert.equal(/console\.\w+\([^)]*(password|apiSessionToken|apiKey)/i.test(adminUi), false);
+
+  // Portal handler MUST use playerInteractWithBlock (beforeEvents.itemUseOn was removed in @minecraft/server 2.0+).
+  assert.equal(script.includes('world.beforeEvents?.itemUseOn'), false);
+  assert.equal(script.includes('world.beforeEvents?.playerInteractWithBlock'), true);
+
+  for (const token of [
+    'transferPlayer', 'kickIfApiDown', 'openStenDashboard', 'futurebridge:stendashboard',
+    'promptPcdOwnerConfirmation', '/v1/pcd/pin/verify', 'autoIfSyncState',
+    'clearAllLocalItems', 'isAutoIsync', 'syncOrigin: "fsync"',
+    'QUARTZ_BLOCK_IDS', 'minecraft:smooth_quartz', 'findTopItemFrame', 'detectQuartzPortal',
+    '/v1/portals/activate', '/v1/portals/lookup', '/v1/portals/unregister',
+    '/v1/ppi/op-management', '/v1/pcd/op-management', 'openMyApiMenu', 'options.bearerToken',
+    'Disable Operator Management', 'Enable Operator Management',
+    'GameMode', 'player.setGameMode', 'restoreExtendedPlayerState', 'readItemFromFrameObject',
+    'frameItemMemory', 'Register Portal Frame Item', 'syncPlayerNameTag',
+    'Join PCD — Choose Mode', 'Join as Contributor', 'Recover PCD Ownership'
+  ]) {
+    assert.equal(script.includes(token), true, `Expected ${token} in main.js`);
+  }
+
+  for (const token of [
+    '/v1/api-admin/status', '/v1/api-admin/register',
+    '/v1/api-admin/login', '/v1/api-admin/summary', '/v1/api-admin/db/freeze',
+    '/v1/api-admin/db/reset', '/v1/api-admin/db/refactor',
+    '/v1/api-admin/ppi/inspect', '/v1/api-admin/ppi/action',
+    '/v1/api-admin/pcd/inspect', '/v1/api-admin/pcd/action',
+    'My API — First-Time Register',
+    'if (pcd.sharingEnabled) form.button("Memberlist")'
+  ]) {
+    assert.equal(adminUi.includes(token), true, `Expected ${token} in api-admin-ui.js`);
+  }
+});

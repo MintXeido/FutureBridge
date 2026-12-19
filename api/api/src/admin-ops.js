@@ -1,0 +1,576 @@
+'use strict';
+
+const { randomUUID, randomBytes } = require('node:crypto');
+const {
+  validUuid,
+  sha256,
+  safeTokenEqual,
+  hashSecret,
+  verifySecret,
+  generateApiKey,
+  generateAdminPassword
+} = require('./identity');
+
+const ADMIN_SESSION_TTL_MS = 30 * 60 * 1000;
+const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
+
+function createAdminOps({
+  pool,
+  sendJson,
+  readJson,
+  bearerToken,
+  hashUsername,
+  verifyPlayerMcUsername,
+  ensurePlayerPcd,
+  auditEvent,
+  runDeletionSweeper,
+  authorizeAnySpiServer
+}) {
+  async function getApiAdminRow(conn = pool) {
+    const [rows] = await conn.query(
+      'SELECT singleton_id, api_username, api_key_hash, api_key_prefix, password_hash, created_at, updated_at FROM fb_api_admin WHERE singleton_id=1 LIMIT 1'
+    );
+    return rows[0] || null;
+  }
+
+  async function verifyAdminPassword(password) {
+    const row = await getApiAdminRow();
+    if (!row || typeof password !== 'string') return false;
+    return verifySecret(password.trim(), row.password_hash);
+  }
+
+  async function issueAdminSession(username) {
+    const token = randomBytes(32).toString('base64url');
+    const expiresAt = Date.now() + ADMIN_SESSION_TTL_MS;
+    await pool.execute(
+      'INSERT INTO fb_api_sessions(token_hash, username, expires_at_ms) VALUES (?,?,?)',
+      [sha256(token), username, expiresAt]
+    );
+    return { token, expiresAt };
+  }
+
+  async function authorizeAdminSession(req) {
+    const token = bearerToken(req);
+    if (!token) return null;
+    const tokenHash = sha256(token);
+    const [rows] = await pool.execute('SELECT username, expires_at_ms FROM fb_api_sessions WHERE token_hash=? LIMIT 1', [tokenHash]);
+    if (!rows.length || Number(rows[0].expires_at_ms) <= Date.now()) return null;
+    return { username: rows[0].username, tokenHash };
+  }
+
+  async function getFreezeMap(conn = pool) {
+    const [rows] = await conn.query('SELECT scope, frozen FROM fb_freeze_state');
+    const map = { PDS: false, PCD: false, PPI: false, SPI: false };
+    for (const r of rows) if (Object.hasOwn(map, r.scope)) map[r.scope] = !!r.frozen;
+    return map;
+  }
+
+  async function isAnyFrozen(conn = pool) {
+    const map = await getFreezeMap(conn);
+    return Object.entries(map).filter(([, v]) => v).map(([k]) => k);
+  }
+
+  async function refactorPlayerId(conn, oldId, newId) {
+    // Re-key all dependent rows inside a transaction with FK checks temporarily paused on this connection.
+    await conn.query('SET FOREIGN_KEY_CHECKS=0');
+    try {
+      await conn.execute('UPDATE fb_ppi SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_identities SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute("UPDATE fb_consents SET subject=? WHERE provider='futurebridge-player' AND subject=?", [newId, oldId]);
+      await conn.execute('UPDATE fb_onboarding SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_pcds SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_pcd_chest SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_pcd_members SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_pcd_ops SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_pcd_cooldowns SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_presence SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_deletion_requests SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_export_tokens SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_state_snapshots SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_server_state SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await conn.execute('UPDATE fb_audit_log SET player_id=? WHERE player_id=?', [newId, oldId]);
+    } finally {
+      await conn.query('SET FOREIGN_KEY_CHECKS=1');
+    }
+  }
+
+  async function refactorPcdId(conn, oldPcdId, newPcdId) {
+    await conn.query('SET FOREIGN_KEY_CHECKS=0');
+    try {
+      await conn.execute('UPDATE fb_pcds SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+      await conn.execute('UPDATE fb_pcd_chest SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+      await conn.execute('UPDATE fb_pcd_members SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+      await conn.execute('UPDATE fb_state_snapshots SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+      await conn.execute('UPDATE fb_audit_log SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+    } finally {
+      await conn.query('SET FOREIGN_KEY_CHECKS=1');
+    }
+  }
+
+  async function handleAdminRoute(req, res, url) {
+    if (!url.pathname.startsWith('/v1/api-admin/')) return false;
+
+    // 0. Check whether permanent API Admin credentials exist in DB (requires enrolled SPI server).
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/status') {
+      const serverAuth = await authorizeAnySpiServer(req);
+      if (!serverAuth) {
+        sendJson(res, 401, { error: 'spi_server_auth_failed', message: 'Enrolled server token required.' });
+        return true;
+      }
+      const row = await getApiAdminRow();
+      if (!row) {
+        sendJson(res, 200, {
+          configured: false,
+          suggestedUsername: 'admin',
+          suggestedPassword: generateAdminPassword()
+        });
+        return true;
+      }
+      sendJson(res, 200, {
+        configured: true,
+        username: row.api_username,
+        apiKeyPrefix: row.api_key_prefix
+      });
+      return true;
+    }
+
+    // 0b. First-time permanent registration (ONLY allowed when fb_api_admin is empty; requires enrolled SPI server).
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/register') {
+      const serverAuth = await authorizeAnySpiServer(req);
+      if (!serverAuth) {
+        sendJson(res, 401, { error: 'spi_server_auth_failed', message: 'Enrolled server token required.' });
+        return true;
+      }
+      const b = await readJson(req);
+      const username = String(b.username || '').trim();
+      const rawPassword = typeof b.password === 'string' && b.password.trim()
+        ? b.password.trim()
+        : generateAdminPassword();
+      if (!/^[A-Za-z0-9_.-]{3,64}$/.test(username)) {
+        sendJson(res, 400, { error: 'invalid_username', message: 'API username must be 3-64 characters (letters, numbers, _, ., -).' });
+        return true;
+      }
+      if (rawPassword.length < 8 || rawPassword.length > 128) {
+        sendJson(res, 400, { error: 'invalid_password', message: 'API password must be 8-128 characters.' });
+        return true;
+      }
+      const apiKey = generateApiKey();
+      const apiKeyPrefix = `${apiKey.slice(0, 10)}...`;
+      const apiKeyHash = sha256(apiKey);
+      const passwordHash = hashSecret(rawPassword);
+      try {
+        await pool.execute(
+          'INSERT INTO fb_api_admin(singleton_id, api_username, api_key_hash, api_key_prefix, password_hash) VALUES (1,?,?,?,?)',
+          [username, apiKeyHash, apiKeyPrefix, passwordHash]
+        );
+      } catch (e) {
+        if (e && (e.code === 'ER_DUP_ENTRY' || e.errno === 1062)) {
+          sendJson(res, 409, {
+            error: 'already_configured',
+            message: 'API credentials are already set. Reset them from the API server terminal if needed.'
+          });
+          return true;
+        }
+        throw e;
+      }
+      const { token, expiresAt } = await issueAdminSession(username);
+      const serverRef = serverAuth.serverId || 'admin';
+      await auditEvent('api_admin_register', 'ok', { serverId: serverAuth.serverId || null });
+      console.log(`[API Admin] First-time credentials registered via server=${serverRef} (keyPrefix=${apiKeyPrefix}).`);
+      sendJson(res, 201, {
+        status: 'registered',
+        username,
+        apiKey,
+        apiKeyPrefix,
+        password: rawPassword,
+        apiSessionToken: token,
+        expiresAt
+      });
+      return true;
+    }
+
+    // 1. Operator API Login (accepts API Username OR API Key + Password, checked against fb_api_admin).
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/login') {
+      const row = await getApiAdminRow();
+      if (!row) {
+        sendJson(res, 409, {
+          error: 'api_admin_not_configured',
+          message: 'API credentials have not been set up yet. Open My API to register.'
+        });
+        return true;
+      }
+      const b = await readJson(req);
+      const identifier = String(b.username || b.apiKey || '').trim();
+      const password = String(b.password || '').trim();
+      const userMatch = safeTokenEqual(identifier.toLowerCase(), String(row.api_username).toLowerCase());
+      const keyMatch = identifier.startsWith('fbk_') && safeTokenEqual(sha256(identifier), row.api_key_hash);
+      const passMatch = verifySecret(password, row.password_hash);
+      if (!identifier || !password || !(userMatch || keyMatch) || !passMatch) {
+        await auditEvent('api_admin_login', 'denied');
+        console.warn('[API Admin] Login denied (credential mismatch).');
+        sendJson(res, 401, { error: 'api_admin_auth_failed', message: 'Invalid API username/key or password.' });
+        return true;
+      }
+      const { token, expiresAt } = await issueAdminSession(row.api_username);
+      await auditEvent('api_admin_login', 'ok');
+      console.log('[API Admin] Login succeeded.');
+      sendJson(res, 200, {
+        status: 'authenticated',
+        username: row.api_username,
+        apiKeyPrefix: row.api_key_prefix,
+        apiSessionToken: token,
+        expiresAt
+      });
+      return true;
+    }
+
+    // All remaining /v1/api-admin/* routes require a valid My API session token!
+    const admin = await authorizeAdminSession(req);
+    if (!admin) {
+      sendJson(res, 401, { error: 'api_admin_session_invalid', message: 'Please log in to My API again.' });
+      return true;
+    }
+
+    // 2. API Summary
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/summary') {
+      const freezes = await getFreezeMap();
+      const [counts] = await pool.query(`
+        SELECT 'ppi' AS k, COUNT(*) AS c FROM fb_ppi
+        UNION ALL SELECT 'pcd', COUNT(*) FROM fb_pcds
+        UNION ALL SELECT 'entries', COUNT(*) FROM fb_pcd_chest
+        UNION ALL SELECT 'pds', COUNT(*) FROM fb_state_snapshots
+        UNION ALL SELECT 'spi', COUNT(*) FROM fb_sten_servers
+        UNION ALL SELECT 'portals', COUNT(*) FROM fb_portals
+      `);
+      const stats = Object.fromEntries(counts.map(r => [r.k, Number(r.c)]));
+      const adminRow = await getApiAdminRow();
+      sendJson(res, 200, { username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes, stats });
+      return true;
+    }
+
+    // 3. Global Freeze / Unfreeze (PDS, PCD, PPI, SPI)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/db/freeze') {
+      const b = await readJson(req);
+      if (!['PDS', 'PCD', 'PPI', 'SPI'].includes(b.scope) || typeof b.frozen !== 'boolean') {
+        sendJson(res, 400, { error: 'Expected scope PDS|PCD|PPI|SPI and boolean frozen' });
+        return true;
+      }
+      await pool.execute(
+        'INSERT INTO fb_freeze_state(scope, frozen) VALUES (?,?) ON DUPLICATE KEY UPDATE frozen=VALUES(frozen)',
+        [b.scope, b.frozen ? 1 : 0]
+      );
+      await auditEvent('api_freeze_toggle', `${b.scope}_${b.frozen ? 'frozen' : 'unfrozen'}`);
+      sendJson(res, 200, { status: 'updated', freezes: await getFreezeMap() });
+      return true;
+    }
+
+    // 4. Reset / Wipe routes (ALWAYS re-prompt and verify API password!)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/db/reset') {
+      const b = await readJson(req);
+      if (!(await verifyAdminPassword(String(b.confirmPassword || '')))) {
+        sendJson(res, 401, { error: 'invalid_api_password', message: 'API password confirmation failed.' });
+        return true;
+      }
+      const action = b.action;
+      if (!['factory', 'pds', 'pcd', 'ppi', 'spi'].includes(action)) {
+        sendJson(res, 400, { error: 'Expected action factory|pds|pcd|ppi|spi' });
+        return true;
+      }
+      const frozenScopes = await isAnyFrozen();
+      if (action === 'factory' && frozenScopes.length) {
+        sendJson(res, 409, { error: 'db_frozen', message: `Unfreeze all categories first (${frozenScopes.join(', ')}).` });
+        return true;
+      }
+      const scopeMap = { pds: 'PDS', pcd: 'PCD', ppi: 'PPI', spi: 'SPI' };
+      if (action !== 'factory' && frozenScopes.includes(scopeMap[action])) {
+        sendJson(res, 409, { error: 'scope_frozen', message: `${scopeMap[action]} is currently frozen.` });
+        return true;
+      }
+      const conn = await pool.getConnection();
+      let requiresRejoin = false;
+      try {
+        await conn.beginTransaction();
+        await conn.query('SET FOREIGN_KEY_CHECKS=0');
+        if (action === 'factory') {
+          for (const t of ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_cooldowns','fb_state_snapshots','fb_server_state','fb_presence','fb_deletion_requests','fb_export_tokens','fb_rate_limits','fb_consents','fb_identities','fb_onboarding','fb_pcds','fb_ppi','fb_portals','fb_sten_servers','fb_audit_log','fb_api_sessions']) {
+            await conn.query(`TRUNCATE TABLE \`${t}\``);
+          }
+          requiresRejoin = true;
+        } else if (action === 'pds') {
+          await conn.query('TRUNCATE TABLE fb_state_snapshots');
+          await conn.query('TRUNCATE TABLE fb_server_state');
+        } else if (action === 'pcd') {
+          await conn.query('TRUNCATE TABLE fb_pcd_chest');
+          await conn.query('TRUNCATE TABLE fb_pcd_members');
+          await conn.query('TRUNCATE TABLE fb_pcd_ops');
+          await conn.query('TRUNCATE TABLE fb_pcds');
+        } else if (action === 'ppi') {
+          for (const t of ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_cooldowns','fb_state_snapshots','fb_server_state','fb_presence','fb_deletion_requests','fb_export_tokens','fb_consents','fb_identities','fb_onboarding','fb_pcds','fb_ppi']) {
+            await conn.query(`TRUNCATE TABLE \`${t}\``);
+          }
+          requiresRejoin = true;
+        } else if (action === 'spi') {
+          await conn.query('TRUNCATE TABLE fb_portals');
+          await conn.query('TRUNCATE TABLE fb_sten_servers');
+          requiresRejoin = true;
+        }
+        await conn.query('SET FOREIGN_KEY_CHECKS=1');
+        await conn.commit();
+      } catch (e) {
+        try { await conn.query('SET FOREIGN_KEY_CHECKS=1'); } catch {}
+        await conn.rollback();
+        throw e;
+      } finally { conn.release(); }
+      await auditEvent(`api_reset_${action}`, 'ok');
+      sendJson(res, 200, { status: 'completed', action, requiresRejoin });
+      return true;
+    }
+
+    // 5. Refactor IDs (blocked if category is frozen!)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/db/refactor') {
+      const b = await readJson(req);
+      const scope = b.scope;
+      if (!['PDS', 'PCD', 'PPI', 'SPI'].includes(scope)) {
+        sendJson(res, 400, { error: 'Expected scope PDS|PCD|PPI|SPI' });
+        return true;
+      }
+      const freezes = await getFreezeMap();
+      if (freezes[scope]) {
+        sendJson(res, 409, { error: 'scope_frozen', message: `${scope} is frozen; unfreeze before refactoring.` });
+        return true;
+      }
+      const conn = await pool.getConnection();
+      let count = 0;
+      let requiresRejoin = false;
+      try {
+        await conn.beginTransaction();
+        if (scope === 'PDS') {
+          const [rows] = await conn.query('SELECT snapshot_id FROM fb_state_snapshots');
+          for (const r of rows) {
+            await conn.execute('UPDATE fb_state_snapshots SET snapshot_id=? WHERE snapshot_id=?', [randomUUID(), r.snapshot_id]);
+            count++;
+          }
+        } else if (scope === 'PCD') {
+          const [rows] = await conn.query('SELECT pcd_id FROM fb_pcds');
+          for (const r of rows) {
+            await refactorPcdId(conn, r.pcd_id, randomUUID());
+            count++;
+          }
+        } else if (scope === 'PPI') {
+          const [rows] = await conn.query('SELECT player_id FROM fb_ppi');
+          for (const r of rows) {
+            await refactorPlayerId(conn, r.player_id, randomUUID());
+            count++;
+          }
+          requiresRejoin = true;
+        } else if (scope === 'SPI') {
+          // Rotate SPI server token hashes (operators re-enroll to obtain fresh tokens).
+          const [rows] = await conn.query('SELECT server_id FROM fb_sten_servers');
+          for (const r of rows) {
+            const newHash = sha256(randomBytes(32).toString('base64url'));
+            await conn.execute("UPDATE fb_sten_servers SET auth_token_hash=?, status='registered' WHERE server_id=?", [newHash, r.server_id]);
+            count++;
+          }
+          requiresRejoin = true;
+        }
+        await conn.commit();
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+      await auditEvent(`api_refactor_${scope}`, `count_${count}`);
+      sendJson(res, 200, { status: 'refactored', scope, count, requiresRejoin });
+      return true;
+    }
+
+    // 6. Manage PPI (requires playerId + MC username AND allow_op_management === 1!)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/ppi/inspect') {
+      const b = await readJson(req);
+      if (!validUuid(b.playerId) || typeof b.username !== 'string' || !b.username.trim()) {
+        sendJson(res, 400, { error: 'Expected playerId and username' });
+        return true;
+      }
+      const [rows] = await pool.execute('SELECT player_id AS playerId, fb_username AS fbUsername, status, frozen, allow_op_management AS allowOp, auto_if_sync AS autoIfSync, created_at AS createdAt FROM fb_ppi WHERE player_id=? LIMIT 1', [b.playerId]);
+      if (!rows.length) { sendJson(res, 404, { error: 'ppi_not_found' }); return true; }
+      const nameOk = await verifyPlayerMcUsername(b.playerId, b.username);
+      if (!nameOk) { sendJson(res, 403, { error: 'username_mismatch', message: 'Player username did not match PPI ID.' }); return true; }
+      if (!rows[0].allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'This player has disabled Allow Operator Management.' }); return true; }
+      sendJson(res, 200, { ppi: { ...rows[0], frozen: !!rows[0].frozen, allowOpManagement: !!rows[0].allowOp, autoIfSync: !!rows[0].autoIfSync } });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/ppi/action') {
+      const b = await readJson(req);
+      if (!validUuid(b.playerId) || !['delete_now', 'delete_grace', 'refactor_id', 'toggle_freeze'].includes(b.action)) {
+        sendJson(res, 400, { error: 'Expected playerId and valid action' });
+        return true;
+      }
+      const [rows] = await pool.execute('SELECT player_id, frozen, allow_op_management FROM fb_ppi WHERE player_id=? LIMIT 1', [b.playerId]);
+      if (!rows.length) { sendJson(res, 404, { error: 'ppi_not_found' }); return true; }
+      if (!rows[0].allow_op_management) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      if (b.action === 'toggle_freeze') {
+        const nextFrozen = !rows[0].frozen;
+        await pool.execute('UPDATE fb_ppi SET frozen=? WHERE player_id=?', [nextFrozen ? 1 : 0, b.playerId]);
+        await auditEvent('api_ppi_freeze', nextFrozen ? 'frozen' : 'unfrozen', { playerId: b.playerId });
+        sendJson(res, 200, { status: 'updated', playerId: b.playerId, frozen: nextFrozen });
+        return true;
+      }
+      if (b.action === 'delete_now') {
+        const now = Date.now();
+        await pool.execute("INSERT INTO fb_deletion_requests(player_id, status, requested_at_ms, scheduled_for_ms) VALUES (?,'pending',?,?) ON DUPLICATE KEY UPDATE status='pending', requested_at_ms=VALUES(requested_at_ms), scheduled_for_ms=VALUES(scheduled_for_ms)", [b.playerId, now, now - 1000]);
+        await runDeletionSweeper();
+        sendJson(res, 200, { status: 'deleted', playerId: b.playerId, requiresRejoin: true });
+        return true;
+      }
+      if (b.action === 'delete_grace') {
+        const now = Date.now();
+        await pool.execute("INSERT INTO fb_deletion_requests(player_id, status, requested_at_ms, scheduled_for_ms) VALUES (?,'pending',?,?) ON DUPLICATE KEY UPDATE status='pending', requested_at_ms=VALUES(requested_at_ms), scheduled_for_ms=VALUES(scheduled_for_ms)", [b.playerId, now, now + DELETION_GRACE_MS]);
+        sendJson(res, 200, { status: 'pending_24h', playerId: b.playerId, scheduledForMs: now + DELETION_GRACE_MS });
+        return true;
+      }
+      if (b.action === 'refactor_id') {
+        if (rows[0].frozen || (await getFreezeMap()).PPI) {
+          sendJson(res, 409, { error: 'ppi_frozen', message: 'Unfreeze PPI before refactoring ID.' });
+          return true;
+        }
+        const newId = randomUUID();
+        const conn = await pool.getConnection();
+        try {
+          await conn.beginTransaction();
+          await refactorPlayerId(conn, b.playerId, newId);
+          await conn.commit();
+        } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+        await auditEvent('api_ppi_refactor', 'ok', { playerId: newId });
+        sendJson(res, 200, { status: 'refactored', oldPlayerId: b.playerId, newPlayerId: newId, requiresRejoin: true });
+        return true;
+      }
+    }
+
+    // 7. Manage PCD (requires pcdId + host FB username AND allow_op_management === 1!)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/pcd/inspect') {
+      const b = await readJson(req);
+      if (!validUuid(b.pcdId) || typeof b.hostFbUsername !== 'string' || !b.hostFbUsername.trim()) {
+        sendJson(res, 400, { error: 'Expected pcdId and hostFbUsername' });
+        return true;
+      }
+      const [rows] = await pool.execute(
+        'SELECT p.pcd_id AS pcdId, p.player_id AS ownerPlayerId, p.pcd_name AS pcdName, p.sharing_enabled AS sharingEnabled, p.frozen, p.allow_op_management AS allowOp, p.status, p.revision, pr.fb_username AS ownerFbUsername FROM fb_pcds p JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_id=? LIMIT 1',
+        [b.pcdId]
+      );
+      if (!rows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      const pcd = rows[0];
+      if (!pcd.ownerFbUsername || pcd.ownerFbUsername.toLowerCase() !== b.hostFbUsername.trim().toLowerCase()) {
+        sendJson(res, 403, { error: 'host_username_mismatch', message: 'Host FutureBridge username did not match PCD owner.' });
+        return true;
+      }
+      if (!pcd.allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'This PCD has disabled Allow Operator Management.' }); return true; }
+      const [entries] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcd.pcdId]);
+      const [members] = await pool.execute('SELECT m.player_id AS playerId, m.status, pr.fb_username AS fbUsername, pr.status AS profileStatus FROM fb_pcd_members m LEFT JOIN fb_ppi pr ON pr.player_id=m.player_id WHERE m.pcd_id=? ORDER BY m.created_at', [pcd.pcdId]);
+      sendJson(res, 200, {
+        pcd: { ...pcd, sharingEnabled: !!pcd.sharingEnabled, frozen: !!pcd.frozen, allowOpManagement: !!pcd.allowOp },
+        entries: entries.map(e => ({ ...e, frozen: !!e.frozen })),
+        blocked: members.filter(m => m.status === 'blocked'),
+        members: [
+          { playerId: pcd.ownerPlayerId, role: 'owner', fbUsername: pcd.ownerFbUsername, profileStatus: 'active' },
+          ...members.filter(m => m.status === 'active').map(m => ({ ...m, role: 'member' }))
+        ]
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/pcd/action') {
+      const b = await readJson(req);
+      if (!validUuid(b.pcdId)) { sendJson(res, 400, { error: 'Expected pcdId' }); return true; }
+      const [rows] = await pool.execute('SELECT pcd_id, player_id, frozen, allow_op_management FROM fb_pcds WHERE pcd_id=? LIMIT 1', [b.pcdId]);
+      if (!rows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      if (!rows[0].allow_op_management) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      const pcd = rows[0];
+      const action = b.action;
+
+      if (action === 'toggle_freeze') {
+        const nextFrozen = !pcd.frozen;
+        await pool.execute('UPDATE fb_pcds SET frozen=? WHERE pcd_id=?', [nextFrozen ? 1 : 0, pcd.pcd_id]);
+        sendJson(res, 200, { status: 'updated', pcdId: pcd.pcd_id, frozen: nextFrozen });
+        return true;
+      }
+      if (action === 'remove_entry') {
+        if (!validUuid(b.entryId)) { sendJson(res, 400, { error: 'Expected entryId' }); return true; }
+        const [del] = await pool.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=? AND entry_id=?', [pcd.pcd_id, b.entryId]);
+        if (!del.affectedRows) { sendJson(res, 404, { error: 'entry_not_found' }); return true; }
+        await pool.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [pcd.pcd_id]);
+        sendJson(res, 200, { status: 'entry_removed', entryId: b.entryId });
+        return true;
+      }
+      if (action === 'toggle_entry_freeze') {
+        if (!validUuid(b.entryId)) { sendJson(res, 400, { error: 'Expected entryId' }); return true; }
+        const [eRows] = await pool.execute('SELECT frozen FROM fb_pcd_chest WHERE pcd_id=? AND entry_id=? LIMIT 1', [pcd.pcd_id, b.entryId]);
+        if (!eRows.length) { sendJson(res, 404, { error: 'entry_not_found' }); return true; }
+        const nextFrozen = !eRows[0].frozen;
+        await pool.execute('UPDATE fb_pcd_chest SET frozen=? WHERE pcd_id=? AND entry_id=?', [nextFrozen ? 1 : 0, pcd.pcd_id, b.entryId]);
+        sendJson(res, 200, { status: 'updated', entryId: b.entryId, frozen: nextFrozen });
+        return true;
+      }
+      if (action === 'block_player' || action === 'unblock_player' || action === 'kick_member' || action === 'add_member' || action === 'transfer_ownership') {
+        if (!validUuid(b.targetPlayerId)) { sendJson(res, 400, { error: 'Expected targetPlayerId' }); return true; }
+        if (action === 'block_player') {
+          await pool.execute("INSERT INTO fb_pcd_members(pcd_id, player_id, role, status) VALUES (?,?,'member','blocked') ON DUPLICATE KEY UPDATE status='blocked'", [pcd.pcd_id, b.targetPlayerId]);
+          await pool.execute("UPDATE fb_pcds SET status='active' WHERE player_id=? AND status='dormant'", [b.targetPlayerId]);
+          sendJson(res, 200, { status: 'blocked', targetPlayerId: b.targetPlayerId });
+          return true;
+        }
+        if (action === 'unblock_player') {
+          await pool.execute("DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id=? AND status='blocked'", [pcd.pcd_id, b.targetPlayerId]);
+          sendJson(res, 200, { status: 'unblocked', targetPlayerId: b.targetPlayerId });
+          return true;
+        }
+        if (action === 'kick_member') {
+          await pool.execute("DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id=? AND status='active'", [pcd.pcd_id, b.targetPlayerId]);
+          await pool.execute("UPDATE fb_pcds SET status='active' WHERE player_id=? AND status='dormant'", [b.targetPlayerId]);
+          sendJson(res, 200, { status: 'kicked', targetPlayerId: b.targetPlayerId });
+          return true;
+        }
+        if (action === 'add_member') {
+          const targetOwn = await ensurePlayerPcd(b.targetPlayerId);
+          await pool.execute("DELETE FROM fb_pcd_members WHERE player_id=? AND status='active'", [b.targetPlayerId]);
+          await pool.execute("INSERT INTO fb_pcd_members(pcd_id, player_id, role, status) VALUES (?,?,'member','active') ON DUPLICATE KEY UPDATE status='active'", [pcd.pcd_id, b.targetPlayerId]);
+          await pool.execute("UPDATE fb_pcds SET status='dormant' WHERE pcd_id=?", [targetOwn.pcdId]);
+          sendJson(res, 200, { status: 'member_added', targetPlayerId: b.targetPlayerId });
+          return true;
+        }
+        if (action === 'transfer_ownership') {
+          if (b.targetPlayerId === pcd.player_id) { sendJson(res, 400, { error: 'already_owner' }); return true; }
+          const conn = await pool.getConnection();
+          try {
+            await conn.beginTransaction();
+            await conn.query('SET FOREIGN_KEY_CHECKS=0');
+            // Swap ownership cleanly: previous owner's slot gets a fresh empty PCD, target's old dormant PCD is replaced.
+            const [targetOld] = await conn.execute('SELECT pcd_id FROM fb_pcds WHERE player_id=? LIMIT 1', [b.targetPlayerId]);
+            if (targetOld.length) {
+              await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [targetOld[0].pcd_id]);
+              await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [targetOld[0].pcd_id]);
+            }
+            await conn.execute('UPDATE fb_pcds SET player_id=?, status=\'active\' WHERE pcd_id=?', [b.targetPlayerId, pcd.pcd_id]);
+            await conn.execute('UPDATE fb_pcd_chest SET player_id=? WHERE pcd_id=?', [b.targetPlayerId, pcd.pcd_id]);
+            await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id=?', [pcd.pcd_id, b.targetPlayerId]);
+            const newOwnerPcd = randomUUID();
+            await conn.execute("INSERT INTO fb_pcds(pcd_id, player_id, status, revision) VALUES (?,?,'active',0)", [newOwnerPcd, pcd.player_id]);
+            await conn.query('SET FOREIGN_KEY_CHECKS=1');
+            await conn.commit();
+          } catch (e) {
+            try { await conn.query('SET FOREIGN_KEY_CHECKS=1'); } catch {}
+            await conn.rollback();
+            throw e;
+          } finally { conn.release(); }
+          await auditEvent('api_pcd_ownership_transfer', 'ok', { pcdId: pcd.pcd_id, playerId: b.targetPlayerId });
+          sendJson(res, 200, { status: 'ownership_transferred', pcdId: pcd.pcd_id, newOwnerPlayerId: b.targetPlayerId });
+          return true;
+        }
+      }
+      sendJson(res, 400, { error: 'invalid_pcd_action' });
+      return true;
+    }
+
+    sendJson(res, 404, { error: 'Not found' });
+    return true;
+  }
+
+  return { handleAdminRoute, getFreezeMap };
+}
+
+module.exports = { createAdminOps };

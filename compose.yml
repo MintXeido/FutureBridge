@@ -1,0 +1,116 @@
+services:
+  futurebridge-mariadb:
+    image: mariadb:11.4
+    container_name: futurebridge-mariadb
+    restart: unless-stopped
+    ports:
+        - "127.0.0.1:3306:3306"
+    environment:
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-futurebridge}
+      MARIADB_USER: ${MARIADB_USER:-futurebridge}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in the root .env}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in the root .env}
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks:
+      - futurebridge
+
+  futurebridge-api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: futurebridge-api
+    restart: unless-stopped
+    depends_on:
+      futurebridge-mariadb:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      DB_HOST: futurebridge-mariadb
+      DB_PORT: 3306
+      DB_NAME: ${MARIADB_DATABASE:-futurebridge}
+      DB_USER: ${MARIADB_USER:-futurebridge}
+      DB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in the root .env}
+      IDENTITY_BRIDGE_TOKEN: ${IDENTITY_BRIDGE_TOKEN:?Set IDENTITY_BRIDGE_TOKEN in the root .env}
+      FB_USERNAME_HASH_KEY: ${FB_USERNAME_HASH_KEY:?Set FB_USERNAME_HASH_KEY in the root .env}
+      FB_USERNAME_HASH_KEY_VERSION: ${FB_USERNAME_HASH_KEY_VERSION:-v1}
+      FB_API_ADMIN_USER: ${FB_API_ADMIN_USER:-admin}
+      FB_API_ADMIN_PASSWORD: ${FB_API_ADMIN_PASSWORD:-}
+      STEN_ADMIN_TOKEN: ${STEN_ADMIN_TOKEN:?Set STEN_ADMIN_TOKEN in the root .env}
+      SPI_ENROLLMENT_TOKEN: ${SPI_ENROLLMENT_TOKEN:-}
+      LEGACY_DATA_FILE: /data/snapshots.json
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    networks:
+      - futurebridge
+
+  futurebridge-cocoa:
+    image: itzg/minecraft-bedrock-server:latest
+    platform: linux/amd64
+    container_name: futurebridge-cocoa
+    restart: unless-stopped
+    environment:
+      EULA: "TRUE"
+      SERVER_NAME: "FutureBridge Cocoa Mock"
+      LEVEL_NAME: "CocoaMock"
+      GAMEMODE: survival
+      DIFFICULTY: normal
+      SERVER_PORT: "19132"
+      SERVER_UDP_PORTS: "${LAN_IP}:19140-19155:19140-19155"
+      MAX_PLAYERS: "5"
+      ALLOW_LIST: "false"
+      CONTENT_LOG_CONSOLE_OUTPUT_ENABLED: "true"
+      CONTENT_LOG_LEVEL: "verbose"
+      ALLOW_CHEATS: "true"
+    ports:
+      - "19132:19132/tcp"
+      - "19140-19155:19140-19155/udp"
+    volumes:
+      - ./minecraft/cocoa:/data
+    networks:
+      - futurebridge
+    stdin_open: true
+    tty: true
+
+  futurebridge-gildma:
+    image: itzg/minecraft-bedrock-server:latest
+    platform: linux/amd64
+    container_name: futurebridge-gildma
+    restart: unless-stopped
+    environment:
+      EULA: "TRUE"
+      SERVER_NAME: "FutureBridge Gildma Mock"
+      LEVEL_NAME: "GildmaMock"
+      GAMEMODE: survival
+      DIFFICULTY: normal
+      SERVER_PORT: "19132"
+      SERVER_UDP_PORTS: "${LAN_IP}:19160-19175:19140-19155"
+      MAX_PLAYERS: "5"
+      ALLOW_LIST: "false"
+      CONTENT_LOG_CONSOLE_OUTPUT_ENABLED: "true"
+      CONTENT_LOG_LEVEL: "verbose"
+      ALLOW_CHEATS: "true"
+    ports:
+      - "19133:19132/tcp"
+      - "19160-19175:19140-19155/udp"
+    volumes:
+      - ./minecraft/gildma:/data
+    networks:
+      - futurebridge
+    stdin_open: true
+    tty: true
+
+networks:
+  futurebridge:
+    name: futurebridge
+    driver: bridge
+
+volumes:
+  mariadb_data:

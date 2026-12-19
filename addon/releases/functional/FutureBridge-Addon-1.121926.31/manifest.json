@@ -1,0 +1,31 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "FutureBridge Add-on",
+    "description": "Consent onboarding, /pendashboard, /stendashboard, IF-Sync, Portals, and PCD (no XUID)",
+    "uuid": "7d839e7c-7c37-47b0-9ed0-1fce6e9d07c2",
+    "version": [1, 0, 23],
+    "min_engine_version": [1, 26, 0]
+  },
+  "modules": [
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "02e8acb6-4516-44c8-8dbe-117e93e85a91",
+      "version": [1, 0, 0],
+      "entry": "scripts/main.js"
+    },
+    {
+      "type": "data",
+      "uuid": "a9b8c7d6-e5f4-4321-8765-1234567890ab",
+      "version": [1, 0, 0]
+    }
+  ],
+  "dependencies": [
+    { "module_name": "@minecraft/server", "version": "2.11.0" },
+    { "module_name": "@minecraft/server-net", "version": "1.0.0-beta" },
+    { "module_name": "@minecraft/server-ui", "version": "2.0.0" },
+    { "module_name": "@minecraft/server-admin", "version": "1.0.0-beta" },
+    { "uuid": "f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01", "version": [1, 0, 0] }
+  ]
+}

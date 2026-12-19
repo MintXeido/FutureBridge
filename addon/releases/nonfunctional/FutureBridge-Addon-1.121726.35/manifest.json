@@ -1,0 +1,41 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "FutureBridge Snapshot Test",
+    "description": "Development-only snapshot round-trip, version diagnostics, and guarded manual restoration test using stable custom commands.",
+    "uuid": "7d839e7c-7c37-47b0-9ed0-1fce6e9d07c2",
+    "version": [
+      1,
+      0,
+      9
+    ],
+    "min_engine_version": [
+      1,
+      26,
+      0
+    ]
+  },
+  "modules": [
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "02e8acb6-4516-44c8-8dbe-117e93e85a91",
+      "version": [
+        1,
+        0,
+        0
+      ],
+      "entry": "scripts/main.js"
+    }
+  ],
+  "dependencies": [
+    {
+      "module_name": "@minecraft/server",
+      "version": "2.11.0"
+    },
+    {
+      "module_name": "@minecraft/server-net",
+      "version": "1.0.0-beta"
+    }
+  ]
+}

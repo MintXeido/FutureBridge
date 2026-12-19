@@ -1,0 +1,319 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID, createHash } = require('node:crypto');
+
+const RUN_LIVE = process.env.FB_INTEGRATION_TEST === '1';
+const API_BASE = (process.env.FB_API_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+
+function loadEnv() {
+  const map = {};
+  for (const line of fs.readFileSync(path.resolve(__dirname, '../.env'), 'utf8').split(/\r?\n/)) {
+    const idx = line.indexOf('=');
+    if (idx > 0 && !line.trim().startsWith('#')) map[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+  }
+  return map;
+}
+
+function sql(query) {
+  const singleLine = query.replace(/\s+/g, ' ').trim();
+  return execFileSync('docker', [
+    'exec', 'futurebridge-mariadb', 'sh', '-c',
+    `mariadb -N -B -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE" -e '${singleLine.replace(/'/g, "'\\''")}'`
+  ], { encoding: 'utf8' }).trim();
+}
+
+async function req(pathname, method = 'GET', body = undefined, token = undefined) {
+  const headers = { Accept: 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API_BASE}${pathname}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch { json = { raw: text }; }
+  return { status: res.status, json };
+}
+
+test('live API + MariaDB 0.8.2 recover redesign, join modes, contributor separation, displayHostUsername, IF-Sync, and portals suite', { skip: !RUN_LIVE }, async () => {
+  const env = loadEnv();
+  const suffix = randomUUID().slice(0, 8);
+  const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
+  const hostRaw = `Host_${suffix}`;
+  const hostFb = `fb_host_${suffix}`;
+  const memRaw = `Mem_${suffix}`;
+  const memFb = `fb_mem_${suffix}`;
+  const pcdName = `Vault_${suffix}`;
+  const pattern = `minecraft:test_gem_${suffix}`;
+  const createdPlayerIds = [];
+  const createdPcdIds = [];
+  let adminToken = '';
+  let adminWasEmpty = false;
+
+  try {
+    // 1. Health check reports 0.8.2.
+    const health = await req('/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.version, '0.8.2');
+
+    // 2. DB cleanup & fb_ prefix verification.
+    const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
+    for (const t of tables) assert.equal(t.startsWith('fb_'), true, `Table ${t} must have fb_ prefix`);
+    assert.equal(tables.includes('fb_api_admin'), true);
+    assert.equal(tables.includes('fb_api_sessions'), true);
+    assert.equal(tables.includes('fb_freeze_state'), true);
+    assert.equal(tables.includes('legacy_snapshots'), false);
+    const migs = sql('SELECT migration_key FROM fb_migrations').split('\n');
+    assert.equal(migs.includes('op-management-and-admin-v1'), true);
+    assert.equal(migs.includes('api-admin-db-credentials-v1'), true);
+    assert.equal(migs.includes('pcd-join-modes-and-recover-v2'), true);
+    assert.equal(migs.includes('snapshots-json-to-mariadb-v1'), false);
+
+    // 3. Enroll 3 test servers & configure endpoints.
+    const tA = (await req('/v1/spi/register', 'POST', { serverId: sA, serverName: 'Server A', enrollmentToken: env.SPI_ENROLLMENT_TOKEN })).json.serverToken;
+    const tB = (await req('/v1/spi/register', 'POST', { serverId: sB, serverName: 'Server B', enrollmentToken: env.SPI_ENROLLMENT_TOKEN })).json.serverToken;
+    const tC = (await req('/v1/spi/register', 'POST', { serverId: sC, serverName: 'Server C', enrollmentToken: env.SPI_ENROLLMENT_TOKEN })).json.serverToken;
+    assert.equal((await req('/v1/sten/servers/endpoint', 'POST', { serverId: sA, transferHost: '127.0.0.1', transferPort: 19132 }, tA)).status, 200);
+    assert.equal((await req('/v1/sten/servers/endpoint', 'POST', { serverId: sB, transferHost: '127.0.0.1', transferPort: 19133 }, tB)).status, 200);
+
+    // 4. Server offline status detection (>90s stale heartbeat -> offline).
+    sql(`UPDATE fb_sten_servers SET status='online', last_seen_at=DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL 120 SECOND) WHERE server_id='${sC}'`);
+    const stenSum = await req(`/v1/stendashboard/summary?serverId=${sA}`, 'GET', undefined, tA);
+    assert.equal(stenSum.status, 200);
+    assert.equal(stenSum.json.servers.find(s => s.serverId === sC).status, 'offline');
+
+    // 5. Onboard Host and Member.
+    const sid = (await req('/v1/onboarding/observe', 'POST', { name: hostRaw, serverId: sA }, tA)).json.sessionId;
+    const docs = (await req(`/v1/consent/status?sessionId=${sid}&serverId=${sA}`, 'GET', undefined, tA)).json.documents;
+    const mand = docs.find(d => d.mandatory);
+    const acc = await req('/v1/consent/accept', 'POST', { sessionId: sid, serverId: sA, documentKey: mand.documentKey, version: mand.version, accepted: true }, tA);
+    let hostId = acc.json.identity.playerId;
+    const hostPcdId = acc.json.identity.pcdId;
+    createdPlayerIds.push(hostId);
+    createdPcdIds.push(hostPcdId);
+
+    const memSid = (await req('/v1/onboarding/observe', 'POST', { name: memRaw, serverId: sA }, tA)).json.sessionId;
+    const memAcc = await req('/v1/consent/accept', 'POST', { sessionId: memSid, serverId: sA, documentKey: mand.documentKey, version: mand.version, accepted: true }, tA);
+    const memId = memAcc.json.identity.playerId;
+    createdPlayerIds.push(memId);
+    createdPcdIds.push(memAcc.json.identity.pcdId);
+
+    // Set FB usernames & Quick Setup.
+    assert.equal((await req('/v1/ppi/username', 'POST', { sessionId: sid, serverId: sA, fbUsername: hostFb, confirmUsername: hostRaw }, tA)).status, 200);
+    assert.equal((await req('/v1/ppi/username', 'POST', { sessionId: memSid, serverId: sA, fbUsername: memFb, confirmUsername: memRaw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/setup', 'POST', { playerId: hostId, pcdName, pin: '0123' }, tA)).status, 201);
+    const hostSetupInfo = await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: hostId, currentPin: '0123', confirmHostUsername: hostRaw }, tA);
+    assert.equal(hostSetupInfo.status, 200);
+    const hostRecCode = hostSetupInfo.json.recoveryCode;
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
+
+    // 6. Auto IF-Sync deduplication: repeated syncOrigin:'fsync' replaces prior fsync entries, preserves manual entries.
+    const manualMerge = await req(`/v1/chests/${hostId}/merge`, 'POST', {
+      operationId: `man-${suffix}`,
+      syncOrigin: 'manual',
+      state: { inventory: [{ typeId: 'minecraft:diamond', amount: 1, slot: 0 }], equipment: [] }
+    }, tA);
+    assert.equal(manualMerge.status, 201);
+
+    const fsync1 = await req(`/v1/chests/${hostId}/merge`, 'POST', {
+      operationId: `fs1-${suffix}`,
+      syncOrigin: 'fsync',
+      state: { inventory: [{ typeId: 'minecraft:apple', amount: 5, slot: 1 }, { typeId: 'minecraft:bread', amount: 2, slot: 2 }], equipment: [] }
+    }, tA);
+    assert.equal(fsync1.status, 201);
+
+    const fsync2 = await req(`/v1/chests/${hostId}/merge`, 'POST', {
+      operationId: `fs2-${suffix}`,
+      syncOrigin: 'fsync',
+      state: { inventory: [{ typeId: 'minecraft:apple', amount: 6, slot: 1 }], equipment: [] }
+    }, tA);
+    assert.equal(fsync2.status, 201);
+
+    const chestAfter = await req(`/v1/chests/${hostId}`, 'GET', undefined, tA);
+    assert.equal(chestAfter.status, 200);
+    assert.equal(chestAfter.json.entries.length, 2, '1 manual + 1 latest fsync entry (old fsync replaced!)');
+    const fsyncEntry = chestAfter.json.entries.find(e => e.syncOrigin === 'fsync');
+    assert.equal(fsyncEntry.record.amount, 6);
+    const manualEntry = chestAfter.json.entries.find(e => e.syncOrigin === 'manual');
+    assert.equal(manualEntry.record.typeId, 'minecraft:diamond');
+
+    // 7. Allow Operator Management defaults to false (opt-in privacy).
+    const sumDefault = await req(`/v1/pendashboard/summary?sessionId=${sid}&serverId=${sA}`, 'GET', undefined, tA);
+    assert.equal(sumDefault.json.allowOpManagement, false);
+    assert.equal(sumDefault.json.ownPcd.allowOpManagement, false);
+
+    // 8. My API DB-backed registration (only if empty) OR status/session check (preserving existing admin row).
+    const adminUser = `admin_${suffix}`;
+    const adminPass = `Pass_${suffix}_!23`;
+    adminWasEmpty = sql('SELECT COUNT(*) FROM fb_api_admin') === '0';
+    if (adminWasEmpty) {
+      const st0 = await req('/v1/api-admin/status', 'GET', undefined, tA);
+      assert.equal(st0.status, 200);
+      assert.equal(st0.json.configured, false);
+      assert.ok(st0.json.suggestedPassword && st0.json.suggestedPassword.length >= 12);
+
+      const reg = await req('/v1/api-admin/register', 'POST', { username: adminUser, password: adminPass }, tA);
+      assert.equal(reg.status, 201);
+      assert.match(reg.json.apiKey, /^fbk_[a-f0-9]{32}$/);
+      const regApiKey = reg.json.apiKey;
+
+      assert.equal((await req('/v1/api-admin/register', 'POST', { username: 'hacker', password: 'Password123!' }, tA)).status, 409);
+
+      const st1 = await req('/v1/api-admin/status', 'GET', undefined, tA);
+      assert.equal(st1.json.configured, true);
+      assert.equal(st1.json.username, adminUser);
+      assert.equal('password' in st1.json, false);
+
+      assert.equal((await req('/v1/api-admin/login', 'POST', { username: adminUser, password: 'wrong' })).status, 401);
+      assert.equal((await req('/v1/api-admin/login', 'POST', { username: adminUser, password: adminPass })).status, 200);
+      const loginByKey = await req('/v1/api-admin/login', 'POST', { username: regApiKey, password: adminPass });
+      assert.equal(loginByKey.status, 200);
+      adminToken = loginByKey.json.apiSessionToken;
+    } else {
+      const st = await req('/v1/api-admin/status', 'GET', undefined, tA);
+      assert.equal(st.status, 200);
+      assert.equal(st.json.configured, true);
+      assert.equal('password' in st.json, false);
+      // Permanent lock enforced against overwrite.
+      assert.equal((await req('/v1/api-admin/register', 'POST', { username: 'hacker', password: 'Password123!' }, tA)).status, 409);
+      adminToken = `test_sess_${randomUUID()}`;
+      const th = createHash('sha256').update(adminToken).digest('hex');
+      sql(`INSERT INTO fb_api_sessions(token_hash, username, expires_at_ms) VALUES ('${th}', 'integration_test', ${Date.now() + 60000})`);
+    }
+
+    const aSum = await req('/v1/api-admin/summary', 'GET', undefined, adminToken);
+    assert.equal(aSum.status, 200);
+    assert.equal(aSum.json.freezes.PCD, false);
+    assert.ok(aSum.json.apiKeyPrefix);
+
+    // Wrong password rejected on DB reset.
+    assert.equal((await req('/v1/api-admin/db/reset', 'POST', { action: 'pds', confirmPassword: 'wrong' }, adminToken)).status, 401);
+
+    // Global freeze blocks refactor (always unfreeze in finally/right after).
+    assert.equal((await req('/v1/api-admin/db/freeze', 'POST', { scope: 'PCD', frozen: true }, adminToken)).status, 200);
+    try {
+      assert.equal((await req('/v1/api-admin/db/refactor', 'POST', { scope: 'PCD' }, adminToken)).status, 409);
+      if (adminWasEmpty) {
+        assert.equal((await req('/v1/api-admin/db/reset', 'POST', { action: 'factory', confirmPassword: adminPass }, adminToken)).status, 409);
+      }
+    } finally {
+      await req('/v1/api-admin/db/freeze', 'POST', { scope: 'PCD', frozen: false }, adminToken);
+    }
+
+    // 9. Manage PPI & PCD denied while allowOpManagement is disabled.
+    assert.equal((await req('/v1/api-admin/ppi/inspect', 'POST', { playerId: hostId, username: hostRaw }, adminToken)).status, 403);
+    assert.equal((await req('/v1/api-admin/pcd/inspect', 'POST', { pcdId: hostPcdId, hostFbUsername: hostFb }, adminToken)).status, 403);
+
+    // Enable allowOpManagement on PPI & PCD (requires confirmations).
+    assert.equal((await req('/v1/ppi/op-management', 'POST', { sessionId: sid, serverId: sA, enabled: true, confirmUsername: 'WrongName' }, tA)).status, 403);
+    assert.equal((await req('/v1/ppi/op-management', 'POST', { sessionId: sid, serverId: sA, enabled: true, confirmUsername: hostRaw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: 'Wrong' }, tA)).status, 403);
+    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
+
+    // Now Manage PPI inspect + freeze + refactor_id work!
+    assert.equal((await req('/v1/api-admin/ppi/inspect', 'POST', { playerId: hostId, username: hostRaw }, adminToken)).status, 200);
+    assert.equal((await req('/v1/api-admin/ppi/action', 'POST', { playerId: hostId, action: 'toggle_freeze' }, adminToken)).json.frozen, true);
+    assert.equal((await req(`/v1/chests/${hostId}/merge`, 'POST', { operationId: `frz-${suffix}`, state: { inventory: [], equipment: [] } }, tA)).status, 423);
+    assert.equal((await req('/v1/api-admin/ppi/action', 'POST', { playerId: hostId, action: 'toggle_freeze' }, adminToken)).json.frozen, false);
+
+    // Refactor single PPI ID preserves FKs cleanly.
+    const refac = await req('/v1/api-admin/ppi/action', 'POST', { playerId: hostId, action: 'refactor_id' }, adminToken);
+    assert.equal(refac.status, 200);
+    assert.equal(refac.json.requiresRejoin, true);
+    const oldHostId = hostId;
+    hostId = refac.json.newPlayerId;
+    createdPlayerIds.push(hostId);
+    assert.notEqual(hostId, oldHostId);
+
+    // 10. Manage PCD: inspect, entry freeze blocks claim (423), blocklist, memberlist.
+    const pcdIns = await req('/v1/api-admin/pcd/inspect', 'POST', { pcdId: hostPcdId, hostFbUsername: hostFb }, adminToken);
+    assert.equal(pcdIns.status, 200);
+    assert.equal(pcdIns.json.entries.length, 2);
+
+    const ef = await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'toggle_entry_freeze', entryId: manualEntry.entryId }, adminToken);
+    assert.equal(ef.json.frozen, true);
+    assert.equal((await req(`/v1/chests/${hostId}/entries/${manualEntry.entryId}/claim`, 'POST', { claimant: sA, leaseMs: 10000 }, tA)).status, 423);
+    await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'toggle_entry_freeze', entryId: manualEntry.entryId }, adminToken);
+
+    // Add member -> member's own PCD goes dormant -> kick -> active again.
+    assert.equal((await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'add_member', targetPlayerId: memId }, adminToken)).status, 200);
+    assert.equal(sql(`SELECT status FROM fb_pcds WHERE player_id='${memId}'`), 'dormant');
+    assert.equal((await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'kick_member', targetPlayerId: memId }, adminToken)).status, 200);
+    assert.equal(sql(`SELECT status FROM fb_pcds WHERE player_id='${memId}'`), 'active');
+
+    // Block + unblock.
+    assert.equal((await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'block_player', targetPlayerId: memId }, adminToken)).status, 200);
+    assert.equal((await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'unblock_player', targetPlayerId: memId }, adminToken)).status, 200);
+
+    // Remove entry.
+    assert.equal((await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'remove_entry', entryId: fsyncEntry.entryId }, adminToken)).status, 200);
+
+    // 11. Portal lifecycle.
+    const p1 = await req('/v1/portals/activate', 'POST', { serverId: sA, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1, axis: 'x', patternKey: pattern }, tA);
+    assert.equal(p1.json.active, false);
+    const p2 = await req('/v1/portals/activate', 'POST', { serverId: sB, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10, axis: 'z', patternKey: pattern }, tB);
+    assert.equal(p2.json.active, true);
+    assert.equal(p2.json.colorKey, p1.json.colorKey);
+    const p3 = await req('/v1/portals/activate', 'POST', { serverId: sC, dimensionId: 'minecraft:overworld', originX: 20, originY: 64, originZ: 20, axis: 'x', patternKey: pattern }, tC);
+    assert.equal(p3.status, 409);
+
+    // 12. 0.8.2 Join modes (dormant / contributor / merge), displayHostUsername, and recover ownership reclaim.
+    // Give member a configured PCD with sharing enabled and 1 item.
+    assert.equal((await req('/v1/pcd/setup', 'POST', { playerId: memId, pcdName: `MemV_${suffix}`, pin: '4567' }, tA)).status, 201);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: memId, enabled: true, currentPin: '4567', confirmHostUsername: memRaw }, tA)).status, 200);
+    assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `memi-${suffix}`, syncOrigin: 'manual', state: { inventory: [{ typeId: 'minecraft:gold_ingot', amount: 3, slot: 0 }], equipment: [] } }, tA)).status, 201);
+
+    // 12a. Join as contributor -> own sharing disabled while dormant, item tagged, displayHostUsername = hostFb.
+    const jCont = await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123', joinMode: 'contributor' }, tA);
+    assert.equal(jCont.status, 200);
+    assert.equal(jCont.json.movedEntries, 1);
+    assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '0');
+    const memSumIn = await req(`/v1/pendashboard/summary?sessionId=${memSid}&serverId=${sA}`, 'GET', undefined, tA);
+    assert.equal(memSumIn.json.displayHostUsername, hostFb);
+
+    // Leave returns contributed entry AND restores own sharing_enabled=1!
+    const lCont = await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA);
+    assert.equal(lCont.status, 200);
+    assert.equal(lCont.json.returnedEntries, 1);
+    assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '1');
+    const memChestBack = await req(`/v1/chests/${memId}`, 'GET', undefined, tA);
+    assert.equal(memChestBack.json.entries.some(e => e.record.typeId === 'minecraft:gold_ingot'), true);
+
+    // 12b. Join dormant -> own sharing disabled, restored on leave.
+    assert.equal((await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123', joinMode: 'dormant' }, tA)).status, 200);
+    assert.equal(sql(`SELECT status FROM fb_pcds WHERE player_id='${memId}'`), 'dormant');
+    assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '0');
+    assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA)).status, 200);
+    assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '1');
+
+    // 12c. Join merge -> entry moves permanently into host PCD with contributed_by_player_id=NULL.
+    const jMerge = await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123', joinMode: 'merge' }, tA);
+    assert.equal(jMerge.status, 200);
+    assert.equal(jMerge.json.movedEntries, 1);
+    assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA)).json.returnedEntries, 0);
+    const hostChestAfterMerge = await req(`/v1/chests/${hostId}`, 'GET', undefined, tA);
+    assert.equal(hostChestAfterMerge.json.entries.some(e => e.record.typeId === 'minecraft:gold_ingot' && e.contributedByPlayerId === null), true);
+
+    // 12d. Recover redesigned: recoveryCode + fbUsername + pcdName reclaims ownership & kicks previous owner!
+    assert.equal((await req('/v1/pcd/recover', 'POST', { sessionId: memSid, serverId: sA, recoveryCode: 'FB-XXXX-XXXX-XXXX', fbUsername: hostFb, pcdName }, tA)).status, 401);
+    const rec = await req('/v1/pcd/recover', 'POST', { sessionId: memSid, serverId: sA, recoveryCode: hostRecCode, fbUsername: hostFb, pcdName }, tA);
+    assert.equal(rec.status, 200);
+    assert.equal(rec.json.kickedPreviousOwner, true);
+    assert.equal(rec.json.playerId, memId);
+    assert.equal(sql(`SELECT player_id FROM fb_pcds WHERE pcd_id='${hostPcdId}'`), memId);
+    // Track replacement PCDs created during recovery for clean teardown.
+    const extraPcds = sql(`SELECT pcd_id FROM fb_pcds WHERE player_id IN ('${hostId}','${memId}')`).split('\n').filter(Boolean);
+    for (const pid of extraPcds) if (!createdPcdIds.includes(pid)) createdPcdIds.push(pid);
+  } finally {
+    sql(`DELETE FROM fb_portals WHERE pattern_key='${pattern}';`);
+    for (const id of createdPlayerIds) {
+      sql(`DELETE FROM fb_export_tokens WHERE player_id='${id}'; DELETE FROM fb_deletion_requests WHERE player_id='${id}'; DELETE FROM fb_state_snapshots WHERE player_id='${id}'; DELETE FROM fb_server_state WHERE player_id='${id}'; DELETE FROM fb_pcd_members WHERE player_id='${id}'; DELETE FROM fb_pcd_chest WHERE player_id='${id}'; DELETE FROM fb_pcd_ops WHERE player_id='${id}'; DELETE FROM fb_pcd_cooldowns WHERE player_id='${id}'; DELETE FROM fb_presence WHERE player_id='${id}'; DELETE FROM fb_consents WHERE provider='futurebridge-player' AND subject='${id}'; DELETE FROM fb_identities WHERE player_id='${id}'; DELETE FROM fb_rate_limits WHERE scope_key LIKE '%${id}%'; DELETE FROM fb_audit_log WHERE player_id='${id}';`);
+    }
+    for (const pcdId of createdPcdIds) sql(`DELETE FROM fb_pcds WHERE pcd_id='${pcdId}';`);
+    for (const id of createdPlayerIds) sql(`DELETE FROM fb_ppi WHERE player_id='${id}';`);
+    sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions;${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
+  }
+});

@@ -1,0 +1,183 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const {
+  normalizeUsername,
+  hashUsername,
+  unifiedUsernameSubject,
+  serverScopedSubject,
+  validId,
+  validUuid,
+  validPin,
+  validPcdName,
+  validFbUsername,
+  hashPin,
+  verifyPin,
+  generateRecoveryCode,
+  hashRecoveryCode,
+  verifyRecoveryCode,
+  generateExportToken,
+  hashSecret,
+  verifySecret,
+  generateApiKey,
+  generateAdminPassword,
+  PORTAL_COLORS,
+  portalColorKey,
+  sha256,
+  safeTokenEqual,
+  hasXuidField,
+  stripRawPlayerName
+} = require('../api/api/src/identity');
+
+const KEY_A = 'test-hmac-key-alpha-0123456789abcdef';
+const KEY_B = 'test-hmac-key-beta-fedcba9876543210';
+
+test('normalizeUsername trims, NFC-normalizes, and lowercases while preserving internal spaces', () => {
+  assert.equal(normalizeUsername('  Steve  '), 'steve');
+  assert.equal(normalizeUsername('Cool Player'), 'cool player');
+  assert.equal(normalizeUsername('e\u0301'), '\u00e9');
+  assert.throws(() => normalizeUsername(''), RangeError);
+  assert.throws(() => normalizeUsername('   '), RangeError);
+  assert.throws(() => normalizeUsername('a'.repeat(81)), RangeError);
+  assert.throws(() => normalizeUsername(12345), TypeError);
+});
+
+test('hashUsername uses keyed HMAC-SHA-256 and never matches unkeyed SHA-256', () => {
+  const h1 = hashUsername('TestPlayer', KEY_A);
+  const h2 = hashUsername('  testplayer  ', KEY_A);
+  assert.equal(h1, h2);
+  assert.match(h1, /^[a-f0-9]{64}$/);
+
+  const unkeyed = createHash('sha256').update('testplayer', 'utf8').digest('hex');
+  assert.notEqual(h1, unkeyed);
+
+  const hOtherKey = hashUsername('TestPlayer', KEY_B);
+  assert.notEqual(h1, hOtherKey);
+
+  assert.throws(() => hashUsername('TestPlayer', ''), /FB_USERNAME_HASH_KEY/);
+  assert.throws(() => hashUsername('TestPlayer', undefined), /FB_USERNAME_HASH_KEY/);
+});
+
+test('unifiedUsernameSubject produces server-independent HMAC subject', () => {
+  const digest = hashUsername('SameName', KEY_A);
+  assert.equal(unifiedUsernameSubject(digest), digest.toLowerCase());
+  assert.throws(() => unifiedUsernameSubject('not-a-digest'), RangeError);
+});
+
+test('serverScopedSubject isolates same username across servers', () => {
+  const digest = hashUsername('SameName', KEY_A);
+  const cocoa = serverScopedSubject('CocoaSMP', digest);
+  const gildma = serverScopedSubject('Gildma', digest);
+  assert.notEqual(cocoa, gildma);
+  assert.equal(cocoa, `CocoaSMP:${digest}`);
+  assert.equal(gildma, `Gildma:${digest}`);
+  assert.throws(() => serverScopedSubject('bad server!', digest), RangeError);
+  assert.throws(() => serverScopedSubject('CocoaSMP', 'not-a-digest'), RangeError);
+});
+
+test('validId and validUuid enforce expected formats', () => {
+  assert.equal(validId('CocoaSMP'), true);
+  assert.equal(validId('server_1-test'), true);
+  assert.equal(validId('bad id'), false);
+  assert.equal(validId(''), false);
+
+  assert.equal(validUuid('7d839e7c-7c37-47b0-9ed0-1fce6e9d07c2'), true);
+  assert.equal(validUuid('2535412345678901'), false);
+  assert.equal(validUuid('not-a-uuid'), false);
+});
+
+test('safeTokenEqual and sha256 work properly', () => {
+  assert.equal(safeTokenEqual('secret', 'secret'), true);
+  assert.equal(safeTokenEqual('secret', 'secreT'), false);
+  assert.equal(safeTokenEqual('short', 'much-longer'), false);
+  assert.equal(safeTokenEqual('', ''), false);
+  assert.match(sha256('token'), /^[a-f0-9]{64}$/);
+});
+
+test('hasXuidField detects xuid case-insensitively', () => {
+  assert.equal(hasXuidField({ name: 'a', xuid: '12345' }), true);
+  assert.equal(hasXuidField({ name: 'a', XUID: '12345' }), true);
+  assert.equal(hasXuidField({ name: 'a', serverId: 'CocoaSMP' }), false);
+  assert.equal(hasXuidField(null), false);
+});
+
+test('stripRawPlayerName removes raw username keys without mutating item data', () => {
+  const input = {
+    sourceServer: 'CocoaSMP',
+    playerName: 'RawName',
+    displayName: 'RawDisplay',
+    username: 'RawUser',
+    inventory: [{ slot: 0, typeId: 'minecraft:diamond', amount: 3 }]
+  };
+  const clean = stripRawPlayerName(input);
+  assert.equal('playerName' in clean, false);
+  assert.equal('displayName' in clean, false);
+  assert.equal('username' in clean, false);
+  assert.equal(clean.sourceServer, 'CocoaSMP');
+  assert.deepEqual(clean.inventory, input.inventory);
+});
+
+test('4-digit PIN supports leading zeroes and uses salted scrypt hashing', () => {
+  assert.equal(validPin('0123'), true);
+  assert.equal(validPin('0000'), true);
+  assert.equal(validPin('123'), false);
+  assert.equal(validPin('12345'), false);
+  assert.equal(validPin('12ab'), false);
+
+  const h1 = hashPin('0123');
+  const h2 = hashPin('0123');
+  assert.notEqual(h1, h2, 'Salted hashes must differ');
+  assert.equal(h1.includes('0123'), false);
+  assert.equal(verifyPin('0123', h1), true);
+  assert.equal(verifyPin('0124', h1), false);
+});
+
+test('recovery codes are random, normalized on verify, and never stored plaintext', () => {
+  const c1 = generateRecoveryCode();
+  const c2 = generateRecoveryCode();
+  assert.match(c1, /^FB-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.notEqual(c1, c2);
+
+  const stored = hashRecoveryCode(c1);
+  assert.equal(stored.includes(c1), false);
+  assert.equal(verifyRecoveryCode(c1, stored), true);
+  assert.equal(verifyRecoveryCode(c1.toLowerCase().replace(/-/g, ''), stored), true);
+  assert.equal(verifyRecoveryCode('FB-XXXX-XXXX-XXXX', stored), false);
+});
+
+test('validPcdName, validFbUsername, and generateExportToken enforce bounds', () => {
+  assert.equal(validPcdName('My Vault'), true);
+  assert.equal(validPcdName(''), false);
+  assert.equal(validPcdName('x'.repeat(41)), false);
+
+  assert.equal(validFbUsername('mint_xeido.1'), true);
+  assert.equal(validFbUsername('ab'), false);
+  assert.equal(validFbUsername('bad name'), false);
+
+  const token = generateExportToken();
+  assert.ok(token.length >= 32);
+});
+
+test('portalColorKey is deterministic and always selects a supported color', () => {
+  const c1 = portalColorKey('minecraft:emerald');
+  const c2 = portalColorKey('  MINECRAFT:EMERALD  ');
+  assert.equal(c1, c2);
+  assert.equal(PORTAL_COLORS.includes(c1), true);
+});
+
+test('API admin secret hashing, key generation, and password generation work securely', () => {
+  const pw = generateAdminPassword();
+  assert.equal(pw.length, 16);
+  const h1 = hashSecret(pw);
+  const h2 = hashSecret(pw);
+  assert.notEqual(h1, h2);
+  assert.equal(h1.includes(pw), false);
+  assert.equal(verifySecret(pw, h1), true);
+  assert.equal(verifySecret('wrong-password', h1), false);
+  assert.throws(() => hashSecret('short'), RangeError);
+
+  const key = generateApiKey();
+  assert.match(key, /^fbk_[a-f0-9]{32}$/);
+});

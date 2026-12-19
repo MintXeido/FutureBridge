@@ -1,0 +1,14 @@
+{
+  "name": "futurebridge-api",
+  "version": "0.8.2",
+  "private": true,
+  "description": "FutureBridge consent-gated onboarding, PEN/PPI, STEN/SPI and PCD API backed by MariaDB",
+  "main": "api/src/server.js",
+  "scripts": {
+    "start": "node api/src/server.js",
+    "reset-admin": "node api/src/reset-admin-cli.js"
+  },
+  "dependencies": {
+    "mysql2": "^3.14.0"
+  }
+}

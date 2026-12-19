@@ -1,0 +1,11 @@
+.env
+data/*
+!data/.gitkeep
+
+minecraft/cocoa/*
+minecraft/gildma/*
+
+backups/
+*.sql
+node_modules/
+.DS_Store
