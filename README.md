@@ -8,8 +8,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.8.2` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.2.zip`](releases/FutureBridge-API-0.8.2.zip)) |
-| **Behavior Pack** | `1.121926.35` | Manifest `1.0.27`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.35/`](addon/releases/functional/FutureBridge-Addon-1.121926.35/)) |
+| **API** | `0.8.3` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.3.zip`](releases/FutureBridge-API-0.8.3.zip)) |
+| **Behavior Pack** | `1.121926.36` | Manifest `1.0.28`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.36/`](addon/releases/functional/FutureBridge-Addon-1.121926.36/)) |
 | **Resource Pack** | `1.121926.31` | Manifest `1.0.0`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, 6 animated portal textures |
 
 ---
@@ -46,11 +46,10 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
     - **Manage PPI / Manage PCD:** Requires opt-in `allow_op_management = 1` on the target record plus identifying verification. Supports deletion, ID refactor, freeze/unfreeze (whole PPI/PCD or single entry), entry removal, blocklist, and memberlist (hidden when sharing is disabled, including ownership transfer and member management).
 
 ### Cross-Server Portals
-- Built as a **5×7** frame of quartz blocks (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow **3×5** interior and an **Item Frame** (`minecraft:frame` / `minecraft:glow_frame`) on the top-center quartz block containing any item as the pattern key.
-- Activated with **Flint & Steel** via `world.beforeEvents.playerInteractWithBlock` (`@minecraft/server` `2.0+` / `2.11.0`).
-- Exactly **2 servers** may share a pattern key to form an active linked pair with a deterministic colored animated portal texture (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). A 3rd server attempting the same item receives HTTP `409 portal_pattern_conflict`.
+- Built as a **5×7** frame of quartz blocks (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow **3×5** interior (**no item frames required**).
+- Right-clicking the frame with **Flint & Steel** (`world.beforeEvents.playerInteractWithBlock`) opens a **Link FutureBridge Portal** form listing all other registered servers (`GET /v1/portals/targets`).
+- Once a target server is selected, the portal waits in `pending_pair` state until the partner server builds a portal targeting this server back. As soon as both directions exist, both portals activate with a deterministic colored animated portal texture (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). A 10-second `syncPortalStates()` loop lights waiting portals automatically and extinguishes them if the partner breaks its portal.
 - Cross-server travel uses `@minecraft/server-admin` `transferPlayer(player, { hostname, port })` after syncing PCD state.
-- **Stable BDS `1.26.71.1` note:** Because `BlockItemFrameComponent` is not exposed in stable `@minecraft/server` `2.11.0`, FutureBridge records items placed into frames persistently (`futurebridge:frame_items` dynamic property) and prompts once to register the item ID if a frame existed before tracking started.
 
 ---
 
@@ -59,7 +58,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.35) + RP 1.121926.31
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.36) + RP 1.121926.31
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/

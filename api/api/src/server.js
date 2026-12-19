@@ -26,7 +26,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.8.2';
+const API_VERSION = '0.8.3';
 const USERNAME_HASH_KEY = process.env.FB_USERNAME_HASH_KEY || '';
 const USERNAME_HASH_KEY_VERSION = process.env.FB_USERNAME_HASH_KEY_VERSION || 'v1';
 const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -418,6 +418,7 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('op-management-and-admin-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('api-admin-db-credentials-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-join-modes-and-recover-v2')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-server-pair-v2')");
 
   const [stenCols] = await pool.query('SHOW COLUMNS FROM fb_sten_servers');
   const stenNames = new Set(stenCols.map(c => c.Field));
@@ -731,21 +732,23 @@ async function getChest(playerId) {
   return { pcdId: effective.pcdId, ownPcdId: effective.ownPcdId, isSharedMember: effective.isSharedMember, playerId, entries, revision: effective.revision, availableCount: entries.filter(e => !e.frozen && (!e.claim || e.claim.expiresAt <= now)).length, presence };
 }
 
-async function recalculatePortalPattern(patternKey) {
-  const [rows] = await pool.execute('SELECT * FROM fb_portals WHERE pattern_key=? ORDER BY created_at ASC', [patternKey]);
-  const distinctServers = [...new Set(rows.map(r => r.server_id))];
-  const colorKey = portalColorKey(patternKey);
-  if (distinctServers.length === 2) {
-    const [srvA, srvB] = distinctServers;
-    for (const r of rows) {
-      const target = r.server_id === srvA ? srvB : srvA;
-      await pool.execute('UPDATE fb_portals SET active=1, color_key=?, target_server_id=? WHERE portal_id=?', [colorKey, target, r.portal_id]);
-    }
-    return { status: 'active', distinctServers: 2, colorKey };
+function portalPairKey(serverA, serverB) {
+  return `pair:${[String(serverA), String(serverB)].sort().join('<->')}`;
+}
+
+async function recalculatePortalPair(serverA, serverB) {
+  const pairKey = portalPairKey(serverA, serverB);
+  const colorKey = portalColorKey(pairKey);
+  const [rows] = await pool.execute('SELECT portal_id, server_id, target_server_id FROM fb_portals WHERE pattern_key=? ORDER BY created_at ASC', [pairKey]);
+  const hasAtoB = rows.some(r => r.server_id === serverA && r.target_server_id === serverB);
+  const hasBtoA = rows.some(r => r.server_id === serverB && r.target_server_id === serverA);
+  const isPaired = hasAtoB && hasBtoA;
+  if (isPaired) {
+    await pool.execute('UPDATE fb_portals SET active=1, color_key=? WHERE pattern_key=?', [colorKey, pairKey]);
+    return { status: 'active', active: true, pairKey, colorKey };
   }
-  await pool.execute('UPDATE fb_portals SET active=0, color_key=?, target_server_id=NULL WHERE pattern_key=?', [colorKey, patternKey]);
-  if (distinctServers.length > 2) return { status: 'conflict', distinctServers: distinctServers.length, colorKey };
-  return { status: 'pending_pair', distinctServers: distinctServers.length, colorKey };
+  await pool.execute('UPDATE fb_portals SET active=0, color_key=? WHERE pattern_key=?', [colorKey, pairKey]);
+  return { status: 'pending_pair', active: false, pairKey, colorKey };
 }
 
 function sendJson(res, status, body) {
@@ -1492,34 +1495,54 @@ async function handler(req, res) {
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
-  // Portals (5x7 quartz frame + top-center item frame, exactly 2 servers per pattern_key!)
+  // Portals (5x7 quartz frame; target server chosen via form, no item frames!)
+  if (req.method === 'GET' && url.pathname === '/v1/portals/targets') {
+    const serverId = url.searchParams.get('serverId');
+    if (!validId(serverId, 80)) return sendJson(res, 400, { error: 'Expected serverId' });
+    if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+    await refreshOfflineServers();
+    const [rows] = await pool.execute(
+      "SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE server_id<>? AND status<>'suspended' ORDER BY display_name ASC",
+      [serverId]
+    );
+    return sendJson(res, 200, { targets: rows });
+  }
   if (req.method === 'POST' && url.pathname === '/v1/portals/activate') {
     try {
       const b = await readJson(req);
-      if (!validId(b.serverId, 80) || typeof b.dimensionId !== 'string' || !Number.isInteger(b.originX) || !Number.isInteger(b.originY) || !Number.isInteger(b.originZ) || !['x', 'z'].includes(b.axis) || typeof b.patternKey !== 'string' || !b.patternKey.trim() || b.patternKey.length > 120) {
-        return sendJson(res, 400, { error: 'Expected serverId, dimensionId, integer originX/Y/Z, axis x|z, and patternKey' });
+      if (!validId(b.serverId, 80) || !validId(b.targetServerId, 80) || typeof b.dimensionId !== 'string' || !Number.isInteger(b.originX) || !Number.isInteger(b.originY) || !Number.isInteger(b.originZ) || !['x', 'z'].includes(b.axis)) {
+        return sendJson(res, 400, { error: 'Expected serverId, targetServerId, dimensionId, integer originX/Y/Z, and axis x|z' });
+      }
+      if (b.serverId === b.targetServerId) {
+        return sendJson(res, 400, { error: 'cannot_target_self', message: 'Select a different registered server as the portal destination.' });
       }
       if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-      const patternKey = b.patternKey.trim().toLowerCase();
-      const [existing] = await pool.execute('SELECT portal_id FROM fb_portals WHERE server_id=? AND dimension_id=? AND origin_x=? AND origin_y=? AND origin_z=? LIMIT 1', [b.serverId, b.dimensionId, b.originX, b.originY, b.originZ]);
+      const [srvRows] = await pool.execute("SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status FROM fb_sten_servers WHERE server_id=? AND status<>'suspended' LIMIT 1", [b.targetServerId]);
+      if (!srvRows.length) return sendJson(res, 404, { error: 'target_server_not_found', message: 'Selected target server is not enrolled.' });
+
+      const pairKey = portalPairKey(b.serverId, b.targetServerId);
+      const colorKey = portalColorKey(pairKey);
+      const [existing] = await pool.execute('SELECT portal_id, target_server_id FROM fb_portals WHERE server_id=? AND dimension_id=? AND origin_x=? AND origin_y=? AND origin_z=? LIMIT 1', [b.serverId, b.dimensionId, b.originX, b.originY, b.originZ]);
       const portalId = existing[0]?.portal_id || randomUUID();
+      const previousTarget = existing[0]?.target_server_id || null;
       if (existing.length) {
-        await pool.execute('UPDATE fb_portals SET pattern_key=?, axis=? WHERE portal_id=?', [patternKey, b.axis, portalId]);
+        await pool.execute('UPDATE fb_portals SET pattern_key=?, axis=?, target_server_id=?, color_key=? WHERE portal_id=?', [pairKey, b.axis, b.targetServerId, colorKey, portalId]);
       } else {
-        await pool.execute('INSERT INTO fb_portals(portal_id,pattern_key,server_id,dimension_id,origin_x,origin_y,origin_z,axis,color_key,active,target_server_id) VALUES (?,?,?,?,?,?,?,?,?,0,NULL)', [portalId, patternKey, b.serverId, b.dimensionId, b.originX, b.originY, b.originZ, b.axis, portalColorKey(patternKey)]);
+        await pool.execute('INSERT INTO fb_portals(portal_id,pattern_key,server_id,dimension_id,origin_x,origin_y,origin_z,axis,color_key,active,target_server_id) VALUES (?,?,?,?,?,?,?,?,?,0,?)', [portalId, pairKey, b.serverId, b.dimensionId, b.originX, b.originY, b.originZ, b.axis, colorKey, b.targetServerId]);
       }
-      const outcome = await recalculatePortalPattern(patternKey);
-      if (outcome.status === 'conflict') {
-        return sendJson(res, 409, { error: 'portal_pattern_conflict', message: 'This item pattern exists on more than 2 servers and cannot be activated.', colorKey: outcome.colorKey, distinctServers: outcome.distinctServers });
+      if (previousTarget && previousTarget !== b.targetServerId) {
+        await recalculatePortalPair(b.serverId, previousTarget);
       }
-      const [row] = await pool.execute('SELECT * FROM fb_portals WHERE portal_id=? LIMIT 1', [portalId]);
-      let target = null;
-      if (row[0].target_server_id) {
-        const [srv] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [row[0].target_server_id]);
-        target = srv[0] || null;
-      }
+      const outcome = await recalculatePortalPair(b.serverId, b.targetServerId);
       await auditEvent('portal_activate', outcome.status, { serverId: b.serverId });
-      return sendJson(res, 200, { status: outcome.status, portalId, patternKey, colorKey: outcome.colorKey, active: !!row[0].active, targetServer: target });
+      return sendJson(res, 200, {
+        status: outcome.status,
+        portalId,
+        pairKey,
+        colorKey: outcome.colorKey,
+        active: outcome.active,
+        targetServer: srvRows[0]
+      });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/portals/lookup') {
@@ -1538,7 +1561,7 @@ async function handler(req, res) {
         const [srv] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [p.target_server_id]);
         target = srv[0] || null;
       }
-      return sendJson(res, 200, { portalId: p.portal_id, patternKey: p.pattern_key, colorKey: p.color_key, active: !!p.active, targetServer: target });
+      return sendJson(res, 200, { portalId: p.portal_id, pairKey: p.pattern_key, colorKey: p.color_key, active: !!p.active, targetServer: target });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/portals/unregister') {
@@ -1548,18 +1571,18 @@ async function handler(req, res) {
         return sendJson(res, 400, { error: 'Expected serverId, dimensionId, originX/Y/Z' });
       }
       if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-      const [rows] = await pool.execute('SELECT portal_id, pattern_key FROM fb_portals WHERE server_id=? AND dimension_id=? AND origin_x=? AND origin_y=? AND origin_z=? LIMIT 1', [b.serverId, b.dimensionId, b.originX, b.originY, b.originZ]);
+      const [rows] = await pool.execute('SELECT portal_id, target_server_id FROM fb_portals WHERE server_id=? AND dimension_id=? AND origin_x=? AND origin_y=? AND origin_z=? LIMIT 1', [b.serverId, b.dimensionId, b.originX, b.originY, b.originZ]);
       if (!rows.length) return sendJson(res, 200, { status: 'absent' });
       await pool.execute('DELETE FROM fb_portals WHERE portal_id=?', [rows[0].portal_id]);
-      const outcome = await recalculatePortalPattern(rows[0].pattern_key);
-      return sendJson(res, 200, { status: 'removed', patternStatus: outcome.status });
+      const outcome = rows[0].target_server_id ? await recalculatePortalPair(b.serverId, rows[0].target_server_id) : { status: 'removed' };
+      return sendJson(res, 200, { status: 'removed', pairStatus: outcome.status });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'GET' && url.pathname === '/v1/portals') {
     const serverId = url.searchParams.get('serverId');
     if (!validId(serverId, 80)) return sendJson(res, 400, { error: 'Expected serverId' });
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-    const [rows] = await pool.execute('SELECT portal_id AS portalId, pattern_key AS patternKey, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, color_key AS colorKey, active, target_server_id AS targetServerId FROM fb_portals WHERE server_id=?', [serverId]);
+    const [rows] = await pool.execute('SELECT portal_id AS portalId, pattern_key AS pairKey, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, color_key AS colorKey, active, target_server_id AS targetServerId FROM fb_portals WHERE server_id=?', [serverId]);
     return sendJson(res, 200, { portals: rows.map(r => ({ ...r, active: !!r.active })) });
   }
 

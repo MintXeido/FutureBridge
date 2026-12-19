@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.8.2 recover redesign, join modes, contributor separation, displayHostUsername, IF-Sync, and portals suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.8.3 server-pair portals, recover redesign, join modes, contributor separation, displayHostUsername, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,10 +54,10 @@ test('live API + MariaDB 0.8.2 recover redesign, join modes, contributor separat
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.8.2.
+    // 1. Health check reports 0.8.3.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.8.2');
+    assert.equal(health.json.version, '0.8.3');
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
@@ -70,6 +70,7 @@ test('live API + MariaDB 0.8.2 recover redesign, join modes, contributor separat
     assert.equal(migs.includes('op-management-and-admin-v1'), true);
     assert.equal(migs.includes('api-admin-db-credentials-v1'), true);
     assert.equal(migs.includes('pcd-join-modes-and-recover-v2'), true);
+    assert.equal(migs.includes('portal-server-pair-v2'), true);
     assert.equal(migs.includes('snapshots-json-to-mariadb-v1'), false);
 
     // 3. Enroll 3 test servers & configure endpoints.
@@ -251,14 +252,37 @@ test('live API + MariaDB 0.8.2 recover redesign, join modes, contributor separat
     // Remove entry.
     assert.equal((await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'remove_entry', entryId: fsyncEntry.entryId }, adminToken)).status, 200);
 
-    // 11. Portal lifecycle.
-    const p1 = await req('/v1/portals/activate', 'POST', { serverId: sA, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1, axis: 'x', patternKey: pattern }, tA);
+    // 11. Portal server-pair lifecycle (no item frames!): targets list -> A->B pending -> B->A active -> unregister drops A back to pending.
+    const targetsA = await req(`/v1/portals/targets?serverId=${sA}`, 'GET', undefined, tA);
+    assert.equal(targetsA.status, 200);
+    assert.equal(targetsA.json.targets.some(s => s.serverId === sB), true);
+    assert.equal(targetsA.json.targets.some(s => s.serverId === sA), false);
+
+    // Self-target rejected.
+    assert.equal((await req('/v1/portals/activate', 'POST', { serverId: sA, targetServerId: sA, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1, axis: 'x' }, tA)).status, 400);
+
+    const p1 = await req('/v1/portals/activate', 'POST', { serverId: sA, targetServerId: sB, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1, axis: 'x' }, tA);
+    assert.equal(p1.status, 200);
+    assert.equal(p1.json.status, 'pending_pair');
     assert.equal(p1.json.active, false);
-    const p2 = await req('/v1/portals/activate', 'POST', { serverId: sB, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10, axis: 'z', patternKey: pattern }, tB);
+
+    // C targeting A does NOT activate A->B!
+    const pC = await req('/v1/portals/activate', 'POST', { serverId: sC, targetServerId: sA, dimensionId: 'minecraft:overworld', originX: 20, originY: 64, originZ: 20, axis: 'x' }, tC);
+    assert.equal(pC.json.active, false);
+
+    // B targeting A DOES activate both A->B and B->A with matching color!
+    const p2 = await req('/v1/portals/activate', 'POST', { serverId: sB, targetServerId: sA, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10, axis: 'z' }, tB);
+    assert.equal(p2.status, 200);
+    assert.equal(p2.json.status, 'active');
     assert.equal(p2.json.active, true);
     assert.equal(p2.json.colorKey, p1.json.colorKey);
-    const p3 = await req('/v1/portals/activate', 'POST', { serverId: sC, dimensionId: 'minecraft:overworld', originX: 20, originY: 64, originZ: 20, axis: 'x', patternKey: pattern }, tC);
-    assert.equal(p3.status, 409);
+    assert.equal(p2.json.targetServer.serverId, sA);
+
+    // Unregistering B drops A back to pending_pair (active=false) while preserving targetServerId.
+    await req('/v1/portals/unregister', 'POST', { serverId: sB, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10 }, tB);
+    const lookA = await req('/v1/portals/lookup', 'POST', { serverId: sA, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1 }, tA);
+    assert.equal(lookA.json.active, false);
+    assert.equal(lookA.json.targetServer.serverId, sB);
 
     // 12. 0.8.2 Join modes (dormant / contributor / merge), displayHostUsername, and recover ownership reclaim.
     // Give member a configured PCD with sharing enabled and 1 item.
@@ -308,7 +332,7 @@ test('live API + MariaDB 0.8.2 recover redesign, join modes, contributor separat
     const extraPcds = sql(`SELECT pcd_id FROM fb_pcds WHERE player_id IN ('${hostId}','${memId}')`).split('\n').filter(Boolean);
     for (const pid of extraPcds) if (!createdPcdIds.includes(pid)) createdPcdIds.push(pid);
   } finally {
-    sql(`DELETE FROM fb_portals WHERE pattern_key='${pattern}';`);
+    sql(`DELETE FROM fb_portals WHERE server_id IN ('${sA}','${sB}','${sC}');`);
     for (const id of createdPlayerIds) {
       sql(`DELETE FROM fb_export_tokens WHERE player_id='${id}'; DELETE FROM fb_deletion_requests WHERE player_id='${id}'; DELETE FROM fb_state_snapshots WHERE player_id='${id}'; DELETE FROM fb_server_state WHERE player_id='${id}'; DELETE FROM fb_pcd_members WHERE player_id='${id}'; DELETE FROM fb_pcd_chest WHERE player_id='${id}'; DELETE FROM fb_pcd_ops WHERE player_id='${id}'; DELETE FROM fb_pcd_cooldowns WHERE player_id='${id}'; DELETE FROM fb_presence WHERE player_id='${id}'; DELETE FROM fb_consents WHERE provider='futurebridge-player' AND subject='${id}'; DELETE FROM fb_identities WHERE player_id='${id}'; DELETE FROM fb_rate_limits WHERE scope_key LIKE '%${id}%'; DELETE FROM fb_audit_log WHERE player_id='${id}';`);
     }
