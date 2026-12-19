@@ -9,8 +9,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
 | **API** | `0.8.3` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.3.zip`](releases/FutureBridge-API-0.8.3.zip)) |
-| **Behavior Pack** | `1.121926.36` | Manifest `1.0.28`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.36/`](addon/releases/functional/FutureBridge-Addon-1.121926.36/)) |
-| **Resource Pack** | `1.121926.31` | Manifest `1.0.0`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, 6 animated portal textures |
+| **Behavior Pack** | `1.121926.37` | Manifest `1.0.29`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.37/`](addon/releases/functional/FutureBridge-Addon-1.121926.37/)) |
+| **Resource Pack** | `1.121926.32` | Manifest `1.0.1`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + 6 animated textures |
 
 ---
 
@@ -46,10 +46,11 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
     - **Manage PPI / Manage PCD:** Requires opt-in `allow_op_management = 1` on the target record plus identifying verification. Supports deletion, ID refactor, freeze/unfreeze (whole PPI/PCD or single entry), entry removal, blocklist, and memberlist (hidden when sharing is disabled, including ownership transfer and member management).
 
 ### Cross-Server Portals
-- Built as a **5×7** frame of quartz blocks (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow **3×5** interior (**no item frames required**).
-- Right-clicking the frame with **Flint & Steel** (`world.beforeEvents.playerInteractWithBlock`) opens a **Link FutureBridge Portal** form listing all other registered servers (`GET /v1/portals/targets`).
-- Once a target server is selected, the portal waits in `pending_pair` state until the partner server builds a portal targeting this server back. As soon as both directions exist, both portals activate with a deterministic colored animated portal texture (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). A 10-second `syncPortalStates()` loop lights waiting portals automatically and extinguishes them if the partner breaks its portal.
-- Cross-server travel uses `@minecraft/server-admin` `transferPlayer(player, { hostname, port })` after syncing PCD state.
+- Built as a **4×5** frame of quartz blocks (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow **2×3** interior (**no item frames required**).
+- **Operators only** may initialize a portal: right-clicking the frame with **Flint & Steel** (`world.beforeEvents.playerInteractWithBlock`) opens a **Link FutureBridge Portal** form listing all other registered servers (`GET /v1/portals/targets`).
+- Once a target server is selected, the portal waits in `pending_pair` state until the partner server builds a 4×5 portal targeting this server back. Once paired, both portals fill with flat 2px-thick animated portal planes (`geometry.fb_portal_plane`, rotated via `futurebridge:axis`) in a shared deterministic color (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). A 10-second `syncPortalStates()` loop lights waiting portals automatically and extinguishes them if the partner breaks its portal.
+- Standing inside an active portal shows a **5-second hotbar countdown** (step out to cancel). Newly spawned players have a **10-second arrival grace** and must exit the portal once before re-arming to prevent teleport loops.
+- Before transferring via `@minecraft/server-admin` `transferPlayer(player, { hostname, port })`, FutureBridge performs a locked, verified `syncOrigin: "fsync"` upload (canceling the transfer on failure and skipping duplicate leave F-Sync).
 
 ---
 
@@ -58,7 +59,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.36) + RP 1.121926.31
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.37) + RP 1.121926.32
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/

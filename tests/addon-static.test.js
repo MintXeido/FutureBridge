@@ -5,31 +5,39 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.36');
-const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.31');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.37');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.32');
 
-test('BP and RP manifests are valid and paired properly', () => {
+test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
   const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
   const rp = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'manifest.json'), 'utf8'));
   const script = fs.readFileSync(path.join(BP_DIR, 'scripts/main.js'), 'utf8');
+  const geo = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'models/blocks/fb_portal_plane.geo.json'), 'utf8'));
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 28]);
+  assert.deepEqual(bp.header.version, [1, 0, 29]);
+  assert.deepEqual(rp.header.version, [1, 0, 1]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
-  assert.equal(bp.dependencies.some(d => d.uuid === rp.header.uuid), true);
+  const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
+  assert.ok(rpDep);
+  assert.deepEqual(rpDep.version, [1, 0, 1]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.28"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.36"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.29"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.37"/);
+  assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
 
   for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
     const blockDef = JSON.parse(fs.readFileSync(path.join(BP_DIR, `blocks/portal_${color}.json`), 'utf8'));
     assert.equal(blockDef['minecraft:block'].description.identifier, `futurebridge:portal_${color}`);
+    assert.deepEqual(blockDef['minecraft:block'].description.states['futurebridge:axis'], ['x', 'z']);
+    assert.equal(blockDef['minecraft:block'].components['minecraft:geometry'], 'geometry.fb_portal_plane');
+    assert.equal(blockDef['minecraft:block'].permutations.length, 2);
     assert.equal(fs.existsSync(path.join(RP_DIR, `textures/blocks/fb_portal_${color}.png`)), true);
   }
 });
 
-test('add-on scripts satisfy no-XUID, privacy, server-pair portal redesign (no item frames), Operator Management, gamemode sync, and My API checks', () => {
+test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, anti-loop, dedup, and op-only checks', () => {
   const script = fs.readFileSync(path.join(BP_DIR, 'scripts/main.js'), 'utf8');
   const adminUi = fs.readFileSync(path.join(BP_DIR, 'scripts/api-admin-ui.js'), 'utf8');
 
@@ -52,6 +60,10 @@ test('add-on scripts satisfy no-XUID, privacy, server-pair portal redesign (no i
     'clearAllLocalItems', 'isAutoIsync', 'syncOrigin: "fsync"',
     'QUARTZ_BLOCK_IDS', 'minecraft:smooth_quartz', 'detectQuartzPortal',
     'openPortalTargetForm', 'Link FutureBridge Portal', '/v1/portals/targets', 'syncPortalStates',
+    'PORTAL_COUNTDOWN_MS = 5000', 'PORTAL_ARRIVAL_GRACE_MS = 10000',
+    'portalCountdowns', 'portalArrivalGrace', 'portalMustExit', 'portalTransferring',
+    'Only operators can initialize a FutureBridge Portal',
+    'BlockPermutation.resolve', 'futurebridge:axis', '4x5 quartz portal frame',
     '/v1/portals/activate', '/v1/portals/lookup', '/v1/portals/unregister',
     '/v1/ppi/op-management', '/v1/pcd/op-management', 'openMyApiMenu', 'options.bearerToken',
     'Disable Operator Management', 'Enable Operator Management',
