@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.8.3 server-pair portals, recover redesign, join modes, contributor separation, displayHostUsername, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, recover redesign, join modes, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,14 +54,15 @@ test('live API + MariaDB 0.8.3 server-pair portals, recover redesign, join modes
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.8.3.
+    // 1. Health check reports 0.8.4.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.8.3');
+    assert.equal(health.json.version, '0.8.4');
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
     for (const t of tables) assert.equal(t.startsWith('fb_'), true, `Table ${t} must have fb_ prefix`);
+    assert.equal(tables.includes('fb_portal_arrivals'), true);
     assert.equal(tables.includes('fb_api_admin'), true);
     assert.equal(tables.includes('fb_api_sessions'), true);
     assert.equal(tables.includes('fb_freeze_state'), true);
@@ -71,6 +72,7 @@ test('live API + MariaDB 0.8.3 server-pair portals, recover redesign, join modes
     assert.equal(migs.includes('api-admin-db-credentials-v1'), true);
     assert.equal(migs.includes('pcd-join-modes-and-recover-v2'), true);
     assert.equal(migs.includes('portal-server-pair-v2'), true);
+    assert.equal(migs.includes('portal-arrival-teleport-v1'), true);
     assert.equal(migs.includes('snapshots-json-to-mariadb-v1'), false);
 
     // 3. Enroll 3 test servers & configure endpoints.
@@ -278,6 +280,22 @@ test('live API + MariaDB 0.8.3 server-pair portals, recover redesign, join modes
     assert.equal(p2.json.colorKey, p1.json.colorKey);
     assert.equal(p2.json.targetServer.serverId, sA);
 
+    // 11b. Portal arrival queue & one-shot consume on destination server!
+    const qArr = await req('/v1/portals/arrival', 'POST', { serverId: sA, playerId: hostId, targetServerId: sB }, tA);
+    assert.equal(qArr.status, 200);
+    assert.equal(qArr.json.queued, true);
+    assert.equal(qArr.json.arrival.originX, 10);
+    assert.equal(qArr.json.arrival.originY, 64);
+    assert.equal(qArr.json.arrival.originZ, 10);
+    assert.equal(qArr.json.arrival.axis, 'z');
+    // Wrong server cannot consume.
+    assert.equal((await req('/v1/portals/arrival/consume', 'POST', { serverId: sC, playerId: hostId }, tC)).json.arrival, null);
+    // Correct server consumes atomically once.
+    const cArr1 = await req('/v1/portals/arrival/consume', 'POST', { serverId: sB, playerId: hostId }, tB);
+    assert.equal(cArr1.json.arrival.originX, 10);
+    assert.equal(cArr1.json.arrival.axis, 'z');
+    assert.equal((await req('/v1/portals/arrival/consume', 'POST', { serverId: sB, playerId: hostId }, tB)).json.arrival, null);
+
     // Unregistering B drops A back to pending_pair (active=false) while preserving targetServerId.
     await req('/v1/portals/unregister', 'POST', { serverId: sB, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10 }, tB);
     const lookA = await req('/v1/portals/lookup', 'POST', { serverId: sA, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1 }, tA);
@@ -332,7 +350,7 @@ test('live API + MariaDB 0.8.3 server-pair portals, recover redesign, join modes
     const extraPcds = sql(`SELECT pcd_id FROM fb_pcds WHERE player_id IN ('${hostId}','${memId}')`).split('\n').filter(Boolean);
     for (const pid of extraPcds) if (!createdPcdIds.includes(pid)) createdPcdIds.push(pid);
   } finally {
-    sql(`DELETE FROM fb_portals WHERE server_id IN ('${sA}','${sB}','${sC}');`);
+    sql(`DELETE FROM fb_portals WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_portal_arrivals WHERE target_server_id IN ('${sA}','${sB}','${sC}');`);
     for (const id of createdPlayerIds) {
       sql(`DELETE FROM fb_export_tokens WHERE player_id='${id}'; DELETE FROM fb_deletion_requests WHERE player_id='${id}'; DELETE FROM fb_state_snapshots WHERE player_id='${id}'; DELETE FROM fb_server_state WHERE player_id='${id}'; DELETE FROM fb_pcd_members WHERE player_id='${id}'; DELETE FROM fb_pcd_chest WHERE player_id='${id}'; DELETE FROM fb_pcd_ops WHERE player_id='${id}'; DELETE FROM fb_pcd_cooldowns WHERE player_id='${id}'; DELETE FROM fb_presence WHERE player_id='${id}'; DELETE FROM fb_consents WHERE provider='futurebridge-player' AND subject='${id}'; DELETE FROM fb_identities WHERE player_id='${id}'; DELETE FROM fb_rate_limits WHERE scope_key LIKE '%${id}%'; DELETE FROM fb_audit_log WHERE player_id='${id}';`);
     }

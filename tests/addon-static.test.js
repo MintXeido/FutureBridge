@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.37');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.38');
 const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.32');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
@@ -16,15 +16,15 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 29]);
+  assert.deepEqual(bp.header.version, [1, 0, 30]);
   assert.deepEqual(rp.header.version, [1, 0, 1]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
   assert.deepEqual(rpDep.version, [1, 0, 1]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.29"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.37"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.30"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.38"/);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
 
   for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
@@ -64,6 +64,7 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'portalCountdowns', 'portalArrivalGrace', 'portalMustExit', 'portalTransferring',
     'Only operators can initialize a FutureBridge Portal',
     'BlockPermutation.resolve', 'futurebridge:axis', '4x5 quartz portal frame',
+    '/v1/portals/arrival', '/v1/portals/arrival/consume', 'consumePortalArrival', 'player.teleport',
     '/v1/portals/activate', '/v1/portals/lookup', '/v1/portals/unregister',
     '/v1/ppi/op-management', '/v1/pcd/op-management', 'openMyApiMenu', 'options.bearerToken',
     'Disable Operator Management', 'Enable Operator Management',

@@ -26,7 +26,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.8.3';
+const API_VERSION = '0.8.4';
 const USERNAME_HASH_KEY = process.env.FB_USERNAME_HASH_KEY || '';
 const USERNAME_HASH_KEY_VERSION = process.env.FB_USERNAME_HASH_KEY_VERSION || 'v1';
 const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -345,6 +345,17 @@ const schema = [
   scope ENUM('PDS','PCD','PPI','SPI') PRIMARY KEY, frozen TINYINT(1) NOT NULL DEFAULT 0,
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB`,
+`CREATE TABLE IF NOT EXISTS fb_portal_arrivals (
+  player_id CHAR(36) PRIMARY KEY,
+  target_server_id VARCHAR(80) NOT NULL,
+  dimension_id VARCHAR(80) NOT NULL,
+  origin_x INT NOT NULL,
+  origin_y INT NOT NULL,
+  origin_z INT NOT NULL,
+  axis ENUM('x','z') NOT NULL,
+  expires_at_ms BIGINT NOT NULL,
+  KEY idx_arrival_exp(expires_at_ms)
+) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_api_admin (
   singleton_id TINYINT PRIMARY KEY DEFAULT 1,
   api_username VARCHAR(64) NOT NULL,
@@ -419,6 +430,7 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('api-admin-db-credentials-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-join-modes-and-recover-v2')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-server-pair-v2')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-arrival-teleport-v1')");
 
   const [stenCols] = await pool.query('SHOW COLUMNS FROM fb_sten_servers');
   const stenNames = new Set(stenCols.map(c => c.Field));
@@ -476,6 +488,7 @@ async function runTempDataCleanup() {
   await pool.execute('DELETE FROM fb_onboarding WHERE expires_at_ms<=?', [now]);
   await pool.execute('DELETE FROM fb_export_tokens WHERE expires_at_ms<=?', [now]);
   await pool.execute('DELETE FROM fb_api_sessions WHERE expires_at_ms<=?', [now]);
+  await pool.execute('DELETE FROM fb_portal_arrivals WHERE expires_at_ms<=?', [now]);
   await pool.execute('DELETE FROM fb_rate_limits WHERE locked_until_ms<=? AND window_started_ms<?', [now, now - 60 * 60 * 1000]);
   await pool.query(`DELETE FROM fb_pcd_ops WHERE created_at < DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL ${Math.ceil(TEMP_OPS_RETENTION_MS / 86400000)} DAY)`);
   await pool.execute("DELETE FROM fb_deletion_requests WHERE status IN ('completed','cancelled') AND requested_at_ms<?", [now - TEMP_HISTORY_RETENTION_MS]);
@@ -1584,6 +1597,73 @@ async function handler(req, res) {
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     const [rows] = await pool.execute('SELECT portal_id AS portalId, pattern_key AS pairKey, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, color_key AS colorKey, active, target_server_id AS targetServerId FROM fb_portals WHERE server_id=?', [serverId]);
     return sendJson(res, 200, { portals: rows.map(r => ({ ...r, active: !!r.active })) });
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/portals/arrival') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || !validId(b.targetServerId, 80) || !validUuid(b.playerId)) {
+        return sendJson(res, 400, { error: 'Expected serverId, targetServerId, and playerId' });
+      }
+      if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const [dest] = await pool.execute(
+        'SELECT dimension_id, origin_x, origin_y, origin_z, axis FROM fb_portals WHERE server_id=? AND target_server_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1',
+        [b.targetServerId, b.serverId]
+      );
+      if (!dest.length) return sendJson(res, 200, { status: 'no_destination_portal', queued: false });
+      const d = dest[0];
+      const expiresAtMs = Date.now() + 120000;
+      await pool.execute(
+        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, expires_at_ms)
+         VALUES (?,?,?,?,?,?,?,?)
+         ON DUPLICATE KEY UPDATE
+           target_server_id=VALUES(target_server_id),
+           dimension_id=VALUES(dimension_id),
+           origin_x=VALUES(origin_x),
+           origin_y=VALUES(origin_y),
+           origin_z=VALUES(origin_z),
+           axis=VALUES(axis),
+           expires_at_ms=VALUES(expires_at_ms)`,
+        [b.playerId, b.targetServerId, d.dimension_id, d.origin_x, d.origin_y, d.origin_z, d.axis, expiresAtMs]
+      );
+      return sendJson(res, 200, {
+        status: 'queued',
+        queued: true,
+        arrival: { dimensionId: d.dimension_id, originX: d.origin_x, originY: d.origin_y, originZ: d.origin_z, axis: d.axis },
+        expiresAtMs
+      });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/portals/arrival/consume') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || !validUuid(b.playerId)) {
+        return sendJson(res, 400, { error: 'Expected serverId and playerId' });
+      }
+      if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const conn = await pool.getConnection();
+      let arrival = null;
+      try {
+        await conn.beginTransaction();
+        const [rows] = await conn.execute(
+          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, expires_at_ms FROM fb_portal_arrivals WHERE player_id=? AND target_server_id=? FOR UPDATE',
+          [b.playerId, b.serverId]
+        );
+        if (rows.length) {
+          await conn.execute('DELETE FROM fb_portal_arrivals WHERE player_id=?', [b.playerId]);
+          if (Number(rows[0].expires_at_ms) > Date.now()) {
+            arrival = {
+              dimensionId: rows[0].dimension_id,
+              originX: Number(rows[0].origin_x),
+              originY: Number(rows[0].origin_y),
+              originZ: Number(rows[0].origin_z),
+              axis: rows[0].axis
+            };
+          }
+        }
+        await conn.commit();
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+      return sendJson(res, 200, { arrival });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
   // Extended Player-State Snapshots

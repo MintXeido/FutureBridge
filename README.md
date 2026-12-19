@@ -8,8 +8,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.8.3` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.3.zip`](releases/FutureBridge-API-0.8.3.zip)) |
-| **Behavior Pack** | `1.121926.37` | Manifest `1.0.29`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.37/`](addon/releases/functional/FutureBridge-Addon-1.121926.37/)) |
+| **API** | `0.8.4` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.4.zip`](releases/FutureBridge-API-0.8.4.zip)) |
+| **Behavior Pack** | `1.121926.38` | Manifest `1.0.30`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.38/`](addon/releases/functional/FutureBridge-Addon-1.121926.38/)) |
 | **Resource Pack** | `1.121926.32` | Manifest `1.0.1`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + 6 animated textures |
 
 ---
@@ -50,7 +50,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 - **Operators only** may initialize a portal: right-clicking the frame with **Flint & Steel** (`world.beforeEvents.playerInteractWithBlock`) opens a **Link FutureBridge Portal** form listing all other registered servers (`GET /v1/portals/targets`).
 - Once a target server is selected, the portal waits in `pending_pair` state until the partner server builds a 4×5 portal targeting this server back. Once paired, both portals fill with flat 2px-thick animated portal planes (`geometry.fb_portal_plane`, rotated via `futurebridge:axis`) in a shared deterministic color (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). A 10-second `syncPortalStates()` loop lights waiting portals automatically and extinguishes them if the partner breaks its portal.
 - Standing inside an active portal shows a **5-second hotbar countdown** (step out to cancel). Newly spawned players have a **10-second arrival grace** and must exit the portal once before re-arming to prevent teleport loops.
-- Before transferring via `@minecraft/server-admin` `transferPlayer(player, { hostname, port })`, FutureBridge performs a locked, verified `syncOrigin: "fsync"` upload (canceling the transfer on failure and skipping duplicate leave F-Sync).
+- Before transferring via `@minecraft/server-admin` `transferPlayer(player, { hostname, port })`, FutureBridge performs a locked, verified `syncOrigin: "fsync"` upload (canceling the transfer on failure and skipping duplicate leave F-Sync) and queues `POST /v1/portals/arrival` so the receiving server teleports the player dead-center inside its destination 4×5 portal (`POST /v1/portals/arrival/consume`).
 
 ---
 
@@ -59,7 +59,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.37) + RP 1.121926.32
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.38) + RP 1.121926.32
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/
@@ -137,6 +137,6 @@ FB_INTEGRATION_TEST=1 node --test tests/api-integration.test.js
 
 ## Database Tables (`fb_` prefix)
 
-`fb_ppi`, `fb_identities`, `fb_sten_servers`, `fb_pcds`, `fb_pcd_chest`, `fb_pcd_members`, `fb_pcd_ops`, `fb_pcd_cooldowns`, `fb_consent_docs`, `fb_consents`, `fb_onboarding`, `fb_presence`, `fb_deletion_requests`, `fb_export_tokens`, `fb_rate_limits`, `fb_state_snapshots`, `fb_server_state`, `fb_audit_log`, `fb_portals`, `fb_api_admin`, `fb_api_sessions`, `fb_freeze_state`, `fb_migrations`.
+`fb_ppi`, `fb_identities`, `fb_sten_servers`, `fb_pcds`, `fb_pcd_chest`, `fb_pcd_members`, `fb_pcd_ops`, `fb_pcd_cooldowns`, `fb_consent_docs`, `fb_consents`, `fb_onboarding`, `fb_presence`, `fb_deletion_requests`, `fb_export_tokens`, `fb_rate_limits`, `fb_state_snapshots`, `fb_server_state`, `fb_audit_log`, `fb_portals`, `fb_portal_arrivals`, `fb_api_admin`, `fb_api_sessions`, `fb_freeze_state`, `fb_migrations`.
 
 For the exhaustive player-state field registry, Bedrock Script API capability matrix, and snapshot/transfer protocol design, see [docs/Player-State-Sync-Architecture.md](docs/Player-State-Sync-Architecture.md).
