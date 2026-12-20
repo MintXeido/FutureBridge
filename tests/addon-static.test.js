@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.50');
-const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.37');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.51');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.38');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
   const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
@@ -16,16 +16,16 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 42]);
-  assert.deepEqual(rp.header.version, [1, 0, 6]);
+  assert.deepEqual(bp.header.version, [1, 0, 43]);
+  assert.deepEqual(rp.header.version, [1, 0, 7]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server' && d.version === '2.13.0-beta'), true);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
-  assert.deepEqual(rpDep.version, [1, 0, 6]);
+  assert.deepEqual(rpDep.version, [1, 0, 7]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.42"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.50"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.43"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.51"/);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot_red.png')), true);
   const hud = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8'));
@@ -110,7 +110,10 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'fb.cloud.merge_title', 'fb.recover.title',
     'showFormWithRetry', 'unmountPlayerSafely', 'minecraft:weakness',
     'entityDie', 'home-respawn/queue', 'isHomeRespawn', 'fb.pen.opening',
-    'fb.profile.export_reused', 'fb.death.respawn_home', 'fb.portal.unmounted'
+    'fb.profile.export_reused', 'fb.death.respawn_home', 'fb.portal.unmounted',
+    'futurebridge:ctp', 'parseCtpArgs', '/v1/ctp/request', 'homeJoinOnlyCached',
+    'syncedDifficultyCached', 'fb.death.slain_by', 'fb.portal.flow_blocked',
+    'fb.board.global', 'fb.board.local', 'fb.board.private'
   ]) {
     assert.equal(script.includes(token), true, `Expected ${token} in main.js`);
   }

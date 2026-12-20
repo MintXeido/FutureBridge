@@ -34,6 +34,17 @@ function createAdminOps({
   getHomeRespawnEnabled,
   setHomeRespawnEnabled,
   setHomeServer,
+  getHomeJoinOnly,
+  setHomeJoinOnly,
+  getDifficulty,
+  setDifficulty,
+  getPortalsEnabled,
+  setPortalsEnabled,
+  getPortalFlowBlocked,
+  setPortalFlowBlocked,
+  bumpPortalVersion,
+  pushAdminMessage,
+  getAdminMessageLog,
   wakeServerById,
   triggerServerWakeWebhook,
   getAllowlistEnabled,
@@ -278,6 +289,9 @@ function createAdminOps({
       const sharedPcdEnabled = await getSharedPcdEnabled();
       const crossMessagingEnabled = await getCrossMessagingEnabled();
       const homeRespawnEnabled = await getHomeRespawnEnabled();
+      const homeJoinOnly = await getHomeJoinOnly();
+      const difficulty = await getDifficulty();
+      const portalsEnabled = await getPortalsEnabled();
       const allowlistEnabled = await getAllowlistEnabled();
       const serverAllowlist = await getServerAllowlist();
       const serverBlocklist = await getServerBlocklist();
@@ -286,7 +300,7 @@ function createAdminOps({
       const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, is_home_server AS isHomeServer, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
       sendJson(res, 200, {
         username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes,
-        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, allowlistEnabled, panicMode, lockdownMode },
+        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode },
         lists: { allowlist: serverAllowlist, blocklist: serverBlocklist },
         stats, servers: servers.map(s => ({ ...s, isHomeServer: !!s.isHomeServer }))
       });
@@ -310,6 +324,137 @@ function createAdminOps({
       const homeRespawnEnabled = await setHomeRespawnEnabled(b.enabled);
       await auditEvent('api_home_respawn_toggle', homeRespawnEnabled ? 'enabled' : 'disabled');
       sendJson(res, 200, { status: 'updated', homeRespawnEnabled });
+      return true;
+    }
+
+    // 2c-2c. Home-only direct join lock (default ON; prevents bypassing Home server)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/home-join-only') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
+      const homeJoinOnly = await setHomeJoinOnly(b.enabled);
+      await auditEvent('api_home_join_only_toggle', homeJoinOnly ? 'enabled' : 'disabled');
+      sendJson(res, 200, { status: 'updated', homeJoinOnly });
+      return true;
+    }
+
+    // 2c-2d. Synchronized game difficulty across all servers
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/difficulty') {
+      const b = await readJson(req);
+      const diff = String(b.difficulty || '').toLowerCase();
+      if (!['peaceful', 'easy', 'normal', 'hard'].includes(diff)) { sendJson(res, 400, { error: 'Expected peaceful|easy|normal|hard' }); return true; }
+      await setDifficulty(diff);
+      await auditEvent('api_difficulty_set', diff);
+      sendJson(res, 200, { status: 'updated', difficulty: diff });
+      return true;
+    }
+
+    // 2c-2e. Portals Dashboard (Web exclusive): list, toggle, revoke, delete, network flow control
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/portals/list') {
+      const [rows] = await pool.query(
+        'SELECT portal_id AS portalId, pattern_key AS pairKey, server_id AS serverId, target_server_id AS targetServerId, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, color_key AS colorKey, active, created_at AS createdAt FROM fb_portals ORDER BY pattern_key, server_id'
+      );
+      const portalsEnabled = await getPortalsEnabled();
+      const blockedPairs = await getPortalFlowBlocked();
+      const pairMap = new Map();
+      for (const r of rows) {
+        if (!pairMap.has(r.pairKey)) pairMap.set(r.pairKey, { pairKey: r.pairKey, colorKey: r.colorKey, count: 0, activeCount: 0, blocked: blockedPairs.includes(r.pairKey) });
+        const pm = pairMap.get(r.pairKey);
+        pm.count++;
+        if (r.active) pm.activeCount++;
+      }
+      sendJson(res, 200, {
+        portalsEnabled,
+        blockedPairs,
+        pairs: [...pairMap.values()],
+        portals: rows.map(r => ({ ...r, active: !!r.active, flowBlocked: !portalsEnabled || blockedPairs.includes(r.pairKey) }))
+      });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/portals/action') {
+      const b = await readJson(req);
+      const action = String(b.action || '');
+      if (action === 'toggle_global') {
+        if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
+        const portalsEnabled = await setPortalsEnabled(b.enabled);
+        await auditEvent('api_portals_global', portalsEnabled ? 'enabled' : 'disabled');
+        sendJson(res, 200, { status: 'updated', portalsEnabled });
+        return true;
+      }
+      if (action === 'toggle_pair_block') {
+        const pairKey = String(b.pairKey || '').trim();
+        if (!pairKey) { sendJson(res, 400, { error: 'Expected pairKey' }); return true; }
+        const cur = new Set(await getPortalFlowBlocked());
+        const block = cur.has(pairKey) ? false : true;
+        if (block) cur.add(pairKey); else cur.delete(pairKey);
+        await setPortalFlowBlocked([...cur]);
+        await auditEvent('api_portal_pair_flow', block ? 'blocked' : 'allowed');
+        sendJson(res, 200, { status: 'updated', pairKey, blocked: block });
+        return true;
+      }
+      if (action === 'revoke_pair') {
+        const pairKey = String(b.pairKey || '').trim();
+        if (!pairKey) { sendJson(res, 400, { error: 'Expected pairKey' }); return true; }
+        const [del] = await pool.execute('DELETE FROM fb_portals WHERE pattern_key=?', [pairKey]);
+        bumpPortalVersion();
+        await auditEvent('api_portal_pair_revoked', `count_${del.affectedRows || 0}`);
+        sendJson(res, 200, { status: 'revoked', pairKey, deletedCount: Number(del.affectedRows || 0) });
+        return true;
+      }
+      const portalId = String(b.portalId || '').trim();
+      if (!validUuid(portalId)) { sendJson(res, 400, { error: 'Expected portalId' }); return true; }
+      if (action === 'toggle_active') {
+        const [pRows] = await pool.execute('SELECT active FROM fb_portals WHERE portal_id=? LIMIT 1', [portalId]);
+        if (!pRows.length) { sendJson(res, 404, { error: 'portal_not_found' }); return true; }
+        const next = !pRows[0].active;
+        await pool.execute('UPDATE fb_portals SET active=? WHERE portal_id=?', [next ? 1 : 0, portalId]);
+        bumpPortalVersion();
+        sendJson(res, 200, { status: 'updated', portalId, active: next });
+        return true;
+      }
+      if (action === 'delete') {
+        const [pRows] = await pool.execute('SELECT pattern_key FROM fb_portals WHERE portal_id=? LIMIT 1', [portalId]);
+        if (!pRows.length) { sendJson(res, 404, { error: 'portal_not_found' }); return true; }
+        await pool.execute('DELETE FROM fb_portals WHERE portal_id=?', [portalId]);
+        await pool.execute('UPDATE fb_portals SET active=0 WHERE pattern_key=?', [pRows[0].pattern_key]);
+        bumpPortalVersion();
+        sendJson(res, 200, { status: 'deleted', portalId });
+        return true;
+      }
+      sendJson(res, 400, { error: 'invalid_portal_action' });
+      return true;
+    }
+
+    // 2c-2f. Message Board (Web exclusive): send global, local, or private message
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/messages/history') {
+      sendJson(res, 200, { messages: getAdminMessageLog() });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/messages/send') {
+      const b = await readJson(req);
+      const scope = String(b.scope || '');
+      const msg = String(b.message || '').trim().slice(0, 280);
+      if (!['global', 'local', 'private'].includes(scope) || !msg) {
+        sendJson(res, 400, { error: 'Expected scope global|local|private and non-empty message' });
+        return true;
+      }
+      let targetServerId = null;
+      let targetPlayerId = null;
+      if (scope === 'local') {
+        targetServerId = String(b.targetServerId || '').trim();
+        if (!targetServerId) { sendJson(res, 400, { error: 'targetServerId required for local messages' }); return true; }
+      }
+      if (scope === 'private') {
+        const target = String(b.targetPlayer || '').trim();
+        if (!target) { sendJson(res, 400, { error: 'targetPlayer (FB username or Player ID) required for private messages' }); return true; }
+        const [pRows] = validUuid(target)
+          ? await pool.execute('SELECT player_id FROM fb_ppi WHERE player_id=? LIMIT 1', [target])
+          : await pool.execute('SELECT player_id FROM fb_ppi WHERE LOWER(fb_username)=LOWER(?) LIMIT 1', [target]);
+        if (!pRows.length) { sendJson(res, 404, { error: 'player_not_found', message: 'No matching FutureBridge player found.' }); return true; }
+        targetPlayerId = pRows[0].player_id;
+      }
+      const entry = pushAdminMessage({ scope, targetServerId, targetPlayerId, senderDisplay: admin.username, title: String(b.title || '').trim().slice(0, 64), message: msg });
+      await auditEvent('api_message_board_send', scope);
+      sendJson(res, 201, { status: 'sent', entry });
       return true;
     }
 

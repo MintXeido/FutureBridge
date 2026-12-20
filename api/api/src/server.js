@@ -27,12 +27,14 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.9.5';
-const MAX_CHAT_RING = 100;
+const API_VERSION = '0.9.6';
+const MAX_CHAT_RING = 150;
 const CHAT_TTL_MS = 2 * 60 * 1000;
 const PENDING_KICK_TTL_MS = 5 * 60 * 1000;
+const VALID_DIFFICULTIES = new Set(['peaceful', 'easy', 'normal', 'hard']);
 let chatSeq = 1;
 const chatRing = [];
+const adminMessageLog = [];
 const pendingPlayerKicks = new Map();
 let portalVersion = 1;
 
@@ -585,8 +587,21 @@ async function initDb() {
   const [arrCols] = await pool.query('SHOW COLUMNS FROM fb_portal_arrivals');
   const arrNames = new Set(arrCols.map(c => c.Field));
   if (!arrNames.has('is_home_respawn')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN is_home_respawn TINYINT(1) NOT NULL DEFAULT 0 AFTER axis');
+  if (!arrNames.has('arrival_mode')) await pool.query("ALTER TABLE fb_portal_arrivals ADD COLUMN arrival_mode ENUM('portal','home','coords','player') NOT NULL DEFAULT 'portal' AFTER is_home_respawn");
+  if (!arrNames.has('target_player_name')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN target_player_name VARCHAR(64) NULL AFTER arrival_mode');
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('home_respawn_enabled', 'true')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('home_join_only', 'true')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('difficulty', '\"normal\"')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('portals_enabled', 'true')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('portal_flow_blocked', '[]')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('home-server-single-export-death-chat-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('difficulty-portals-ctp-homeonly-v1')");
+  // Ensure an existing enrolled server becomes home if none is marked yet.
+  const [hasHomeRows] = await pool.query('SELECT COUNT(*) AS c FROM fb_sten_servers WHERE is_home_server=1');
+  if (Number(hasHomeRows[0]?.c || 0) === 0) {
+    const [firstSrv] = await pool.query('SELECT server_id FROM fb_sten_servers ORDER BY created_at ASC, server_id ASC LIMIT 1');
+    if (firstSrv.length) await pool.execute('UPDATE fb_sten_servers SET is_home_server=1 WHERE server_id=?', [firstSrv[0].server_id]);
+  }
 
   // Clean/rename migration keys per 0.7.0 naming standard.
   await pool.query("DELETE FROM fb_migrations WHERE migration_key='snapshots-json-to-mariadb-v1'");
@@ -997,6 +1012,20 @@ async function getCrossMessagingEnabled(conn = pool) {
 }
 async function getHomeRespawnEnabled(conn = pool) {
   return (await getSetting('home_respawn_enabled', true, conn)) !== false;
+}
+async function getHomeJoinOnly(conn = pool) {
+  return (await getSetting('home_join_only', true, conn)) !== false;
+}
+async function getDifficulty(conn = pool) {
+  const v = String(await getSetting('difficulty', 'normal', conn) || 'normal').toLowerCase();
+  return VALID_DIFFICULTIES.has(v) ? v : 'normal';
+}
+async function getPortalsEnabled(conn = pool) {
+  return (await getSetting('portals_enabled', true, conn)) !== false;
+}
+async function getPortalFlowBlocked(conn = pool) {
+  const arr = await getSetting('portal_flow_blocked', [], conn);
+  return Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : [];
 }
 async function getHomeServer(conn = pool) {
   const [rows] = await conn.query("SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE is_home_server=1 LIMIT 1");
@@ -2203,13 +2232,16 @@ async function handler(req, res) {
       const [rows] = await pool.execute('SELECT * FROM fb_portals WHERE server_id=? AND dimension_id=? AND origin_x=? AND origin_y=? AND origin_z=? LIMIT 1', [b.serverId, b.dimensionId, b.originX, b.originY, b.originZ]);
       if (!rows.length) return sendJson(res, 404, { error: 'portal_not_found' });
       const p = rows[0];
+      const portalsOn = await getPortalsEnabled();
+      const blockedPairs = await getPortalFlowBlocked();
+      const flowBlocked = !portalsOn || blockedPairs.includes(p.pattern_key);
       let target = null;
       if (p.target_server_id) {
         await refreshOfflineServers();
         const [srv] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [p.target_server_id]);
         target = srv[0] || null;
       }
-      return sendJson(res, 200, { portalId: p.portal_id, pairKey: p.pattern_key, colorKey: p.color_key, active: !!p.active, targetServer: target });
+      return sendJson(res, 200, { portalId: p.portal_id, pairKey: p.pattern_key, colorKey: p.color_key, active: !!p.active && !flowBlocked, flowBlocked, targetServer: target });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/portals/unregister') {
@@ -2301,6 +2333,61 @@ async function handler(req, res) {
       return sendJson(res, 200, { queued: true, homeServer: home, expiresAtMs });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
+  // Cross-server /ctp transfer queue (supports @h home, @d portal drop-off, exact coords, or target player!)
+  if (req.method === 'POST' && url.pathname === '/v1/ctp/request') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || !validUuid(b.playerId)) return sendJson(res, 400, { error: 'Expected serverId and playerId' });
+      if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const rawTarget = String(b.targetServer || '').trim();
+      let dest = null;
+      if (!rawTarget || rawTarget.toLowerCase() === '@h') {
+        dest = await getHomeServer();
+      } else {
+        const [srvRows] = await pool.execute(
+          "SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE (LOWER(server_id)=LOWER(?) OR LOWER(display_name)=LOWER(?)) AND status<>'suspended' LIMIT 1",
+          [rawTarget, rawTarget]
+        );
+        dest = srvRows[0] || null;
+      }
+      if (!dest) return sendJson(res, 404, { error: 'target_server_not_found', message: 'Target server not found or not enrolled.' });
+      if (!dest.transferHost || !dest.transferPort) return sendJson(res, 409, { error: 'missing_transfer_endpoint', message: 'Target server is missing its transfer host/port in /sten.' });
+
+      let arrivalMode = ['portal', 'home', 'coords', 'player'].includes(b.arrivalMode) ? b.arrivalMode : 'portal';
+      let dimId = typeof b.dimensionId === 'string' && b.dimensionId ? b.dimensionId.slice(0, 80) : 'minecraft:overworld';
+      let ox = Number.isFinite(Number(b.x)) ? Math.round(Number(b.x)) : 0;
+      let oy = Number.isFinite(Number(b.y)) ? Math.round(Number(b.y)) : 64;
+      let oz = Number.isFinite(Number(b.z)) ? Math.round(Number(b.z)) : 0;
+      let axis = 'x';
+      let targetPlayerName = typeof b.targetPlayerName === 'string' && b.targetPlayerName.trim() ? b.targetPlayerName.trim().slice(0, 64) : null;
+      let isHomeRespawn = arrivalMode === 'home' ? 1 : 0;
+
+      if (arrivalMode === 'portal') {
+        const [destPortals] = await pool.execute(
+          'SELECT dimension_id, origin_x, origin_y, origin_z, axis FROM fb_portals WHERE server_id=? ORDER BY (target_server_id=?) DESC, active DESC, created_at ASC LIMIT 1',
+          [dest.serverId, b.serverId]
+        );
+        if (destPortals.length) {
+          dimId = destPortals[0].dimension_id;
+          ox = Number(destPortals[0].origin_x);
+          oy = Number(destPortals[0].origin_y);
+          oz = Number(destPortals[0].origin_z);
+          axis = destPortals[0].axis || 'x';
+        } else {
+          arrivalMode = 'home';
+          isHomeRespawn = 1;
+        }
+      }
+      const expiresAtMs = Date.now() + 120000;
+      await pool.execute(
+        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)
+         ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id=VALUES(dimension_id), origin_x=VALUES(origin_x), origin_y=VALUES(origin_y), origin_z=VALUES(origin_z), axis=VALUES(axis), is_home_respawn=VALUES(is_home_respawn), arrival_mode=VALUES(arrival_mode), target_player_name=VALUES(target_player_name), expires_at_ms=VALUES(expires_at_ms)`,
+        [b.playerId, dest.serverId, dimId, ox, oy, oz, axis, isHomeRespawn, arrivalMode, targetPlayerName, expiresAtMs]
+      );
+      return sendJson(res, 200, { queued: true, arrivalMode, targetServer: dest, expiresAtMs });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
   if (req.method === 'POST' && url.pathname === '/v1/portals/arrival/consume') {
     try {
       const b = await readJson(req);
@@ -2313,7 +2400,7 @@ async function handler(req, res) {
       try {
         await conn.beginTransaction();
         const [rows] = await conn.execute(
-          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, expires_at_ms FROM fb_portal_arrivals WHERE player_id=? AND target_server_id=? FOR UPDATE',
+          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms FROM fb_portal_arrivals WHERE player_id=? AND target_server_id=? FOR UPDATE',
           [b.playerId, b.serverId]
         );
         if (rows.length) {
@@ -2325,7 +2412,9 @@ async function handler(req, res) {
               originY: Number(rows[0].origin_y),
               originZ: Number(rows[0].origin_z),
               axis: rows[0].axis,
-              isHomeRespawn: !!rows[0].is_home_respawn
+              isHomeRespawn: !!rows[0].is_home_respawn,
+              arrivalMode: rows[0].arrival_mode || (rows[0].is_home_respawn ? 'home' : 'portal'),
+              targetPlayerName: rows[0].target_player_name || null
             };
           }
         }
@@ -2381,6 +2470,8 @@ async function handler(req, res) {
       const now = Date.now();
       pruneChatRing(now);
       const deliveredServers = [];
+      const deathKey = isDeath && typeof b.deathKey === 'string' && /^fb\.death\.[a-z0-9_.]+$/i.test(b.deathKey) ? b.deathKey : null;
+      const deathArgs = isDeath && Array.isArray(b.deathArgs) ? b.deathArgs.slice(0, 4).map(x => String(x ?? '').slice(0, 64)) : [];
       for (const row of partners) {
         chatSeq++;
         chatRing.push({
@@ -2390,6 +2481,7 @@ async function handler(req, res) {
           senderDisplay,
           message: msg,
           kind: isDeath ? 'death' : 'chat',
+          ...(deathKey ? { deathKey, deathArgs } : {}),
           createdAtMs: now
         });
         deliveredServers.push(row.target_server_id);
@@ -2407,7 +2499,7 @@ async function handler(req, res) {
     if (afterId === 0) {
       return sendJson(res, 200, { messages: [], lastId: chatSeq });
     }
-    const messages = chatRing.filter(m => m.targetServerId === serverId && m.msgId > afterId).slice(0, 50);
+    const messages = chatRing.filter(m => (m.targetServerId === serverId || m.targetServerId === '*') && m.msgId > afterId).slice(0, 50);
     return sendJson(res, 200, { messages, lastId: chatSeq });
   }
 
@@ -2539,9 +2631,12 @@ async function handler(req, res) {
     const forceAutoIfSync = await getForceAutoIfSync();
     const sharedPcdEnabled = await getSharedPcdEnabled();
     const homeRespawnEnabled = await getHomeRespawnEnabled();
+    const homeJoinOnly = await getHomeJoinOnly();
+    const difficulty = await getDifficulty();
+    const portalsEnabled = await getPortalsEnabled();
     return sendJson(res, 200, {
       apiVersion: API_VERSION, apiName: CONFIG.apiName,
-      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, homeRespawnEnabled, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
+      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, homeRespawnEnabled, homeJoinOnly, difficulty, portalsEnabled, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
       selfServer, homeServer, servers: mappedServers, activePlayerCount: Number(activePlayers[0].c), activePortalCount: Number(activePortals[0].c)
     });
   }
@@ -2576,6 +2671,27 @@ async function handler(req, res) {
       return sendJson(res, 200, { status: 'updated', homeRespawnEnabled: b.enabled });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
+  if (req.method === 'POST' && url.pathname === '/v1/sten/settings/home-join-only') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected serverId and boolean enabled' });
+      if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      await setSetting('home_join_only', b.enabled);
+      await auditEvent('sten_home_join_only_toggle', b.enabled ? 'enabled' : 'disabled', { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', homeJoinOnly: b.enabled });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/sten/settings/difficulty') {
+    try {
+      const b = await readJson(req);
+      const diff = String(b.difficulty || '').toLowerCase();
+      if (!validId(b.serverId, 80) || !VALID_DIFFICULTIES.has(diff)) return sendJson(res, 400, { error: 'Expected serverId and difficulty peaceful|easy|normal|hard' });
+      if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      await setSetting('difficulty', diff);
+      await auditEvent('sten_difficulty_set', diff, { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', difficulty: diff });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
 
   // SPI enrollment & heartbeats
   if (req.method === 'POST' && url.pathname === '/v1/spi/register') {
@@ -2600,9 +2716,11 @@ async function handler(req, res) {
         "INSERT INTO fb_sten_servers(server_id,display_name,status,endpoint,metadata,server_provider,mc_version,auth_token_hash,last_seen_at) VALUES (?,?,'registered',NULL,NULL,?,?,?,NULL) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),status='registered',server_provider=COALESCE(VALUES(server_provider),server_provider),mc_version=COALESCE(VALUES(mc_version),mc_version),auth_token_hash=VALUES(auth_token_hash),updated_at=CURRENT_TIMESTAMP(3)",
         [b.serverId, b.serverName.trim(), provider, mcVersion, sha256(serverToken)]
       );
-      if (b.isHomeServer === true) await setHomeServer(b.serverId);
-      console.log(`[SPI] Server enrolled: serverId=${b.serverId}`);
-      return sendJson(res, 201, { status: 'registered', serverId: b.serverId, serverName: b.serverName.trim(), isHomeServer: b.isHomeServer === true, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
+      const [homeCheck] = await pool.query('SELECT COUNT(*) AS c FROM fb_sten_servers WHERE is_home_server=1');
+      const autoHome = b.isHomeServer === true || Number(homeCheck[0]?.c || 0) === 0;
+      if (autoHome) await setHomeServer(b.serverId);
+      console.log(`[SPI] Server enrolled: serverId=${b.serverId} home=${autoHome}`);
+      return sendJson(res, 201, { status: 'registered', serverId: b.serverId, serverName: b.serverName.trim(), isHomeServer: autoHome, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: 'spi_registration_failed' }); }
   }
   // Check & approve manually pre-created SPI server registrations (one-time approval code required!)
@@ -2634,9 +2752,11 @@ async function handler(req, res) {
         "UPDATE fb_sten_servers SET status='online', auth_token_hash=?, approval_token_hash=NULL, last_seen_at=CURRENT_TIMESTAMP(3) WHERE server_id=?",
         [sha256(serverToken), b.serverId]
       );
-      if (b.isHomeServer === true) await setHomeServer(b.serverId);
+      const [homeCheck2] = await pool.query('SELECT COUNT(*) AS c FROM fb_sten_servers WHERE is_home_server=1');
+      const autoHome2 = b.isHomeServer === true || Number(homeCheck2[0]?.c || 0) === 0;
+      if (autoHome2) await setHomeServer(b.serverId);
       await auditEvent('spi_manual_approval_granted', 'approved', { serverId: b.serverId });
-      return sendJson(res, 200, { status: 'approved', serverId: b.serverId, serverName: rows[0].display_name, isHomeServer: b.isHomeServer === true, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
+      return sendJson(res, 200, { status: 'approved', serverId: b.serverId, serverName: rows[0].display_name, isHomeServer: autoHome2, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   const spiServerMatch = url.pathname.match(/^\/v1\/spi\/servers\/([a-zA-Z0-9_-]{1,80})(?:\/(heartbeat))?$/);
@@ -2660,6 +2780,9 @@ async function handler(req, res) {
       lastChatId: chatSeq,
       portalVersion,
       homeRespawnEnabled: await getHomeRespawnEnabled(),
+      homeJoinOnly: await getHomeJoinOnly(),
+      difficulty: await getDifficulty(),
+      portalsEnabled: await getPortalsEnabled(),
       homeServer: await getHomeServer(),
       pendingKicks: getPendingKicksForServer(serverId)
     });
@@ -2805,6 +2928,32 @@ const adminOps = createAdminOps({
   getForceAutoIfSync, setForceAutoIfSync, getSharedPcdEnabled, setSharedPcdEnabled,
   getCrossMessagingEnabled, setCrossMessagingEnabled: v => setSetting('cross_messaging_enabled', !!v),
   getHomeRespawnEnabled, setHomeRespawnEnabled: v => setSetting('home_respawn_enabled', !!v), setHomeServer,
+  getHomeJoinOnly, setHomeJoinOnly: v => setSetting('home_join_only', !!v),
+  getDifficulty, setDifficulty: v => setSetting('difficulty', v),
+  getPortalsEnabled, setPortalsEnabled: v => { portalVersion++; return setSetting('portals_enabled', !!v); },
+  getPortalFlowBlocked, setPortalFlowBlocked: v => { portalVersion++; return setSetting('portal_flow_blocked', v); },
+  bumpPortalVersion: () => { portalVersion++; },
+  pushAdminMessage: ({ scope, targetServerId, targetPlayerId, senderDisplay, title, message }) => {
+    const now = Date.now();
+    pruneChatRing(now);
+    chatSeq++;
+    const entry = {
+      msgId: chatSeq,
+      sourceServerId: 'FutureBridge',
+      targetServerId: scope === 'local' ? targetServerId : '*',
+      senderDisplay: senderDisplay || 'Admin',
+      title: title || '',
+      message,
+      kind: scope === 'private' ? 'private' : 'broadcast',
+      ...(scope === 'private' ? { targetPlayerId } : {}),
+      createdAtMs: now
+    };
+    chatRing.push(entry);
+    adminMessageLog.unshift({ ...entry, scope });
+    if (adminMessageLog.length > 25) adminMessageLog.length = 25;
+    return entry;
+  },
+  getAdminMessageLog: () => adminMessageLog,
   wakeServerById, triggerServerWakeWebhook,
   getAllowlistEnabled, setAllowlistEnabled: v => setSetting('allowlist_enabled', !!v),
   getServerAllowlist, setServerAllowlist: v => setSetting('server_allowlist', v),

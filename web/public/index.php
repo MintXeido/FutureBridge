@@ -178,7 +178,7 @@ $token = admin_token();
 if (!$token) redirect('/login');
 
 $tab = (string)($_GET['tab'] ?? 'summary');
-if (!in_array($tab, ['summary', 'db', 'spi', 'ppi', 'pcd', 'account'], true)) $tab = 'summary';
+if (!in_array($tab, ['summary', 'db', 'spi', 'portals', 'messages', 'ppi', 'pcd', 'account'], true)) $tab = 'summary';
 $q = trim((string)($_GET['q'] ?? ''));
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -209,6 +209,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $r = api_request('/v1/api-admin/settings/cross-messaging', 'POST', ['enabled' => $en], $token);
         flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Cross-Messaging ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
         redirect('/dashboard?tab=db');
+    }
+
+    if ($act === 'set_difficulty') {
+        $diff = strtolower(trim((string)($_POST['difficulty'] ?? 'normal')));
+        $r = api_request('/v1/api-admin/settings/difficulty', 'POST', ['difficulty' => $diff], $token);
+        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Game difficulty synced to ' . strtoupper($diff) . '.') : (string)($r['body']['error'] ?? 'Failed.'));
+        redirect('/dashboard?tab=db');
+    }
+
+    if ($act === 'toggle_home_join_only') {
+        $en = ($_POST['enabled'] ?? '0') === '1';
+        $r = api_request('/v1/api-admin/settings/home-join-only', 'POST', ['enabled' => $en], $token);
+        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Home-Only Direct Join Lock ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
+        redirect('/dashboard?tab=spi');
+    }
+
+    if ($act === 'portal_action') {
+        $payload = ['action' => (string)($_POST['portal_op'] ?? '')];
+        if (isset($_POST['enabled'])) $payload['enabled'] = ($_POST['enabled'] === '1');
+        if (!empty($_POST['pair_key'])) $payload['pairKey'] = (string)$_POST['pair_key'];
+        if (!empty($_POST['portal_id'])) $payload['portalId'] = (string)$_POST['portal_id'];
+        $r = api_request('/v1/api-admin/portals/action', 'POST', $payload, $token);
+        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Portal action completed: ' . $payload['action']) : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Portal action failed.'));
+        redirect('/dashboard?tab=portals');
+    }
+
+    if ($act === 'send_board_message') {
+        $payload = [
+            'scope' => (string)($_POST['scope'] ?? 'global'),
+            'title' => trim((string)($_POST['title'] ?? '')),
+            'message' => trim((string)($_POST['message'] ?? '')),
+            'targetServerId' => trim((string)($_POST['target_server_id'] ?? '')),
+            'targetPlayer' => trim((string)($_POST['target_player'] ?? '')),
+        ];
+        $r = api_request('/v1/api-admin/messages/send', 'POST', $payload, $token);
+        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Message queued (' . $payload['scope'] . ').') : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Could not send message.'));
+        redirect('/dashboard?tab=messages');
     }
 
     if ($act === 'toggle_home_respawn') {
@@ -410,6 +447,8 @@ $forceAuto = ($settings['forceAutoIfSync'] ?? true) !== false;
 $sharedPcdOn = ($settings['sharedPcdEnabled'] ?? true) !== false;
 $crossMsgOn = ($settings['crossMessagingEnabled'] ?? true) !== false;
 $homeRespawnOn = ($settings['homeRespawnEnabled'] ?? true) !== false;
+$homeJoinOnlyOn = ($settings['homeJoinOnly'] ?? true) !== false;
+$syncDifficulty = (string)($settings['difficulty'] ?? 'normal');
 $allowlistOn = !empty($settings['allowlistEnabled']);
 $panicOn = !empty($settings['panicMode']);
 $lockdownOn = !empty($settings['lockdownMode']);
@@ -444,6 +483,16 @@ if ($tab === 'pcd') {
     $cr = api_request('/v1/api-admin/pcd/list' . ($q !== '' ? '?q=' . urlencode($q) : ''), 'GET', null, $token);
     $pcdList = $cr['body']['pcds'] ?? [];
 }
+$portalData = ['portalsEnabled' => true, 'pairs' => [], 'portals' => []];
+if ($tab === 'portals') {
+    $po = api_request('/v1/api-admin/portals/list', 'GET', null, $token);
+    if ($po['status'] < 300 && is_array($po['body'])) $portalData = $po['body'];
+}
+$msgHistory = [];
+if ($tab === 'messages') {
+    $mh = api_request('/v1/api-admin/messages/history', 'GET', null, $token);
+    $msgHistory = $mh['body']['messages'] ?? [];
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -463,6 +512,8 @@ if ($tab === 'pcd') {
         </a>
         <a href="/dashboard?tab=db" class="nav-link <?= $tab === 'db' ? 'active' : '' ?>">Database</a>
         <a href="/dashboard?tab=spi" class="nav-link <?= $tab === 'spi' ? 'active' : '' ?>">SPI</a>
+        <a href="/dashboard?tab=portals" class="nav-link <?= $tab === 'portals' ? 'active' : '' ?>">Portals</a>
+        <a href="/dashboard?tab=messages" class="nav-link <?= $tab === 'messages' ? 'active' : '' ?>">Messages</a>
         <a href="/dashboard?tab=ppi" class="nav-link <?= $tab === 'ppi' ? 'active' : '' ?>">PPI</a>
         <a href="/dashboard?tab=pcd" class="nav-link <?= $tab === 'pcd' ? 'active' : '' ?>">PCD</a>
       </nav>
@@ -534,6 +585,19 @@ if ($tab === 'pcd') {
             </div>
             <div class="divider"></div>
             <div class="inline-actions" style="justify-content:space-between">
+              <span><strong>Game Difficulty (Synced)</strong><br><span class="muted">Enforced across all connected Bedrock servers.</span></span>
+              <form method="post" action="/dashboard?tab=db" class="inline-actions">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="set_difficulty">
+                <select name="difficulty" style="width:130px;padding:5px 7px">
+                  <?php foreach (['peaceful', 'easy', 'normal', 'hard'] as $df): ?>
+                    <option value="<?= h($df) ?>" <?= $syncDifficulty === $df ? 'selected' : '' ?>><?= h(ucfirst($df)) ?></option>
+                  <?php endforeach; ?>
+                </select>
+                <button type="submit" class="btn" title="Sync game difficulty to all registered servers">Apply</button>
+              </form>
+            </div>
+            <div class="divider"></div>
+            <div class="inline-actions" style="justify-content:space-between">
               <span><strong>Panic Mode</strong><br><span class="muted">API instability safety pause (ops stay connected).</span></span>
               <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_panic"><input type="hidden" name="enabled" value="<?= $panicOn ? '0' : '1' ?>"><button type="submit" title="Pause non-operator connections during API instability" class="btn <?= $panicOn ? 'btn-ok' : 'btn-danger' ?>"><?= $panicOn ? 'Clear Panic' : 'Activate Panic' ?></button></form>
             </div>
@@ -578,6 +642,15 @@ if ($tab === 'pcd') {
       </div>
 
     <?php elseif ($tab === 'spi'): ?>
+      <div class="panel">
+        <div class="inline-actions" style="justify-content:space-between">
+          <div>
+            <strong>Home-Only Direct Join Lock</strong><br>
+            <span class="muted">When ON (default), non-operators trying to manually join a non-home server without a portal/CTP transfer are kicked back to the Home Server.</span>
+          </div>
+          <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_home_join_only"><input type="hidden" name="enabled" value="<?= $homeJoinOnlyOn ? '0' : '1' ?>"><button type="submit" title="Require players to enter through the Home Server (prevents positional cheating)" class="btn <?= $homeJoinOnlyOn ? 'btn-ok' : 'btn-danger' ?>"><?= $homeJoinOnlyOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
+        </div>
+      </div>
       <div class="panel">
         <h2>Enrolled &amp; Pending Servers</h2>
         <table>
@@ -656,6 +729,117 @@ if ($tab === 'pcd') {
           <p class="muted"><strong>Blocked:</strong> <?php if (!$lists['blocklist']): ?>none<?php else: foreach ($lists['blocklist'] as $s): ?>
             <form method="post" action="/dashboard?tab=spi" style="display:inline"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_list"><input type="hidden" name="list_op" value="block_remove"><input type="hidden" name="server_id" value="<?= h($s) ?>"><button class="stat-chip" style="cursor:pointer;color:#ffb4b4"><?= h($s) ?> &times;</button></form>
           <?php endforeach; endif; ?></p>
+        </div>
+      </div>
+
+    <?php elseif ($tab === 'portals'):
+      $pOn = ($portalData['portalsEnabled'] ?? true) !== false;
+      $pairs = $portalData['pairs'] ?? [];
+      $portals = $portalData['portals'] ?? [];
+    ?>
+      <div class="panel">
+        <div class="inline-actions" style="justify-content:space-between">
+          <div>
+            <h2 style="margin:0">Portals Network &amp; Flow Control</h2>
+            <span class="muted">Manage portal links, pause server-to-server traffic, or revoke connections (Web dashboard exclusive).</span>
+          </div>
+          <form method="post" action="/dashboard?tab=portals">
+            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action">
+            <input type="hidden" name="portal_op" value="toggle_global"><input type="hidden" name="enabled" value="<?= $pOn ? '0' : '1' ?>">
+            <button type="submit" class="btn <?= $pOn ? 'btn-ok' : 'btn-danger' ?>" title="Global kill-switch for all portal travel"><?= $pOn ? 'Network ON — Pause All' : 'Network PAUSED — Resume' ?></button>
+          </form>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Connection Pairs (Network Flow)</h3>
+        <table>
+          <thead><tr><th>Pair</th><th>Portals</th><th>Color</th><th>Flow Status</th><th>Actions</th></tr></thead>
+          <tbody>
+            <?php if (!$pairs): ?><tr><td colspan="5" class="muted">No portal pairs registered yet.</td></tr>
+            <?php else: foreach ($pairs as $pr): ?>
+              <tr>
+                <td><code><?= h($pr['pairKey']) ?></code></td>
+                <td><?= (int)$pr['activeCount'] ?> / <?= (int)$pr['count'] ?> active</td>
+                <td><?= h($pr['colorKey']) ?></td>
+                <td><?= !empty($pr['blocked']) ? '<strong style="color:#ff9b9b">BLOCKED</strong>' : '<strong style="color:#b8ffe0">Allowing</strong>' ?></td>
+                <td>
+                  <div class="inline-actions">
+                    <form method="post" action="/dashboard?tab=portals"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_pair_block"><input type="hidden" name="pair_key" value="<?= h($pr['pairKey']) ?>"><button class="btn" style="padding:4px 9px" title="Block or allow player travel between these two servers"><?= !empty($pr['blocked']) ? 'Allow Flow' : 'Block Flow' ?></button></form>
+                    <form method="post" action="/dashboard?tab=portals" onsubmit="return confirm('Revoke and delete all portals in pair <?= h(addslashes($pr['pairKey'])) ?>?');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="revoke_pair"><input type="hidden" name="pair_key" value="<?= h($pr['pairKey']) ?>"><button class="btn btn-danger" style="padding:4px 9px" title="Revoke and remove both sides of this portal link">Revoke Pair</button></form>
+                  </div>
+                </td>
+              </tr>
+            <?php endforeach; endif; ?>
+          </tbody>
+        </table>
+      </div>
+      <div class="panel">
+        <h3>Registered Portals (<?= count($portals) ?>)</h3>
+        <table>
+          <thead><tr><th>Server &rarr; Target</th><th>Coords / Axis</th><th>State</th><th>Actions</th></tr></thead>
+          <tbody>
+            <?php if (!$portals): ?><tr><td colspan="4" class="muted">No portals created yet.</td></tr>
+            <?php else: foreach ($portals as $po): ?>
+              <tr>
+                <td><strong><?= h($po['serverId']) ?></strong> &rarr; <strong><?= h($po['targetServerId'] ?? '—') ?></strong><br><span class="muted"><?= h($po['dimensionId']) ?></span></td>
+                <td><code><?= (int)$po['originX'] ?>, <?= (int)$po['originY'] ?>, <?= (int)$po['originZ'] ?></code> (<?= h($po['axis']) ?>)</td>
+                <td><?= !empty($po['active']) ? (!empty($po['flowBlocked']) ? '<span style="color:#ffcf66">Paused by Flow</span>' : '<strong style="color:#b8ffe0">Active</strong>') : '<span class="muted">Inactive</span>' ?></td>
+                <td>
+                  <div class="inline-actions">
+                    <form method="post" action="/dashboard?tab=portals"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_active"><input type="hidden" name="portal_id" value="<?= h($po['portalId']) ?>"><button class="btn" style="padding:4px 9px"><?= !empty($po['active']) ? 'Disable' : 'Enable' ?></button></form>
+                    <form method="post" action="/dashboard?tab=portals" onsubmit="return confirm('Delete this portal record?');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="delete"><input type="hidden" name="portal_id" value="<?= h($po['portalId']) ?>"><button class="btn btn-danger" style="padding:4px 9px">Delete</button></form>
+                  </div>
+                </td>
+              </tr>
+            <?php endforeach; endif; ?>
+          </tbody>
+        </table>
+      </div>
+
+    <?php elseif ($tab === 'messages'): ?>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>Message Board (Web Exclusive)</h3>
+          <p class="muted">Send a <strong>Global</strong> broadcast to all servers, a <strong>Local</strong> announcement to one server, or a <strong>Private</strong> message to one player.</p>
+          <form method="post" action="/dashboard?tab=messages" class="form-stack">
+            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="send_board_message">
+            <label>Scope
+              <select name="scope" id="msgScope" onchange="document.getElementById('srvRow').style.display=this.value==='local'?'block':'none';document.getElementById('plrRow').style.display=this.value==='private'?'block':'none';">
+                <option value="global">Global (All Registered Servers)</option>
+                <option value="local">Local (Single Server)</option>
+                <option value="private">Private (Specific Player)</option>
+              </select>
+            </label>
+            <div id="srvRow" style="display:none">
+              <label>Target Server
+                <select name="target_server_id">
+                  <?php foreach ($servers as $srv): ?>
+                    <option value="<?= h($srv['serverId']) ?>"><?= h($srv['serverName'] ?? $srv['serverId']) ?> (<?= h($srv['serverId']) ?>)</option>
+                  <?php endforeach; ?>
+                </select>
+              </label>
+            </div>
+            <div id="plrRow" style="display:none">
+              <label>Target Player (FB Username or Player ID UUID)
+                <input class="input" name="target_player" placeholder="SlimeDonut or UUID">
+              </label>
+            </div>
+            <input class="input" name="title" placeholder="Optional prefix/title (e.g. Maintenance)">
+            <textarea class="input" name="message" rows="3" required maxlength="280" placeholder="Type your message (max 280 chars)..."></textarea>
+            <button type="submit" class="btn btn-ok" title="Send message via FutureBridge chat relay">Send Message</button>
+          </form>
+        </div>
+        <div class="panel">
+          <h3>Recent Messages Sent</h3>
+          <?php if (!$msgHistory): ?><p class="muted">No messages sent from this session yet.</p>
+          <?php else: foreach ($msgHistory as $mh): ?>
+            <div style="padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.08)">
+              <strong>[<?= h(strtoupper((string)($mh['scope'] ?? 'global'))) ?>]</strong>
+              <?php if (!empty($mh['title'])): ?><span><?= h($mh['title']) ?> &mdash; </span><?php endif; ?>
+              <span class="muted"><?= h($mh['targetServerId'] === '*' ? 'All servers' : (string)$mh['targetServerId']) ?></span><br>
+              <?= h($mh['message'] ?? '') ?>
+            </div>
+          <?php endforeach; endif; ?>
         </div>
       </div>
 
