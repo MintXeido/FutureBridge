@@ -24,7 +24,9 @@ function createAdminOps({
   ensurePlayerPcd,
   auditEvent,
   runDeletionSweeper,
-  authorizeAnySpiServer
+  authorizeAnySpiServer,
+  getForceAutoIfSync,
+  setForceAutoIfSync
 }) {
   async function getApiAdminRow(conn = pool) {
     const [rows] = await conn.query(
@@ -244,7 +246,21 @@ function createAdminOps({
       `);
       const stats = Object.fromEntries(counts.map(r => [r.k, Number(r.c)]));
       const adminRow = await getApiAdminRow();
-      sendJson(res, 200, { username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes, stats });
+      const forceAutoIfSync = await getForceAutoIfSync();
+      sendJson(res, 200, { username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes, settings: { forceAutoIfSync }, stats });
+      return true;
+    }
+
+    // 2b. Force Auto IF-Sync toggle (default ON; disables manual /store & /restore for non-operators)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/force-auto-if-sync') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') {
+        sendJson(res, 400, { error: 'Expected boolean enabled' });
+        return true;
+      }
+      const forceAutoIfSync = await setForceAutoIfSync(b.enabled);
+      await auditEvent('api_force_auto_if_sync_toggle', forceAutoIfSync ? 'enabled' : 'disabled');
+      sendJson(res, 200, { status: 'updated', forceAutoIfSync });
       return true;
     }
 

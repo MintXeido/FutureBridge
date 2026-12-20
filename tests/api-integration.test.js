@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, recover PIN reset, cross-chat, portals, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.8.8 Force Auto IF-Sync, My PCD FB username confirm, pool-only PCD, join preview, merge-own, portals, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,13 +54,14 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.8.7 and deprecated contributive columns are dropped.
+    // 1. Health check reports 0.8.8, deprecated contributive columns are dropped, and fb_settings defaults force_auto_if_sync=true.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.8.7');
+    assert.equal(health.json.version, '0.8.8');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_chest LIKE 'contributed_by_player_id'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
+    assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='force_auto_if_sync'"), 'true');
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
@@ -118,12 +119,20 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
     const hostSetupInfo = await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: hostId, confirmHostFbUsername: hostFb }, tA);
     assert.equal(hostSetupInfo.status, 200);
     const hostRecCode = hostSetupInfo.json.recoveryCode;
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
+    // My PCD owner confirmation MUST require FB username (reject MC username!).
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostFbUsername: hostRaw }, tA)).status, 403);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostFbUsername: hostFb }, tA)).status, 200);
 
-    // 6. Auto IF-Sync deduplication: repeated syncOrigin:'fsync' replaces prior fsync entries, preserves manual entries.
+    // 6. Force Auto IF-Sync is ON by default: non-op manual merge/claim & auto-if-sync disable are rejected; op & fsync/isync allowed!
+    assert.equal((await req('/v1/ppi/auto-if-sync', 'POST', { sessionId: sid, serverId: sA, enabled: false }, tA)).status, 409);
+    assert.equal((await req(`/v1/chests/${hostId}/merge`, 'POST', {
+      operationId: `man-blk-${suffix}`, syncOrigin: 'manual', isOperator: false,
+      state: { inventory: [{ typeId: 'minecraft:diamond', amount: 1, slot: 0 }], equipment: [] }
+    }, tA)).status, 403);
     const manualMerge = await req(`/v1/chests/${hostId}/merge`, 'POST', {
       operationId: `man-${suffix}`,
       syncOrigin: 'manual',
+      isOperator: true,
       state: { inventory: [{ typeId: 'minecraft:diamond', amount: 1, slot: 0 }], equipment: [] }
     }, tA);
     assert.equal(manualMerge.status, 201);
@@ -220,13 +229,13 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
     // Enable allowOpManagement on PPI & PCD (requires confirmations).
     assert.equal((await req('/v1/ppi/op-management', 'POST', { sessionId: sid, serverId: sA, enabled: true, confirmUsername: 'WrongName' }, tA)).status, 403);
     assert.equal((await req('/v1/ppi/op-management', 'POST', { sessionId: sid, serverId: sA, enabled: true, confirmUsername: hostRaw }, tA)).status, 200);
-    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: 'Wrong' }, tA)).status, 403);
-    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostFbUsername: hostRaw }, tA)).status, 403);
+    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostFbUsername: hostFb }, tA)).status, 200);
 
     // Now Manage PPI inspect + freeze + refactor_id work!
     assert.equal((await req('/v1/api-admin/ppi/inspect', 'POST', { playerId: hostId, username: hostRaw }, adminToken)).status, 200);
     assert.equal((await req('/v1/api-admin/ppi/action', 'POST', { playerId: hostId, action: 'toggle_freeze' }, adminToken)).json.frozen, true);
-    assert.equal((await req(`/v1/chests/${hostId}/merge`, 'POST', { operationId: `frz-${suffix}`, state: { inventory: [], equipment: [] } }, tA)).status, 423);
+    assert.equal((await req(`/v1/chests/${hostId}/merge`, 'POST', { operationId: `frz-${suffix}`, isOperator: true, state: { inventory: [], equipment: [] } }, tA)).status, 423);
     assert.equal((await req('/v1/api-admin/ppi/action', 'POST', { playerId: hostId, action: 'toggle_freeze' }, adminToken)).json.frozen, false);
 
     // Refactor single PPI ID preserves FKs cleanly.
@@ -245,7 +254,7 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
 
     const ef = await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'toggle_entry_freeze', entryId: manualEntry.entryId }, adminToken);
     assert.equal(ef.json.frozen, true);
-    assert.equal((await req(`/v1/chests/${hostId}/entries/${manualEntry.entryId}/claim`, 'POST', { claimant: sA, leaseMs: 10000 }, tA)).status, 423);
+    assert.equal((await req(`/v1/chests/${hostId}/entries/${manualEntry.entryId}/claim`, 'POST', { claimant: sA, leaseMs: 10000, syncOrigin: 'isync' }, tA)).status, 423);
     await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'toggle_entry_freeze', entryId: manualEntry.entryId }, adminToken);
 
     // Add member -> member's own PCD goes dormant -> kick -> active again.
@@ -321,11 +330,19 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
     assert.equal(lookA.json.active, false);
     assert.equal(lookA.json.targetServer.serverId, sB);
 
-    // 12. 0.8.7 Pool-only shared PCDs, /v1/pcd/join/preview, /v1/pcd/merge-own, switching shared PCDs, and recover ownership reclaim.
+    // Verify My API Force Auto IF-Sync toggle (disable -> non-op manual merge succeeds -> re-enable for clean state).
+    assert.equal((await req('/v1/api-admin/settings/force-auto-if-sync', 'POST', { enabled: false }, adminToken)).json.forceAutoIfSync, false);
+    assert.equal((await req(`/v1/spi/servers/${sA}`, 'GET', undefined, tA)).json.forceAutoIfSync, false);
+    assert.equal((await req('/v1/ppi/auto-if-sync', 'POST', { sessionId: sid, serverId: sA, enabled: false }, tA)).status, 200);
+    assert.equal((await req('/v1/ppi/auto-if-sync', 'POST', { sessionId: sid, serverId: sA, enabled: true }, tA)).status, 200);
+    assert.equal((await req('/v1/api-admin/settings/force-auto-if-sync', 'POST', { enabled: true }, adminToken)).json.forceAutoIfSync, true);
+    assert.equal((await req(`/v1/spi/servers/${sA}`, 'GET', undefined, tA)).json.forceAutoIfSync, true);
+
+    // 12. 0.8.8 Pool-only shared PCDs, /v1/pcd/join/preview, /v1/pcd/merge-own, switching shared PCDs, and recover ownership reclaim.
     // Give member a configured PCD with sharing enabled and 1 item.
     assert.equal((await req('/v1/pcd/setup', 'POST', { playerId: memId, pcdName: `MemV_${suffix}`, pin: '4567' }, tA)).status, 201);
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: memId, enabled: true, currentPin: '4567', confirmHostUsername: memRaw }, tA)).status, 200);
-    assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `memi-${suffix}`, syncOrigin: 'manual', state: { inventory: [{ typeId: 'minecraft:gold_ingot', amount: 3, slot: 0 }], equipment: [] } }, tA)).status, 201);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: memId, enabled: true, currentPin: '4567', confirmHostFbUsername: memFb }, tA)).status, 200);
+    assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `memi-${suffix}`, syncOrigin: 'manual', isOperator: true, state: { inventory: [{ typeId: 'minecraft:gold_ingot', amount: 3, slot: 0 }], equipment: [] } }, tA)).status, 201);
 
     // Prepare a second host with a shared Pool PCD to verify switching shared PCDs cleanly!
     const h2Raw = `Host2_${suffix}`, h2Fb = `fb_h2_${suffix}`, h2PcdName = `Vault2_${suffix}`;
@@ -337,7 +354,7 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
     const h2Setup = await req('/v1/pcd/setup', 'POST', { playerId: h2Id, pcdName: h2PcdName, pin: '2222' }, tA);
     assert.equal(h2Setup.status, 201);
     createdPcdIds.push(h2Setup.json.pcdId);
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: h2Id, enabled: true, currentPin: '2222', confirmHostUsername: h2Raw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: h2Id, enabled: true, currentPin: '2222', confirmHostFbUsername: h2Fb }, tA)).status, 200);
 
     // 12a. Preview Host1 reports memberCount=1, ownEntryCount=1, alreadyInSharedPcd=false (no sharedMode).
     const prev1 = await req('/v1/pcd/join/preview', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123' }, tA);
@@ -380,7 +397,7 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
     assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '1');
 
     // 12b. Join merge moves entries permanently into Host1 pool and leave restores own sharing_enabled=1 without moving pool items back.
-    assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `mempool-${suffix}`, syncOrigin: 'manual', state: { inventory: [{ typeId: 'minecraft:iron_ingot', amount: 2, slot: 1 }], equipment: [] } }, tA)).status, 201);
+    assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `mempool-${suffix}`, syncOrigin: 'manual', isOperator: true, state: { inventory: [{ typeId: 'minecraft:iron_ingot', amount: 2, slot: 1 }], equipment: [] } }, tA)).status, 201);
     const jPoolMerge = await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123', joinMode: 'merge' }, tA);
     assert.equal(jPoolMerge.status, 200);
     assert.equal(jPoolMerge.json.movedEntries, 1);
@@ -415,6 +432,6 @@ test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, re
     }
     for (const pcdId of createdPcdIds) sql(`DELETE FROM fb_pcds WHERE pcd_id='${pcdId}';`);
     for (const id of createdPlayerIds) sql(`DELETE FROM fb_ppi WHERE player_id='${id}';`);
-    sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions;${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
+    sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions; UPDATE fb_settings SET value_json='true' WHERE setting_key='force_auto_if_sync';${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
   }
 });

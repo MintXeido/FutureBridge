@@ -1,6 +1,6 @@
 {
   "name": "futurebridge-api",
-  "version": "0.8.7",
+  "version": "0.8.8",
   "private": true,
   "description": "FutureBridge consent-gated onboarding, PEN/PPI, STEN/SPI and PCD API backed by MariaDB",
   "main": "api/src/server.js",

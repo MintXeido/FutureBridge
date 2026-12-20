@@ -1,16 +1,19 @@
-FutureBridge API 0.8.7
+FutureBridge API 0.8.8
 
-Key changes in 0.8.7
+Key changes in 0.8.8
 --------------------
-- Simplified shared PCDs to Pool-only (Contributive mode set aside):
-  - Migration pool-only-shared-pcd-v1:
-    - Drops fb_pcds.shared_mode.
-    - Drops fb_pcd_chest.contributed_by_player_id (removes redundant column;
-      shared pool entries have no per-player ownership tracking).
-    - Converts any legacy fb_pcd_members.join_mode='contributor' rows to 'merge'
-      and narrows join_mode ENUM to ('dormant','merge').
-  - Removed sharedMode / contributedByPlayerId / returnedEntries / returnedFromPrevious
-    from PCD summary, sharing, preview, join, merge-own, leave, chest, and admin inspect payloads.
-  - Auto F-Sync (syncOrigin='fsync') replaces prior unconsumed fsync entries on the Pool PCD.
-  - Preserves join preview (/v1/pcd/join/preview), dormant own-PCD merge (/v1/pcd/merge-own),
-    and automatic departure from any prior shared PCD when joining a new one.
+- My PCD owner confirmation uses FutureBridge username:
+  - verifyPcdOwnerCredentials checks fb_ppi.fb_username (case-insensitive) via
+    confirmHostFbUsername (with fallback reading confirmHostUsername) instead of MC username.
+  - Returns 400 fb_username_required if the owner has not set a FutureBridge username yet.
+- Force Auto IF-Sync global setting (default ON):
+  - New fb_settings table seeded with force_auto_if_sync=true.
+  - New POST /v1/api-admin/settings/force-auto-if-sync ({ enabled: boolean }).
+  - Included in GET /v1/api-admin/summary (settings.forceAutoIfSync),
+    GET /v1/spi/servers/:serverId (forceAutoIfSync), GET /v1/stendashboard/summary
+    (features.forceAutoIfSync), and GET /v1/pendashboard/summary (forceAutoIfSync &
+    effectiveAutoIfSync).
+  - When enabled: POST /v1/ppi/auto-if-sync rejects enabled:false (409), and manual
+    /merge and /claim requests without isOperator:true are rejected (403 manual_sync_disabled).
+    Auto syncOrigin='fsync' and 'isync' remain allowed.
+- Migration key: force-auto-if-sync-and-pcd-fb-confirm-v1.

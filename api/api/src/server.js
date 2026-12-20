@@ -26,7 +26,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.8.7';
+const API_VERSION = '0.8.8';
 const USERNAME_HASH_KEY = process.env.FB_USERNAME_HASH_KEY || '';
 const USERNAME_HASH_KEY_VERSION = process.env.FB_USERNAME_HASH_KEY_VERSION || 'v1';
 const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -345,6 +345,10 @@ const schema = [
   scope ENUM('PDS','PCD','PPI','SPI') PRIMARY KEY, frozen TINYINT(1) NOT NULL DEFAULT 0,
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB`,
+`CREATE TABLE IF NOT EXISTS fb_settings (
+  setting_key VARCHAR(80) PRIMARY KEY, value_json JSON NOT NULL,
+  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_cross_chat (
   msg_id BIGINT AUTO_INCREMENT PRIMARY KEY,
   source_server_id VARCHAR(80) NOT NULL,
@@ -451,7 +455,9 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-server-pair-v2')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-arrival-teleport-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-shared-mode-and-cross-chat-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('force_auto_if_sync', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pool-only-shared-pcd-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('force-auto-if-sync-and-pcd-fb-confirm-v1')");
 
   const [stenCols] = await pool.query('SHOW COLUMNS FROM fb_sten_servers');
   const stenNames = new Set(stenCols.map(c => c.Field));
@@ -818,9 +824,27 @@ async function loadSessionWithSpi(req, sessionId, serverId) {
   return { session: rows[0] };
 }
 
-async function verifyPcdOwnerCredentials(res, playerId, currentPin, confirmHostUsername, limitScope) {
-  if (!validPin(currentPin) || typeof confirmHostUsername !== 'string' || !confirmHostUsername.trim()) {
-    sendJson(res, 400, { error: 'confirmation_required', message: 'Current 4-digit PIN and PCD host username are required.' });
+async function getForceAutoIfSync(conn = pool) {
+  try {
+    const [rows] = await conn.execute("SELECT value_json FROM fb_settings WHERE setting_key='force_auto_if_sync' LIMIT 1");
+    if (!rows.length) return true;
+    const raw = rows[0].value_json;
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return parsed !== false;
+  } catch { return true; }
+}
+
+async function setForceAutoIfSync(enabled) {
+  await pool.execute(
+    "INSERT INTO fb_settings(setting_key, value_json) VALUES ('force_auto_if_sync', ?) ON DUPLICATE KEY UPDATE value_json=VALUES(value_json)",
+    [JSON.stringify(!!enabled)]
+  );
+  return !!enabled;
+}
+
+async function verifyPcdOwnerCredentials(res, playerId, currentPin, confirmHostFbUsername, limitScope) {
+  if (!validPin(currentPin) || typeof confirmHostFbUsername !== 'string' || !confirmHostFbUsername.trim()) {
+    sendJson(res, 400, { error: 'confirmation_required', message: 'Current 4-digit PIN and PCD host FutureBridge username are required.' });
     return null;
   }
   const limit = await checkRateLimit(limitScope);
@@ -829,16 +853,22 @@ async function verifyPcdOwnerCredentials(res, playerId, currentPin, confirmHostU
     return null;
   }
   const pcd = await ensurePlayerPcd(playerId);
-  const [rows] = await pool.execute('SELECT pcd_id, player_id, pin_hash FROM fb_pcds WHERE pcd_id=? LIMIT 1', [pcd.pcdId]);
+  const [rows] = await pool.execute(
+    'SELECT p.pcd_id, p.player_id, p.pin_hash, pr.fb_username FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_id=? LIMIT 1',
+    [pcd.pcdId]
+  );
   if (!rows.length || !verifyPin(currentPin, rows[0].pin_hash)) {
     await recordRateLimitFailure(limitScope);
     sendJson(res, 401, { error: 'invalid_pin', message: 'Current PIN is incorrect.' });
     return null;
   }
-  const hostOk = await verifyPlayerMcUsername(rows[0].player_id, confirmHostUsername);
-  if (!hostOk) {
+  if (!rows[0].fb_username) {
+    sendJson(res, 400, { error: 'fb_username_required', message: 'Set your FutureBridge username in /pendashboard -> My PPI first.' });
+    return null;
+  }
+  if (confirmHostFbUsername.trim().toLowerCase() !== String(rows[0].fb_username).trim().toLowerCase()) {
     await recordRateLimitFailure(limitScope);
-    sendJson(res, 403, { error: 'host_confirmation_failed', message: 'Host Minecraft username did not match the PCD owner.' });
+    sendJson(res, 403, { error: 'host_confirmation_failed', message: 'Host FutureBridge username did not match the PCD owner.' });
     return null;
   }
   await clearRateLimit(limitScope);
@@ -1051,12 +1081,16 @@ async function handler(req, res) {
       ? (sharedMembership.hostFbUsername || null)
       : (pcdRows[0]?.isConfigured ? (prof[0]?.fbUsername || null) : null);
     const ownSharedCount = Number(sharedCnt[0].c);
+    const forceAutoIfSync = await getForceAutoIfSync();
+    const rawAutoIfSync = prof[0] ? !!prof[0].autoIfSync : true;
     return sendJson(res, 200, {
       playerId,
       fbUsername: prof[0]?.fbUsername || null,
       displayHostUsername,
       activePcdRole: sharedMembership ? 'secondary' : 'primary',
-      autoIfSync: prof[0] ? !!prof[0].autoIfSync : true,
+      autoIfSync: rawAutoIfSync,
+      forceAutoIfSync,
+      effectiveAutoIfSync: forceAutoIfSync ? true : rawAutoIfSync,
       crossMessaging: prof[0] ? !!prof[0].crossMessaging : true,
       allowOpManagement: prof[0] ? !!prof[0].allowOp : false,
       frozen: prof[0] ? !!prof[0].frozen : false,
@@ -1121,7 +1155,7 @@ async function handler(req, res) {
       if (!validUuid(b.playerId) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected playerId and boolean enabled' });
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
-      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostUsername, `pcd-op-mgmt:${playerId}`);
+      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostFbUsername ?? b.confirmHostUsername, `pcd-op-mgmt:${playerId}`);
       if (!verified) return;
       await pool.execute('UPDATE fb_pcds SET allow_op_management=? WHERE pcd_id=?', [b.enabled ? 1 : 0, verified.pcd_id]);
       await auditEvent('pcd_op_mgmt_toggle', b.enabled ? 'enabled' : 'disabled', { playerId, pcdId: verified.pcd_id });
@@ -1138,6 +1172,9 @@ async function handler(req, res) {
       const playerId = loaded.session.player_id;
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
       if (typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected boolean enabled' });
+      if (!b.enabled && (await getForceAutoIfSync())) {
+        return sendJson(res, 409, { error: 'force_auto_if_sync_enabled', message: 'Force Auto IF-Sync is enabled by the server administrator. Auto IF-Sync cannot be disabled.' });
+      }
       await pool.execute('UPDATE fb_ppi SET auto_if_sync=? WHERE player_id=?', [b.enabled ? 1 : 0, playerId]);
       await auditEvent('auto_if_sync_toggled', b.enabled ? 'enabled' : 'disabled', { playerId, serverId: b.serverId });
       return sendJson(res, 200, { status: 'updated', playerId, autoIfSync: b.enabled });
@@ -1274,7 +1311,7 @@ async function handler(req, res) {
       if (!validUuid(b.playerId)) return sendJson(res, 400, { error: 'Expected playerId' });
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
-      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostUsername, `pin-verify:${playerId}`);
+      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostFbUsername ?? b.confirmHostUsername, `pin-verify:${playerId}`);
       if (!verified) return;
       return sendJson(res, 200, { status: 'verified', pcdId: verified.pcd_id });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
@@ -1287,7 +1324,7 @@ async function handler(req, res) {
       if (!validUuid(b.playerId) || !validPcdName(b.pcdName)) return sendJson(res, 400, { error: 'Expected playerId and pcdName (1-40 chars)' });
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
-      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostUsername, `pcd-name:${playerId}`);
+      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostFbUsername ?? b.confirmHostUsername, `pcd-name:${playerId}`);
       if (!verified) return;
       const cleanName = b.pcdName.trim();
       await pool.execute('UPDATE fb_pcds SET pcd_name=?, pcd_name_key=? WHERE pcd_id=?', [cleanName, cleanName.toLowerCase(), verified.pcd_id]);
@@ -1303,7 +1340,7 @@ async function handler(req, res) {
       if (!validUuid(b.playerId) || !validPin(b.newPin)) return sendJson(res, 400, { error: 'Expected playerId and 4-digit newPin' });
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
-      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostUsername, `pin-change:${playerId}`);
+      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostFbUsername ?? b.confirmHostUsername, `pin-change:${playerId}`);
       if (!verified) return;
       await pool.execute('UPDATE fb_pcds SET pin_hash=? WHERE pcd_id=?', [hashPin(b.newPin), verified.pcd_id]);
       await auditEvent('pcd_pin_change', 'ok', { playerId, pcdId: verified.pcd_id });
@@ -1364,7 +1401,7 @@ async function handler(req, res) {
       if (!validUuid(b.playerId) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected playerId and boolean enabled' });
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
-      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostUsername, `pcd-sharing:${playerId}`);
+      const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostFbUsername ?? b.confirmHostUsername, `pcd-sharing:${playerId}`);
       if (!verified) return;
       const conn = await pool.getConnection();
       let kickedCount = 0;
@@ -2004,9 +2041,10 @@ async function handler(req, res) {
     const [activePlayers] = await pool.query("SELECT COUNT(*) AS c FROM fb_presence WHERE state='active'");
     const [activePortals] = await pool.query('SELECT COUNT(*) AS c FROM fb_portals WHERE active=1');
     const selfServer = servers.find(s => s.serverId === serverId) || null;
+    const forceAutoIfSync = await getForceAutoIfSync();
     return sendJson(res, 200, {
       apiVersion: API_VERSION, apiName: CONFIG.apiName,
-      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
+      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
       selfServer, servers, activePlayerCount: Number(activePlayers[0].c), activePortalCount: Number(activePortals[0].c)
     });
   }
@@ -2057,7 +2095,7 @@ async function handler(req, res) {
     const [rows] = await pool.execute('SELECT server_id AS serverId,display_name AS serverName,status,endpoint,transfer_host AS transferHost,transfer_port AS transferPort,metadata,last_seen_at AS lastSeenAt,created_at AS createdAt FROM fb_sten_servers WHERE server_id=?', [serverId]);
     if (!rows.length) return sendJson(res, 404, { error: 'spi_server_not_found' });
     if (typeof rows[0].metadata === 'string') rows[0].metadata = JSON.parse(rows[0].metadata || 'null');
-    return sendJson(res, 200, { ...rows[0], apiName: CONFIG.apiName });
+    return sendJson(res, 200, { ...rows[0], apiName: CONFIG.apiName, forceAutoIfSync: await getForceAutoIfSync() });
   }
 
   // STEN routes
@@ -2116,6 +2154,10 @@ async function handler(req, res) {
           return sendJson(res, 200, { status: 'already-merged', playerId, pcdId: effective.pcdId, ...prior });
         }
         const isFsync = b.syncOrigin === 'fsync';
+        if (!isFsync && !b.isOperator && (await getForceAutoIfSync(conn))) {
+          await conn.rollback();
+          return sendJson(res, 403, { error: 'manual_sync_disabled', message: 'Manual /store is disabled while Force Auto IF-Sync is enabled.' });
+        }
         if (isFsync) {
           // Replace prior unconsumed auto F-Sync entries on this Pool PCD.
           await conn.execute("DELETE FROM fb_pcd_chest WHERE pcd_id=? AND sync_origin='fsync' AND frozen=0", [effective.pcdId]);
@@ -2145,6 +2187,10 @@ async function handler(req, res) {
         if (!rows.length) { await conn.rollback(); return sendJson(res, 404, { error: 'Chest entry not found' }); }
         const entry = rows[0]; const now = Date.now();
         if (action === 'claim') {
+          if (b.syncOrigin !== 'isync' && !b.isOperator && (await getForceAutoIfSync(conn))) {
+            await conn.rollback();
+            return sendJson(res, 403, { error: 'manual_sync_disabled', message: 'Manual /restore is disabled while Force Auto IF-Sync is enabled.' });
+          }
           if (entry.frozen) { await conn.rollback(); return sendJson(res, 423, { error: 'entry_frozen', message: 'This PCD entry is frozen by an administrator.' }); }
           if (entry.claim_token && Number(entry.claim_expires_ms) > now) { await conn.rollback(); return sendJson(res, 409, { error: 'Entry is already claimed', expiresAt: Number(entry.claim_expires_ms) }); }
           const token = randomUUID(); const leaseMs = Number.isInteger(b.leaseMs) ? Math.max(5000, Math.min(b.leaseMs, 120000)) : 30000; const expiry = now + leaseMs;
@@ -2171,7 +2217,8 @@ async function handler(req, res) {
 
 const adminOps = createAdminOps({
   pool, sendJson, readJson, bearerToken, hashUsername, verifyPlayerMcUsername,
-  ensurePlayerPcd, auditEvent, runDeletionSweeper, authorizeAnySpiServer
+  ensurePlayerPcd, auditEvent, runDeletionSweeper, authorizeAnySpiServer,
+  getForceAutoIfSync, setForceAutoIfSync
 });
 
 if (!USERNAME_HASH_KEY) {
