@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.47');
-const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.35');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.48');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.36');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
   const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
@@ -16,15 +16,15 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 39]);
-  assert.deepEqual(rp.header.version, [1, 0, 4]);
+  assert.deepEqual(bp.header.version, [1, 0, 40]);
+  assert.deepEqual(rp.header.version, [1, 0, 5]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
-  assert.deepEqual(rpDep.version, [1, 0, 4]);
+  assert.deepEqual(rpDep.version, [1, 0, 5]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.39"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.47"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.40"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.48"/);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot_red.png')), true);
   const hud = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8'));
@@ -71,7 +71,7 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   // Contributive mode set aside; My PCD host confirmation uses FB username, not MC username.
   assert.equal(script.includes('Choose Shared PCD Type'), false);
   assert.equal(script.includes("PCD Host's Minecraft username"), false);
-  assert.equal(script.includes("PCD Host's FutureBridge username"), true);
+  assert.equal(script.includes('fb.common.host_fb_user'), true);
   assert.equal(/contributive/i.test(script), false);
   assert.equal(/contributive/i.test(adminUi), false);
 
@@ -94,20 +94,19 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'FutureBridge server access was revoked', 'setSyncIndicator', 'fb_sync_active',
     'fb_sync_done', 'syncMessagesState', '/v1/ppi/sync-messages',
     '/v1/pcd/management-request/respond', 'fb.menu.profile', 'fb.menu.cloud', 'fb.menu.join_cloud',
-    'fb.profile.title', 'fb.cloud.title', 'My Cloud', '/v1/portals/wake',
-    'Manual /store is disabled by server policy',
-    'Manual /restore is disabled by server policy', 'fb.profile.btn_auto_forced',
-    'Role: Primary User', 'Role: Secondary User', 'Enable Shared Pool Cloud',
+    'fb.profile.title', 'fb.cloud.title', 'fb.cloud.role_primary', 'fb.cloud.role_secondary',
+    'fb.cloud.share_enable_title', 'processPendingKicks', 'rawLines', '/v1/portals/wake',
+    'fb.msg.manual_store_disabled',
+    'fb.msg.manual_restore_disabled', 'fb.profile.btn_auto_forced',
     'promptSetPinAfterRecover', '/v1/pcd/pin/reset-after-recover', 'confirmHostFbUsername',
     'minecraft:nausea', 'minecraft:portal_reverse_particle', 'spawnParticle',
     'crossMessagingState', '/v1/ppi/cross-messaging', '/v1/chat/send', '/v1/chat/poll', 'futurebridge:xchat',
     '/v1/portals/activate', '/v1/portals/lookup', '/v1/portals/unregister',
     '/v1/ppi/op-management', '/v1/pcd/op-management', 'openMyApiMenu', 'options.bearerToken',
-    'Disable Operator Management', 'Enable Operator Management',
     'GameMode', 'player.setGameMode', 'restoreExtendedPlayerState',
     'syncPlayerNameTag', '/v1/pcd/join/preview', '/v1/pcd/merge-own',
     'fb.join.confirm_title', 'fb.join.btn_dormant', 'fb.join.btn_merge',
-    'Merge My Dormant PCD', 'Recover PCD Ownership'
+    'fb.cloud.merge_title', 'fb.recover.title'
   ]) {
     assert.equal(script.includes(token), true, `Expected ${token} in main.js`);
   }
@@ -117,7 +116,7 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   // Contributive mode set aside; My PCD host confirmation uses FB username, not MC username.
   assert.equal(script.includes('Choose Shared PCD Type'), false);
   assert.equal(script.includes("PCD Host's Minecraft username"), false);
-  assert.equal(script.includes("PCD Host's FutureBridge username"), true);
+  assert.equal(script.includes('fb.common.host_fb_user'), true);
   assert.equal(/contributive/i.test(script), false);
   assert.equal(/contributive/i.test(adminUi), false);
 

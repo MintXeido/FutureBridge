@@ -27,12 +27,41 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.9.3';
+const API_VERSION = '0.9.4';
 const MAX_CHAT_RING = 100;
 const CHAT_TTL_MS = 2 * 60 * 1000;
+const PENDING_KICK_TTL_MS = 5 * 60 * 1000;
 let chatSeq = 1;
 const chatRing = [];
+const pendingPlayerKicks = new Map();
 let portalVersion = 1;
+
+function enqueuePlayerKick(playerId, reason) {
+  if (!validUuid(playerId)) return;
+  pendingPlayerKicks.set(playerId, {
+    playerId,
+    reason: String(reason || 'Your FutureBridge account was updated. Please rejoin.').slice(0, 180),
+    createdAtMs: Date.now(),
+    deliveredServers: new Set()
+  });
+}
+
+function getPendingKicksForServer(serverId, filterPlayerIds = null) {
+  const now = Date.now();
+  const out = [];
+  const allowSet = Array.isArray(filterPlayerIds) ? new Set(filterPlayerIds) : null;
+  for (const [pid, item] of pendingPlayerKicks.entries()) {
+    if (now - item.createdAtMs > PENDING_KICK_TTL_MS) {
+      pendingPlayerKicks.delete(pid);
+      continue;
+    }
+    if (item.deliveredServers.has(serverId)) continue;
+    if (allowSet && !allowSet.has(pid)) continue;
+    item.deliveredServers.add(serverId);
+    out.push({ playerId: item.playerId, reason: item.reason });
+  }
+  return out;
+}
 
 function pruneChatRing(now = Date.now()) {
   const cutoff = now - CHAT_TTL_MS;
@@ -441,7 +470,7 @@ async function initDb() {
   if (!ppiNames.has('auto_if_sync')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN auto_if_sync TINYINT(1) NOT NULL DEFAULT 1 AFTER fb_username');
   if (!ppiNames.has('cross_messaging')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN cross_messaging TINYINT(1) NOT NULL DEFAULT 1 AFTER auto_if_sync');
   if (!ppiNames.has('sync_messages')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN sync_messages TINYINT(1) NOT NULL DEFAULT 0 AFTER cross_messaging');
-  if (!ppiNames.has('allow_op_management')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 0 AFTER auto_if_sync');
+  if (!ppiNames.has('allow_op_management')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 1 AFTER auto_if_sync');
   if (!ppiNames.has('frozen')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN frozen TINYINT(1) NOT NULL DEFAULT 0 AFTER allow_op_management');
   const [ppiIndexes] = await pool.query('SHOW INDEX FROM fb_ppi');
   if (!ppiIndexes.some(i => i.Key_name === 'uq_fb_username')) await pool.query('ALTER TABLE fb_ppi ADD UNIQUE KEY uq_fb_username(fb_username)');
@@ -494,8 +523,14 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('cross_messaging_enabled', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('lightweight-hetzner-vps-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-ux-policies-mgmt-req-v1')");
-  // Default Allow Operator Management on new PCDs to enabled (1); existing explicit opt-outs stay intact.
+  // Default Allow Operator Management on new PCDs AND PPIs to enabled (1).
   await pool.query('ALTER TABLE fb_pcds MODIFY COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 1');
+  await pool.query('ALTER TABLE fb_ppi MODIFY COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 1');
+  const [ppiDefaultMig] = await pool.execute("SELECT 1 FROM fb_migrations WHERE migration_key='ppi-op-mgmt-default-on-v1' LIMIT 1");
+  if (!ppiDefaultMig.length) {
+    await pool.query("UPDATE fb_ppi SET allow_op_management=1 WHERE status<>'deleted'");
+    await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('ppi-op-mgmt-default-on-v1')");
+  }
   await pool.query('DROP TABLE IF EXISTS fb_cross_chat');
 
   const [stenCols089] = await pool.query("SHOW COLUMNS FROM fb_sten_servers");
@@ -1346,8 +1381,8 @@ async function handler(req, res) {
       role: 'secondary'
     } : null;
     const displayHostUsername = sharedMembership
-      ? (sharedMembership.hostFbUsername || null)
-      : (pcdRows[0]?.isConfigured ? (prof[0]?.fbUsername || null) : null);
+      ? (sharedMembership.hostFbUsername || prof[0]?.fbUsername || null)
+      : (prof[0]?.fbUsername || null);
     const ownSharedCount = Number(sharedCnt[0].c);
     const forceAutoIfSync = await getForceAutoIfSync();
     const sharedPcdEnabled = await getSharedPcdEnabled();
@@ -1370,7 +1405,7 @@ async function handler(req, res) {
       pendingMgmtRequest: mgmtReqRows[0] || null,
       effectiveAutoIfSync: forceAutoIfSync ? true : rawAutoIfSync,
       crossMessaging: prof[0] ? !!prof[0].crossMessaging : true,
-      allowOpManagement: prof[0] ? !!prof[0].allowOp : false,
+      allowOpManagement: prof[0] ? !!prof[0].allowOp : true,
       frozen: prof[0] ? !!prof[0].frozen : false,
       profileStatus: prof[0]?.status || 'active',
       createdAt: prof[0]?.createdAt || null,
@@ -2217,7 +2252,7 @@ async function handler(req, res) {
           [pid, b.serverId]
         );
       }
-      return sendJson(res, 200, { status: 'updated', count: ids.length });
+      return sendJson(res, 200, { status: 'updated', count: ids.length, pendingKicks: getPendingKicksForServer(b.serverId, ids) });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
@@ -2498,7 +2533,8 @@ async function handler(req, res) {
       panicMode: await getPanicMode(),
       lockdownMode: await getLockdownMode(),
       lastChatId: chatSeq,
-      portalVersion
+      portalVersion,
+      pendingKicks: getPendingKicksForServer(serverId)
     });
   }
   if (spiServerMatch && req.method === 'GET' && !spiServerMatch[2]) {
@@ -2646,7 +2682,7 @@ const adminOps = createAdminOps({
   getServerAllowlist, setServerAllowlist: v => setSetting('server_allowlist', v),
   getServerBlocklist, setServerBlocklist: v => setSetting('server_blocklist', v),
   getPanicMode, setPanicMode: async v => { await setSetting('panic_mode', !!v); await auditEvent(v ? 'panic_enabled' : 'panic_disabled', 'admin'); return !!v; },
-  getLockdownMode, setLockdownMode, revokeServerAccess
+  getLockdownMode, setLockdownMode, revokeServerAccess, enqueuePlayerKick
 });
 
 if (!USERNAME_HASH_KEY) {

@@ -43,7 +43,8 @@ function createAdminOps({
   setPanicMode,
   getLockdownMode,
   setLockdownMode,
-  revokeServerAccess
+  revokeServerAccess,
+  enqueuePlayerKick
 }) {
   async function getApiAdminRow(conn = pool) {
     const [rows] = await conn.query(
@@ -735,6 +736,9 @@ function createAdminOps({
         const now = Date.now();
         await pool.execute("INSERT INTO fb_deletion_requests(player_id, status, requested_at_ms, scheduled_for_ms) VALUES (?,'pending',?,?) ON DUPLICATE KEY UPDATE status='pending', requested_at_ms=VALUES(requested_at_ms), scheduled_for_ms=VALUES(scheduled_for_ms)", [b.playerId, now, now - 1000]);
         await runDeletionSweeper();
+        if (typeof enqueuePlayerKick === 'function') {
+          enqueuePlayerKick(b.playerId, 'Your FutureBridge account was deleted. Please rejoin.');
+        }
         sendJson(res, 200, { status: 'deleted', playerId: b.playerId, requiresRejoin: true, rejoinScope: 'player' });
         return true;
       }
@@ -757,6 +761,9 @@ function createAdminOps({
           await conn.commit();
         } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
         await auditEvent('api_ppi_refactor', 'ok', { playerId: newId });
+        if (typeof enqueuePlayerKick === 'function') {
+          enqueuePlayerKick(b.playerId, 'Your FutureBridge identity was updated. Please rejoin.');
+        }
         sendJson(res, 200, { status: 'refactored', oldPlayerId: b.playerId, newPlayerId: newId, requiresRejoin: true, rejoinScope: 'player' });
         return true;
       }

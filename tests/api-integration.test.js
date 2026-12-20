@@ -57,7 +57,7 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     // 1. Health check reports 0.9.3, deprecated columns & fb_cross_chat table dropped, fb_settings defaults true, beta consent active.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.9.3');
+    assert.equal(health.json.version, '0.9.4');
     assert.equal(sql("SHOW TABLES LIKE 'fb_cross_chat'"), '');
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='cross_messaging_enabled'"), 'true');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
@@ -166,14 +166,16 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     const manualEntry = chestAfter.json.entries.find(e => e.syncOrigin === 'manual');
     assert.equal(manualEntry.record.typeId, 'minecraft:diamond');
 
-    // 7. Allow Operator Management defaults to true for new PCDs (0.9.2 policy), false for PPI; syncMessages defaults false.
+    // 7. Allow Operator Management defaults to true for BOTH new PPIs & PCDs (0.9.4 policy); syncMessages defaults false.
     const sumDefault = await req(`/v1/pendashboard/summary?sessionId=${sid}&serverId=${sA}`, 'GET', undefined, tA);
-    assert.equal(sumDefault.json.allowOpManagement, false);
+    assert.equal(sumDefault.json.allowOpManagement, true);
     assert.equal(sumDefault.json.ownPcd.allowOpManagement, true);
+    assert.equal(sumDefault.json.displayHostUsername, hostFb);
     assert.equal(sumDefault.json.syncMessages, false);
     assert.equal((await req('/v1/ppi/sync-messages', 'POST', { sessionId: sid, serverId: sA, enabled: true }, tA)).json.syncMessages, true);
     assert.equal((await req('/v1/ppi/sync-messages', 'POST', { sessionId: sid, serverId: sA, enabled: false }, tA)).json.syncMessages, false);
-    // Explicitly opt OUT of PCD operator management so step 9 & mgmt request tests verify opt-out + request/approve flow!
+    // Explicitly opt OUT of PPI & PCD operator management so step 9 & mgmt request tests verify opt-out + request/approve flow!
+    assert.equal((await req('/v1/ppi/op-management', 'POST', { sessionId: sid, serverId: sA, enabled: false, confirmUsername: hostRaw }, tA)).status, 200);
     assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: false, currentPin: '0123', confirmHostFbUsername: hostFb }, tA)).status, 200);
 
     // 8. My API DB-backed registration (only if empty) OR status/session check (preserving existing admin row).
