@@ -1,0 +1,15 @@
+tile.futurebridge:portal_cyan.name=FutureBridge Portal (Cyan)
+tile.futurebridge:portal_emerald.name=FutureBridge Portal (Emerald)
+tile.futurebridge:portal_amber.name=FutureBridge Portal (Amber)
+tile.futurebridge:portal_rose.name=FutureBridge Portal (Rose)
+tile.futurebridge:portal_violet.name=FutureBridge Portal (Violet)
+tile.futurebridge:portal_azure.name=FutureBridge Portal (Azure)
+fb.ui.syncing=Sincronizzazione...
+fb.menu.profile=Il mio profilo
+fb.menu.cloud=Il mio Cloud
+fb.menu.join_cloud=Unisciti al Cloud
+fb.menu.recover=Recupera
+fb.menu.consent=Stato del consenso
+fb.menu.close=Chiudi
+fb.menu.back=Indietro
+fb.portal.name=Portale FutureBridge

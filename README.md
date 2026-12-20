@@ -8,10 +8,10 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.9.1` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.1.zip`](releases/FutureBridge-API-0.9.1.zip)) |
+| **API** | `0.9.2` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.2.zip`](releases/FutureBridge-API-0.9.2.zip)) |
 | **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
-| **Behavior Pack** | `1.121926.45` | Manifest `1.0.37`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.45/`](addon/releases/functional/FutureBridge-Addon-1.121926.45/)) |
-| **Resource Pack** | `1.121926.33` | Manifest `1.0.2`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + top-right blinking sync indicator |
+| **Behavior Pack** | `1.121926.46` | Manifest `1.0.38`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.46/`](addon/releases/functional/FutureBridge-Addon-1.121926.46/)) |
+| **Resource Pack** | `1.121926.34` | Manifest `1.0.3`, flat portals, fixed top-right `"Syncing..."` dot + 29 Bedrock locales ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
 
 ---
 
@@ -67,7 +67,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.45) + RP 1.121926.33
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.46) + RP 1.121926.34
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/

@@ -1,0 +1,15 @@
+tile.futurebridge:portal_cyan.name=FutureBridge Portal (Cyan)
+tile.futurebridge:portal_emerald.name=FutureBridge Portal (Emerald)
+tile.futurebridge:portal_amber.name=FutureBridge Portal (Amber)
+tile.futurebridge:portal_rose.name=FutureBridge Portal (Rose)
+tile.futurebridge:portal_violet.name=FutureBridge Portal (Violet)
+tile.futurebridge:portal_azure.name=FutureBridge Portal (Azure)
+fb.ui.syncing=Synchronizácia...
+fb.menu.profile=Môj profil
+fb.menu.cloud=Môj cloud
+fb.menu.join_cloud=Pripojiť ku cloudu
+fb.menu.recover=Obnoviť
+fb.menu.consent=Stav súhlasu
+fb.menu.close=Zavrieť
+fb.menu.back=Späť
+fb.portal.name=Portál FutureBridge

@@ -26,7 +26,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.9.1';
+const API_VERSION = '0.9.2';
 const MAX_CHAT_RING = 100;
 const CHAT_TTL_MS = 2 * 60 * 1000;
 let chatSeq = 1;
@@ -365,6 +365,13 @@ const schema = [
   setting_key VARCHAR(80) PRIMARY KEY, value_json JSON NOT NULL,
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB`,
+`CREATE TABLE IF NOT EXISTS fb_pcd_mgmt_requests (
+  request_id CHAR(36) PRIMARY KEY, pcd_id CHAR(36) NOT NULL, owner_player_id CHAR(36) NOT NULL,
+  requested_by VARCHAR(80) NOT NULL, status ENUM('pending','approved','declined') NOT NULL DEFAULT 'pending',
+  created_at_ms BIGINT NOT NULL, resolved_at_ms BIGINT NULL,
+  KEY idx_mgmt_req_owner(owner_player_id, status),
+  CONSTRAINT fk_mgmt_req_pcd FOREIGN KEY(pcd_id) REFERENCES fb_pcds(pcd_id) ON DELETE CASCADE
+) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_cross_chat (
   msg_id BIGINT AUTO_INCREMENT PRIMARY KEY,
   source_server_id VARCHAR(80) NOT NULL,
@@ -432,6 +439,7 @@ async function initDb() {
   if (!ppiNames.has('fb_username')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN fb_username VARCHAR(32) NULL AFTER display_name');
   if (!ppiNames.has('auto_if_sync')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN auto_if_sync TINYINT(1) NOT NULL DEFAULT 1 AFTER fb_username');
   if (!ppiNames.has('cross_messaging')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN cross_messaging TINYINT(1) NOT NULL DEFAULT 1 AFTER auto_if_sync');
+  if (!ppiNames.has('sync_messages')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN sync_messages TINYINT(1) NOT NULL DEFAULT 0 AFTER cross_messaging');
   if (!ppiNames.has('allow_op_management')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 0 AFTER auto_if_sync');
   if (!ppiNames.has('frozen')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN frozen TINYINT(1) NOT NULL DEFAULT 0 AFTER allow_op_management');
   const [ppiIndexes] = await pool.query('SHOW INDEX FROM fb_ppi');
@@ -482,7 +490,11 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('force-auto-if-sync-and-pcd-fb-confirm-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-policy-shared-toggle-wake-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('spi-lists-approval-panic-lockdown-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('cross_messaging_enabled', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('lightweight-hetzner-vps-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-ux-policies-mgmt-req-v1')");
+  // Default Allow Operator Management on new PCDs to enabled (1); existing explicit opt-outs stay intact.
+  await pool.query('ALTER TABLE fb_pcds MODIFY COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 1');
   await pool.query('DROP TABLE IF EXISTS fb_cross_chat');
 
   const [stenCols089] = await pool.query("SHOW COLUMNS FROM fb_sten_servers");
@@ -866,6 +878,9 @@ async function getServerAllowlist(conn = pool) {
 async function getServerBlocklist(conn = pool) {
   const arr = await getSetting('server_blocklist', [], conn);
   return Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : [];
+}
+async function getCrossMessagingEnabled(conn = pool) {
+  return (await getSetting('cross_messaging_enabled', true, conn)) !== false;
 }
 async function getPanicMode(conn = pool) { return (await getSetting('panic_mode', false, conn)) === true; }
 async function getLockdownMode(conn = pool) { return (await getSetting('lockdown_mode', false, conn)) === true; }
@@ -1263,7 +1278,7 @@ async function handler(req, res) {
         deletionRequest: null, ownPcd: null, sharedMembership: null, presence: null
       });
     }
-    const [prof] = await pool.execute('SELECT fb_username AS fbUsername, auto_if_sync AS autoIfSync, cross_messaging AS crossMessaging, allow_op_management AS allowOp, frozen, status, created_at AS createdAt FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
+    const [prof] = await pool.execute('SELECT fb_username AS fbUsername, auto_if_sync AS autoIfSync, cross_messaging AS crossMessaging, sync_messages AS syncMessages, allow_op_management AS allowOp, frozen, status, created_at AS createdAt FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
     const [delRows] = await pool.execute("SELECT status, requested_at_ms AS requestedAtMs, scheduled_for_ms AS scheduledForMs FROM fb_deletion_requests WHERE player_id=? AND status='pending' LIMIT 1", [playerId]);
     const own = await ensurePlayerPcd(playerId);
     const [pcdRows] = await pool.execute('SELECT pcd_id AS pcdId, pcd_name AS pcdName, is_configured AS isConfigured, pin_hash IS NOT NULL AS hasPin, sharing_enabled AS sharingEnabled, allow_op_management AS allowOp, frozen, status, unowned_delete_at_ms AS unownedDeleteAtMs, revision FROM fb_pcds WHERE pcd_id=? LIMIT 1', [own.pcdId]);
@@ -1295,6 +1310,11 @@ async function handler(req, res) {
     const ownSharedCount = Number(sharedCnt[0].c);
     const forceAutoIfSync = await getForceAutoIfSync();
     const sharedPcdEnabled = await getSharedPcdEnabled();
+    const crossMessagingEnabled = await getCrossMessagingEnabled();
+    const [mgmtReqRows] = await pool.execute(
+      "SELECT request_id AS requestId, pcd_id AS pcdId, requested_by AS requestedBy, created_at_ms AS createdAtMs FROM fb_pcd_mgmt_requests WHERE owner_player_id=? AND status='pending' ORDER BY created_at_ms DESC LIMIT 1",
+      [playerId]
+    );
     const rawAutoIfSync = prof[0] ? !!prof[0].autoIfSync : true;
     return sendJson(res, 200, {
       playerId,
@@ -1304,6 +1324,9 @@ async function handler(req, res) {
       autoIfSync: rawAutoIfSync,
       forceAutoIfSync,
       sharedPcdEnabled,
+      crossMessagingEnabled,
+      syncMessages: prof[0] ? !!prof[0].syncMessages : false,
+      pendingMgmtRequest: mgmtReqRows[0] || null,
       effectiveAutoIfSync: forceAutoIfSync ? true : rawAutoIfSync,
       crossMessaging: prof[0] ? !!prof[0].crossMessaging : true,
       allowOpManagement: prof[0] ? !!prof[0].allowOp : false,
@@ -1374,6 +1397,40 @@ async function handler(req, res) {
       await pool.execute('UPDATE fb_pcds SET allow_op_management=? WHERE pcd_id=?', [b.enabled ? 1 : 0, verified.pcd_id]);
       await auditEvent('pcd_op_mgmt_toggle', b.enabled ? 'enabled' : 'disabled', { playerId, pcdId: verified.pcd_id });
       return sendJson(res, 200, { status: 'updated', pcdId: verified.pcd_id, allowOpManagement: b.enabled });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+
+  // Sync chat messages toggle (default OFF for cleaner chat)
+  if (req.method === 'POST' && url.pathname === '/v1/ppi/sync-messages') {
+    try {
+      const b = await readJson(req);
+      const loaded = await loadSessionWithSpi(req, b.sessionId, b.serverId);
+      if (loaded.error) return sendJson(res, loaded.error[0], loaded.error[1]);
+      const playerId = loaded.session.player_id;
+      if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
+      if (typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected boolean enabled' });
+      await pool.execute('UPDATE fb_ppi SET sync_messages=? WHERE player_id=?', [b.enabled ? 1 : 0, playerId]);
+      await auditEvent('sync_messages_toggled', b.enabled ? 'enabled' : 'disabled', { playerId, serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', playerId, syncMessages: b.enabled });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+
+  // Primary owner approves/declines an operator's PCD management request
+  if (req.method === 'POST' && url.pathname === '/v1/pcd/management-request/respond') {
+    try {
+      if (!(await authorizeAnySpiServer(req))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const b = await readJson(req);
+      if (!validUuid(b.playerId) || !validUuid(b.requestId) || typeof b.approve !== 'boolean') {
+        return sendJson(res, 400, { error: 'Expected playerId, requestId, and boolean approve' });
+      }
+      const playerId = await resolvePlayerKey(b.playerId);
+      if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
+      const [rows] = await pool.execute("SELECT request_id, pcd_id FROM fb_pcd_mgmt_requests WHERE request_id=? AND owner_player_id=? AND status='pending' LIMIT 1", [b.requestId, playerId]);
+      if (!rows.length) return sendJson(res, 404, { error: 'request_not_found' });
+      await pool.execute('UPDATE fb_pcd_mgmt_requests SET status=?, resolved_at_ms=? WHERE request_id=?', [b.approve ? 'approved' : 'declined', Date.now(), b.requestId]);
+      if (b.approve) await pool.execute('UPDATE fb_pcds SET allow_op_management=1 WHERE pcd_id=?', [rows[0].pcd_id]);
+      await auditEvent('pcd_mgmt_request_responded', b.approve ? 'approved' : 'declined', { playerId, pcdId: rows[0].pcd_id });
+      return sendJson(res, 200, { status: b.approve ? 'approved' : 'declined', pcdId: rows[0].pcd_id, allowOpManagement: b.approve });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
@@ -2131,6 +2188,9 @@ async function handler(req, res) {
         return sendJson(res, 400, { error: 'Expected serverId, playerId, and message' });
       }
       if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      if (!(await getCrossMessagingEnabled())) {
+        return sendJson(res, 200, { status: 'server_disabled', deliveredServers: [] });
+      }
       const msg = b.message.trim().slice(0, 250);
       if (!msg) return sendJson(res, 400, { error: 'empty_message' });
       const [prof] = await pool.execute('SELECT cross_messaging, fb_username FROM fb_ppi WHERE player_id=? LIMIT 1', [b.playerId]);
@@ -2393,6 +2453,7 @@ async function handler(req, res) {
       status: 'online', serverId, apiName: CONFIG.apiName,
       forceAutoIfSync: await getForceAutoIfSync(),
       sharedPcdEnabled: await getSharedPcdEnabled(),
+      crossMessagingEnabled: await getCrossMessagingEnabled(),
       panicMode: await getPanicMode(),
       lockdownMode: await getLockdownMode(),
       lastChatId: chatSeq,
@@ -2538,6 +2599,7 @@ const adminOps = createAdminOps({
   pool, sendJson, readJson, bearerToken, hashUsername, verifyPlayerMcUsername,
   ensurePlayerPcd, auditEvent, runDeletionSweeper, authorizeAnySpiServer,
   getForceAutoIfSync, setForceAutoIfSync, getSharedPcdEnabled, setSharedPcdEnabled,
+  getCrossMessagingEnabled, setCrossMessagingEnabled: v => setSetting('cross_messaging_enabled', !!v),
   wakeServerById, triggerServerWakeWebhook,
   getAllowlistEnabled, setAllowlistEnabled: v => setSetting('allowlist_enabled', !!v),
   getServerAllowlist, setServerAllowlist: v => setSetting('server_allowlist', v),

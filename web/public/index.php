@@ -204,6 +204,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('/dashboard?tab=db');
     }
 
+    if ($act === 'toggle_cross_msg') {
+        $en = ($_POST['enabled'] ?? '0') === '1';
+        $r = api_request('/v1/api-admin/settings/cross-messaging', 'POST', ['enabled' => $en], $token);
+        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Cross-Messaging ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
+        redirect('/dashboard?tab=db');
+    }
+
+    if ($act === 'pcd_request_mgmt') {
+        $r = api_request('/v1/api-admin/pcd/request-management', 'POST', [
+            'ownerFbUsername' => trim((string)($_POST['owner_fb_username'] ?? '')),
+            'pcdName' => trim((string)($_POST['pcd_name'] ?? '')),
+        ], $token);
+        flash($r['status'] < 300 ? 'ok' : 'err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Request failed.'));
+        redirect('/dashboard?tab=pcd');
+    }
+
     if ($act === 'toggle_panic') {
         $en = ($_POST['enabled'] ?? '0') === '1';
         $r = api_request('/v1/api-admin/settings/panic', 'POST', ['enabled' => $en], $token);
@@ -383,9 +399,27 @@ $lists = $sum['lists'] ?? ['allowlist' => [], 'blocklist' => []];
 $servers = $sum['servers'] ?? [];
 $forceAuto = ($settings['forceAutoIfSync'] ?? true) !== false;
 $sharedPcdOn = ($settings['sharedPcdEnabled'] ?? true) !== false;
+$crossMsgOn = ($settings['crossMessagingEnabled'] ?? true) !== false;
 $allowlistOn = !empty($settings['allowlistEnabled']);
 $panicOn = !empty($settings['panicMode']);
 $lockdownOn = !empty($settings['lockdownMode']);
+$iconMap = [];
+$iconMapPath = __DIR__ . '/assets/mc-icons/icon-map.json';
+if (is_file($iconMapPath)) {
+    $decodedMap = json_decode((string)file_get_contents($iconMapPath), true);
+    if (is_array($decodedMap)) $iconMap = $decodedMap;
+}
+function mc_icon_src(string $typeId, array $iconMap): ?string {
+    $short = strtolower(preg_replace('/^minecraft:/i', '', trim($typeId)) ?? '');
+    if ($short === '') return null;
+    if (isset($iconMap[$short]) && is_file(__DIR__ . '/assets/mc-icons/' . $iconMap[$short])) {
+        return '/assets/mc-icons/' . $iconMap[$short];
+    }
+    foreach (['items/' . $short . '.png', 'blocks/' . $short . '.png'] as $cand) {
+        if (is_file(__DIR__ . '/assets/mc-icons/' . $cand)) return '/assets/mc-icons/' . $cand;
+    }
+    return null;
+}
 $flash = consume_flash();
 $onceSecret = $_SESSION['once_secret'] ?? null;
 unset($_SESSION['once_secret']);
@@ -452,7 +486,7 @@ if ($tab === 'pcd') {
           <span class="stat-chip">PPIs &bull; <?= (int)($stats['ppi'] ?? 0) ?></span>
           <span class="stat-chip">PCDs &bull; <?= (int)($stats['pcd'] ?? 0) ?></span>
           <span class="stat-chip">PDS Stored &bull; <?= (int)($stats['pds'] ?? 0) ?></span>
-          <span class="stat-chip">Entries &bull; <?= (int)($stats['entries'] ?? 0) ?></span>
+          <span class="stat-chip" title="Total stored Player Cloud Data chest entries">PCDC Entries &bull; <?= (int)($stats['entries'] ?? 0) ?></span>
           <span class="stat-chip">Portals &bull; <?= (int)($stats['portals'] ?? 0) ?></span>
         </div>
       </div>
@@ -471,17 +505,22 @@ if ($tab === 'pcd') {
           <div class="form-stack">
             <div class="inline-actions" style="justify-content:space-between">
               <span><strong>Force Auto IF-Sync</strong><br><span class="muted">Manual /store &amp; /restore ops-only when ON.</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_force_sync"><input type="hidden" name="enabled" value="<?= $forceAuto ? '0' : '1' ?>"><button type="submit" class="btn <?= $forceAuto ? 'btn-ok' : '' ?>"><?= $forceAuto ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
+              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_force_sync"><input type="hidden" name="enabled" value="<?= $forceAuto ? '0' : '1' ?>"><button type="submit" title="Toggle whether non-operators can run manual /store and /restore" class="btn <?= $forceAuto ? 'btn-ok' : '' ?>"><?= $forceAuto ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
             </div>
             <div class="divider"></div>
             <div class="inline-actions" style="justify-content:space-between">
               <span><strong>Shared PCD Feature</strong><br><span class="muted">OFF kicks secondary members &amp; resets shared clouds.</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_shared_pcd"><input type="hidden" name="enabled" value="<?= $sharedPcdOn ? '0' : '1' ?>"><button type="submit" class="btn <?= $sharedPcdOn ? 'btn-ok' : 'btn-danger' ?>"><?= $sharedPcdOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
+              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_shared_pcd"><input type="hidden" name="enabled" value="<?= $sharedPcdOn ? '0' : '1' ?>"><button type="submit" title="Enable/disable Shared Pool Clouds globally (OFF kicks all secondary members)" class="btn <?= $sharedPcdOn ? 'btn-ok' : 'btn-danger' ?>"><?= $sharedPcdOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
+            </div>
+            <div class="divider"></div>
+            <div class="inline-actions" style="justify-content:space-between">
+              <span><strong>Cross-Messaging</strong><br><span class="muted">Server-wide toggle for portal-linked chat relay (default ON).</span></span>
+              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_cross_msg"><input type="hidden" name="enabled" value="<?= $crossMsgOn ? '0' : '1' ?>"><button type="submit" title="Enable or disable cross-server chat across all linked servers" class="btn <?= $crossMsgOn ? 'btn-ok' : 'btn-danger' ?>"><?= $crossMsgOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
             </div>
             <div class="divider"></div>
             <div class="inline-actions" style="justify-content:space-between">
               <span><strong>Panic Mode</strong><br><span class="muted">API instability safety pause (ops stay connected).</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_panic"><input type="hidden" name="enabled" value="<?= $panicOn ? '0' : '1' ?>"><button type="submit" class="btn <?= $panicOn ? 'btn-ok' : 'btn-danger' ?>"><?= $panicOn ? 'Clear Panic' : 'Activate Panic' ?></button></form>
+              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_panic"><input type="hidden" name="enabled" value="<?= $panicOn ? '0' : '1' ?>"><button type="submit" title="Pause non-operator connections during API instability" class="btn <?= $panicOn ? 'btn-ok' : 'btn-danger' ?>"><?= $panicOn ? 'Clear Panic' : 'Activate Panic' ?></button></form>
             </div>
             <div class="divider"></div>
             <div>
@@ -500,7 +539,7 @@ if ($tab === 'pcd') {
             <?php foreach (['PDS', 'PCD', 'PPI', 'SPI'] as $sc): $isFrz = !empty($freezes[$sc]); ?>
               <div class="inline-actions" style="justify-content:space-between">
                 <span><strong><?= h($sc) ?></strong> &bull; <?= $isFrz ? '<span style="color:#ffcf66">FROZEN</span>' : 'Active' ?></span>
-                <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_freeze"><input type="hidden" name="scope" value="<?= h($sc) ?>"><input type="hidden" name="frozen" value="<?= $isFrz ? '0' : '1' ?>"><button type="submit" class="btn <?= $isFrz ? 'btn-ok' : 'btn-danger' ?>"><?= $isFrz ? 'Unfreeze' : 'Freeze' ?></button></form>
+                <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_freeze"><input type="hidden" name="scope" value="<?= h($sc) ?>"><input type="hidden" name="frozen" value="<?= $isFrz ? '0' : '1' ?>"><button type="submit" title="Freeze or unfreeze all <?= h($sc) ?> writes and resets" class="btn <?= $isFrz ? 'btn-ok' : 'btn-danger' ?>"><?= $isFrz ? 'Unfreeze' : 'Freeze' ?></button></form>
               </div>
             <?php endforeach; ?>
           </div>
@@ -508,7 +547,7 @@ if ($tab === 'pcd') {
           <h3>Refactor IDs</h3>
           <div class="inline-actions">
             <?php foreach (['PDS', 'PCD', 'PPI', 'SPI'] as $sc): ?>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="db_refactor"><input type="hidden" name="scope" value="<?= h($sc) ?>"><button type="submit" class="btn">Refactor <?= h($sc) ?></button></form>
+              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="db_refactor"><input type="hidden" name="scope" value="<?= h($sc) ?>"><button type="submit" title="Regenerate opaque UUIDs for all <?= h($sc) ?> records (unfreeze first)" class="btn">Refactor <?= h($sc) ?></button></form>
             <?php endforeach; ?>
           </div>
         </div>
@@ -551,9 +590,9 @@ if ($tab === 'pcd') {
               </td>
               <td>
                 <div class="inline-actions">
-                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="wake"><button type="submit" class="btn btn-ok" style="padding:5px 9px">Wake</button></form>
-                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="sleep"><button type="submit" class="btn" style="padding:5px 9px">Sleep</button></form>
-                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="revoke"><button type="submit" class="btn btn-danger" style="padding:5px 9px">Revoke</button></form>
+                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="wake"><button type="submit" title="Mark server starting and trigger wake webhook if configured" class="btn btn-ok" style="padding:5px 9px">Wake</button></form>
+                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="sleep"><button type="submit" title="Set server offline (simulated sleep or power hook)" class="btn" style="padding:5px 9px">Sleep</button></form>
+                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="revoke"><button type="submit" title="Revoke API token — forces re-setup and rejoins all online players" class="btn btn-danger" style="padding:5px 9px">Revoke</button></form>
                 </div>
               </td>
             </tr>
@@ -665,8 +704,8 @@ if ($tab === 'pcd') {
                 <td><?= (int)($c['entryCount'] ?? 0) ?> entries / <?= (int)($c['memberCount'] ?? 1) ?> member(s)</td>
                 <td>
                   <div class="inline-actions">
-                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_inspect_direct"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="host_fb_username" value="<?= h($c['ownerFbUsername'] ?? '') ?>"><button class="btn" style="padding:4px 9px">Manage</button></form>
-                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn btn-danger" style="padding:4px 9px">Reset PIN</button></form>
+                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_inspect_direct"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="host_fb_username" value="<?= h($c['ownerFbUsername'] ?? '') ?>"><button class="btn" style="padding:4px 9px" title="Open this Cloud to inspect PCDC entries, members, and blocklist">Manage</button></form>
+                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn btn-danger" style="padding:4px 9px" title="Immediately clear this Cloud's 4-digit PIN (notify owner afterwards)">Reset PIN</button></form>
                   </div>
                 </td>
               </tr>
@@ -675,30 +714,69 @@ if ($tab === 'pcd') {
         </table>
       </div>
 
+      <div class="panel">
+        <h3>Request PCD Management Access</h3>
+        <p class="muted">Ask a Cloud owner to enable Operator Management on their Cloud (they receive an Approve/Decline prompt inside <code>My Cloud</code>).</p>
+        <form method="post" action="/dashboard?tab=pcd" class="inline-actions">
+          <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_request_mgmt">
+          <input class="input" style="max-width:220px" name="owner_fb_username" required placeholder="Owner FB Username">
+          <input class="input" style="max-width:220px" name="pcd_name" required placeholder="Cloud Name">
+          <button type="submit" class="btn btn-ok" title="Send a management access request to this Cloud's primary owner">Send Request</button>
+        </form>
+      </div>
+
       <?php if ($pcdPack): $p = $pcdPack['pcd'] ?? []; $entries = $pcdPack['entries'] ?? []; $blocked = $pcdPack['blocked'] ?? []; $members = $pcdPack['members'] ?? []; ?>
         <div class="panel">
           <h3>Managing Cloud: <?= h($p['pcdName'] ?? 'Unnamed') ?> (<code><?= h($p['pcdId'] ?? '') ?></code>)</h3>
-          <div class="inline-actions">
-            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="toggle_freeze"><button class="btn"><?= !empty($p['frozen']) ? 'Unfreeze PCD' : 'Freeze PCD' ?></button></form>
-            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn btn-danger">Reset PIN</button></form>
+          <div class="inline-actions" style="margin-bottom:12px">
+            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="toggle_freeze"><button class="btn" title="Freeze or unfreeze all item actions on this Cloud"><?= !empty($p['frozen']) ? 'Unfreeze PCD' : 'Freeze PCD' ?></button></form>
+            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn btn-danger" title="Clear this Cloud's PIN immediately; owner sets a new PIN on next access">Reset PIN</button></form>
           </div>
-          <div class="divider"></div>
-          <form method="post" action="/dashboard?tab=pcd" class="inline-actions">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>">
-            <input class="input" style="max-width:260px" name="entry_id" placeholder="Entry UUID" required>
-            <button type="submit" name="pcd_op" value="toggle_entry_freeze" class="btn">Freeze/Unfreeze Entry</button>
-            <button type="submit" name="pcd_op" value="remove_entry" class="btn btn-danger">Remove Entry</button>
-          </form>
+          <h4>PCDC Entries (<?= count($entries) ?>)</h4>
+          <table>
+            <thead><tr><th>Item</th><th>Qty</th><th>Kind / Slot</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+              <?php if (!$entries): ?><tr><td colspan="5" class="muted">No stored entries in this Cloud.</td></tr>
+              <?php else: foreach ($entries as $en):
+                $typeId = (string)($en['typeId'] ?? 'unknown');
+                $iconSrc = mc_icon_src($typeId, $iconMap);
+                $label = !empty($en['nameTag']) ? (string)$en['nameTag'] : preg_replace('/^minecraft:/i', '', $typeId);
+                $shortInit = strtoupper(substr(preg_replace('/[^a-zA-Z0-9]/', '', (string)$label) ?: '?', 0, 2));
+              ?>
+                <tr>
+                  <td>
+                    <div class="item-cell">
+                      <?php if ($iconSrc): ?>
+                        <img class="mc-icon" src="<?= h($iconSrc) ?>" alt="<?= h($typeId) ?>" title="<?= h($typeId) ?>">
+                      <?php else: ?>
+                        <span class="mc-icon-fallback" title="<?= h($typeId) ?>"><?= h($shortInit) ?></span>
+                      <?php endif; ?>
+                      <div><strong><?= h($label) ?></strong><br><span class="muted"><?= h($typeId) ?></span></div>
+                    </div>
+                  </td>
+                  <td><strong>&times;<?= (int)($en['amount'] ?? 1) ?></strong></td>
+                  <td><?= h($en['kind'] ?? '') ?><?= isset($en['slot']) && $en['slot'] !== null ? ' &bull; slot ' . (int)$en['slot'] : '' ?></td>
+                  <td><?= !empty($en['frozen']) ? '<strong style="color:#ffcf66">FROZEN</strong>' : 'Active' ?></td>
+                  <td>
+                    <div class="inline-actions">
+                      <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="entry_id" value="<?= h($en['entryId'] ?? '') ?>"><button type="submit" name="pcd_op" value="toggle_entry_freeze" class="btn" style="padding:4px 9px" title="Prevent or allow this item stack from being restored"><?= !empty($en['frozen']) ? 'Unfreeze' : 'Freeze' ?></button></form>
+                      <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="entry_id" value="<?= h($en['entryId'] ?? '') ?>"><button type="submit" name="pcd_op" value="remove_entry" class="btn btn-danger" style="padding:4px 9px" title="Permanently delete this entry from the Cloud">Remove</button></form>
+                    </div>
+                  </td>
+                </tr>
+              <?php endforeach; endif; ?>
+            </tbody>
+          </table>
           <div class="divider"></div>
           <form method="post" action="/dashboard?tab=pcd" class="inline-actions">
             <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>">
             <input class="input" style="max-width:260px" name="target_player_id" placeholder="Target Player UUID" required>
-            <button type="submit" name="pcd_op" value="block_player" class="btn">Block</button>
-            <button type="submit" name="pcd_op" value="unblock_player" class="btn">Unblock</button>
-            <button type="submit" name="pcd_op" value="add_member" class="btn">Add Member</button>
-            <button type="submit" name="pcd_op" value="kick_member" class="btn btn-danger">Kick</button>
+            <button type="submit" name="pcd_op" value="block_player" class="btn" title="Block this player UUID from joining this Cloud">Block</button>
+            <button type="submit" name="pcd_op" value="unblock_player" class="btn" title="Remove this player UUID from the blocklist">Unblock</button>
+            <button type="submit" name="pcd_op" value="add_member" class="btn" title="Add this player UUID as a secondary member (puts their own Cloud dormant)">Add Member</button>
+            <button type="submit" name="pcd_op" value="kick_member" class="btn btn-danger" title="Remove this secondary member from the Cloud">Kick</button>
           </form>
-          <p class="muted" style="margin-top:10px">Entries: <?= count($entries) ?> | Members: <?= count($members) ?> | Blocked: <?= count($blocked) ?></p>
+          <p class="muted" style="margin-top:10px">Members: <?= count($members) ?> | Blocked: <?= count($blocked) ?></p>
         </div>
       <?php endif; ?>
 

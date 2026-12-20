@@ -1,0 +1,15 @@
+tile.futurebridge:portal_cyan.name=FutureBridge Portal (Cyan)
+tile.futurebridge:portal_emerald.name=FutureBridge Portal (Emerald)
+tile.futurebridge:portal_amber.name=FutureBridge Portal (Amber)
+tile.futurebridge:portal_rose.name=FutureBridge Portal (Rose)
+tile.futurebridge:portal_violet.name=FutureBridge Portal (Violet)
+tile.futurebridge:portal_azure.name=FutureBridge Portal (Azure)
+fb.ui.syncing=同步中...
+fb.menu.profile=我的资料
+fb.menu.cloud=我的云端
+fb.menu.join_cloud=加入云端
+fb.menu.recover=恢复
+fb.menu.consent=同意状态
+fb.menu.close=关闭
+fb.menu.back=返回
+fb.portal.name=FutureBridge传送门

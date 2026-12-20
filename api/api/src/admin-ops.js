@@ -29,6 +29,8 @@ function createAdminOps({
   setForceAutoIfSync,
   getSharedPcdEnabled,
   setSharedPcdEnabled,
+  getCrossMessagingEnabled,
+  setCrossMessagingEnabled,
   wakeServerById,
   triggerServerWakeWebhook,
   getAllowlistEnabled,
@@ -270,6 +272,7 @@ function createAdminOps({
       const adminRow = await getApiAdminRow();
       const forceAutoIfSync = await getForceAutoIfSync();
       const sharedPcdEnabled = await getSharedPcdEnabled();
+      const crossMessagingEnabled = await getCrossMessagingEnabled();
       const allowlistEnabled = await getAllowlistEnabled();
       const serverAllowlist = await getServerAllowlist();
       const serverBlocklist = await getServerBlocklist();
@@ -278,10 +281,50 @@ function createAdminOps({
       const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
       sendJson(res, 200, {
         username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes,
-        settings: { forceAutoIfSync, sharedPcdEnabled, allowlistEnabled, panicMode, lockdownMode },
+        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, allowlistEnabled, panicMode, lockdownMode },
         lists: { allowlist: serverAllowlist, blocklist: serverBlocklist },
         stats, servers
       });
+      return true;
+    }
+
+    // 2c-2. Server-wide cross-messaging toggle (default ON)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/cross-messaging') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
+      const crossMessagingEnabled = await setCrossMessagingEnabled(b.enabled);
+      await auditEvent('api_cross_messaging_toggle', crossMessagingEnabled ? 'enabled' : 'disabled');
+      sendJson(res, 200, { status: 'updated', crossMessagingEnabled });
+      return true;
+    }
+
+    // 2c-3. Request PCD Management access from primary owner (allowed even when allow_op_management=0!)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/pcd/request-management') {
+      const b = await readJson(req);
+      let row = null;
+      if (validUuid(b.pcdId)) {
+        const [r] = await pool.execute('SELECT pcd_id, player_id, allow_op_management FROM fb_pcds WHERE pcd_id=? LIMIT 1', [b.pcdId]);
+        row = r[0] || null;
+      } else if (typeof b.ownerFbUsername === 'string' && b.ownerFbUsername.trim() && typeof b.pcdName === 'string' && b.pcdName.trim()) {
+        const [r] = await pool.execute(
+          'SELECT p.pcd_id, p.player_id, p.allow_op_management FROM fb_pcds p JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE LOWER(pr.fb_username)=LOWER(?) AND p.pcd_name_key=? LIMIT 1',
+          [b.ownerFbUsername.trim(), b.pcdName.trim().toLowerCase()]
+        );
+        row = r[0] || null;
+      } else {
+        sendJson(res, 400, { error: 'Expected pcdId or ownerFbUsername + pcdName' });
+        return true;
+      }
+      if (!row) { sendJson(res, 404, { error: 'pcd_not_found', message: 'No matching Cloud found.' }); return true; }
+      if (row.allow_op_management) { sendJson(res, 200, { status: 'already_enabled', pcdId: row.pcd_id, message: 'Operator Management is already enabled on this Cloud.' }); return true; }
+      const requestId = randomUUID();
+      await pool.execute("DELETE FROM fb_pcd_mgmt_requests WHERE pcd_id=? AND status='pending'", [row.pcd_id]);
+      await pool.execute(
+        "INSERT INTO fb_pcd_mgmt_requests(request_id, pcd_id, owner_player_id, requested_by, status, created_at_ms) VALUES (?,?,?,?,'pending',?)",
+        [requestId, row.pcd_id, row.player_id, admin.username, Date.now()]
+      );
+      await auditEvent('pcd_mgmt_requested', 'pending', { pcdId: row.pcd_id, playerId: row.player_id });
+      sendJson(res, 201, { status: 'requested', requestId, pcdId: row.pcd_id, message: 'Management access request sent to the Cloud owner (visible in /pendashboard -> My Cloud).' });
       return true;
     }
 
@@ -740,12 +783,25 @@ function createAdminOps({
         sendJson(res, 403, { error: 'host_username_mismatch', message: 'Host FutureBridge username did not match PCD owner (note: use the FB username, not PCD name).' });
         return true;
       }
-      if (!pcd.allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'Operator Management is disabled on this PCD. The owner must enable it in /pendashboard -> My PCD.' }); return true; }
-      const [entries] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcd.pcdId]);
+      if (!pcd.allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'Operator Management is disabled on this PCD. Send a management request or ask the owner to enable it in My Cloud.' }); return true; }
+      const [entries] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, item_record AS itemRecord, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcd.pcdId]);
       const [members] = await pool.execute('SELECT m.player_id AS playerId, m.status, pr.fb_username AS fbUsername, pr.status AS profileStatus FROM fb_pcd_members m LEFT JOIN fb_ppi pr ON pr.player_id=m.player_id WHERE m.pcd_id=? ORDER BY m.created_at', [pcd.pcdId]);
       sendJson(res, 200, {
         pcd: { ...pcd, sharingEnabled: !!pcd.sharingEnabled, frozen: !!pcd.frozen, allowOpManagement: !!pcd.allowOp },
-        entries: entries.map(e => ({ ...e, frozen: !!e.frozen })),
+        entries: entries.map(e => {
+          let rec = {};
+          try { rec = typeof e.itemRecord === 'string' ? JSON.parse(e.itemRecord) : (e.itemRecord || {}); } catch {}
+          return {
+            entryId: e.entryId,
+            kind: e.kind,
+            sourceServer: e.sourceServer,
+            frozen: !!e.frozen,
+            typeId: typeof rec.typeId === 'string' ? rec.typeId : 'unknown',
+            amount: Number(rec.amount || 1),
+            slot: rec.slot ?? null,
+            nameTag: typeof rec.state?.nameTag === 'string' ? rec.state.nameTag : (typeof rec.nameTag === 'string' ? rec.nameTag : null)
+          };
+        }),
         blocked: members.filter(m => m.status === 'blocked'),
         members: [
           { playerId: pcd.ownerPlayerId, role: 'owner', fbUsername: pcd.ownerFbUsername, profileStatus: 'active' },

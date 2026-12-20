@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.9.1 Hetzner optimizations, ring-buffer chat, batch presence, lists, SPI, Panic/Lockdown suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.9.2 sync msgs, cross-msg policy, mgmt requests, item metadata, and Hetzner optimizations suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,11 +54,12 @@ test('live API + MariaDB 0.9.1 Hetzner optimizations, ring-buffer chat, batch pr
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.9.1, deprecated columns & fb_cross_chat table dropped, fb_settings defaults true, beta consent active.
+    // 1. Health check reports 0.9.2, deprecated columns & fb_cross_chat table dropped, fb_settings defaults true, beta consent active.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.9.1');
+    assert.equal(health.json.version, '0.9.2');
     assert.equal(sql("SHOW TABLES LIKE 'fb_cross_chat'"), '');
+    assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='cross_messaging_enabled'"), 'true');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_chest LIKE 'contributed_by_player_id'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
@@ -162,10 +163,15 @@ test('live API + MariaDB 0.9.1 Hetzner optimizations, ring-buffer chat, batch pr
     const manualEntry = chestAfter.json.entries.find(e => e.syncOrigin === 'manual');
     assert.equal(manualEntry.record.typeId, 'minecraft:diamond');
 
-    // 7. Allow Operator Management defaults to false (opt-in privacy).
+    // 7. Allow Operator Management defaults to true for new PCDs (0.9.2 policy), false for PPI; syncMessages defaults false.
     const sumDefault = await req(`/v1/pendashboard/summary?sessionId=${sid}&serverId=${sA}`, 'GET', undefined, tA);
     assert.equal(sumDefault.json.allowOpManagement, false);
-    assert.equal(sumDefault.json.ownPcd.allowOpManagement, false);
+    assert.equal(sumDefault.json.ownPcd.allowOpManagement, true);
+    assert.equal(sumDefault.json.syncMessages, false);
+    assert.equal((await req('/v1/ppi/sync-messages', 'POST', { sessionId: sid, serverId: sA, enabled: true }, tA)).json.syncMessages, true);
+    assert.equal((await req('/v1/ppi/sync-messages', 'POST', { sessionId: sid, serverId: sA, enabled: false }, tA)).json.syncMessages, false);
+    // Explicitly opt OUT of PCD operator management so step 9 & mgmt request tests verify opt-out + request/approve flow!
+    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: false, currentPin: '0123', confirmHostFbUsername: hostFb }, tA)).status, 200);
 
     // 8. My API DB-backed registration (only if empty) OR status/session check (preserving existing admin row).
     const adminUser = `admin_${suffix}`;
@@ -225,9 +231,15 @@ test('live API + MariaDB 0.9.1 Hetzner optimizations, ring-buffer chat, batch pr
       await req('/v1/api-admin/db/freeze', 'POST', { scope: 'PCD', frozen: false }, adminToken);
     }
 
-    // 9. Manage PPI & PCD denied while allowOpManagement is disabled.
+    // 9. Manage PPI & PCD denied while allowOpManagement is disabled; operator can REQUEST PCD management access!
     assert.equal((await req('/v1/api-admin/ppi/inspect', 'POST', { playerId: hostId, username: hostRaw }, adminToken)).status, 403);
     assert.equal((await req('/v1/api-admin/pcd/inspect', 'POST', { pcdId: hostPcdId, hostFbUsername: hostFb }, adminToken)).status, 403);
+    const mgmtReq = await req('/v1/api-admin/pcd/request-management', 'POST', { pcdId: hostPcdId }, adminToken);
+    assert.equal(mgmtReq.status, 201);
+    const sumWithReq = await req(`/v1/pendashboard/summary?sessionId=${sid}&serverId=${sA}`, 'GET', undefined, tA);
+    assert.equal(sumWithReq.json.pendingMgmtRequest.requestId, mgmtReq.json.requestId);
+    assert.equal((await req('/v1/pcd/management-request/respond', 'POST', { playerId: hostId, requestId: mgmtReq.json.requestId, approve: true }, tA)).json.allowOpManagement, true);
+    assert.equal((await req('/v1/pcd/op-management', 'POST', { playerId: hostId, enabled: false, currentPin: '0123', confirmHostFbUsername: hostFb }, tA)).status, 200);
 
     // Enable allowOpManagement on PPI & PCD (requires confirmations).
     assert.equal((await req('/v1/ppi/op-management', 'POST', { sessionId: sid, serverId: sA, enabled: true, confirmUsername: 'WrongName' }, tA)).status, 403);
@@ -250,10 +262,11 @@ test('live API + MariaDB 0.9.1 Hetzner optimizations, ring-buffer chat, batch pr
     createdPlayerIds.push(hostId);
     assert.notEqual(hostId, oldHostId);
 
-    // 10. Manage PCD: inspect, entry freeze blocks claim (423), blocklist, memberlist.
+    // 10. Manage PCD: inspect returns item typeId/amount/slot for icons; entry freeze blocks claim (423), blocklist, memberlist.
     const pcdIns = await req('/v1/api-admin/pcd/inspect', 'POST', { pcdId: hostPcdId, hostFbUsername: hostFb }, adminToken);
     assert.equal(pcdIns.status, 200);
     assert.equal(pcdIns.json.entries.length, 2);
+    assert.equal(pcdIns.json.entries.some(e => e.typeId === 'minecraft:diamond' && e.amount === 1), true);
 
     const ef = await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'toggle_entry_freeze', entryId: manualEntry.entryId }, adminToken);
     assert.equal(ef.json.frozen, true);

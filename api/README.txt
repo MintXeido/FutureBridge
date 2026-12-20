@@ -1,13 +1,15 @@
-FutureBridge API 0.9.1
+FutureBridge API 0.9.2
 
-Key changes in 0.9.1 (Hetzner VPS Lightweight Optimizations)
-----------------------------------------------------------
-- Ephemeral in-memory cross-chat ring buffer (100 msgs, 2-min TTL, auto-evicts old messages like
-  Minecraft chat); dropped fb_cross_chat table (zero SQL on chat send/poll!).
-- Combined POST /v1/spi/servers/:serverId/heartbeat returning forceAutoIfSync, sharedPcdEnabled,
-  panicMode, lockdownMode, lastChatId, and portalVersion (halves heartbeat HTTP calls).
-- New POST /v1/presence/batch updating all online players on a server in 1 request.
-- Sparse background intervals: removed 15s refreshOfflineServers loop (runs on demand),
-  runTempDataCleanup every 30 min, runDeletionSweeper every 15 min.
-- DB_POOL_LIMIT env override (default 6 in compose) + MariaDB low-RAM flags + Docker log rotation.
-- Migration key: lightweight-hetzner-vps-v1.
+Key changes in 0.9.2
+--------------------
+- Sync chat messages preference: fb_ppi.sync_messages TINYINT(1) DEFAULT 0; POST /v1/ppi/sync-messages.
+- Server-wide cross-messaging toggle: fb_settings.cross_messaging_enabled DEFAULT true;
+  POST /v1/api-admin/settings/cross-messaging.
+- Default Allow Operator Management on new PCDs changed to 1 (existing explicit opt-outs preserved).
+- Operator PCD management requests:
+  - New fb_pcd_mgmt_requests table.
+  - POST /v1/api-admin/pcd/request-management (allowed even when allow_op_management=0).
+  - POST /v1/pcd/management-request/respond (owner approves/declines inside My Cloud).
+- Enriched POST /v1/api-admin/pcd/inspect entries with typeId, amount, slot, and nameTag
+  so the web dashboard displays Minecraft item/block icons and removes manual UUID typing.
+- Migration key: beta-ux-policies-mgmt-req-v1.

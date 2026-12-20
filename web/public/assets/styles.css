@@ -385,3 +385,35 @@ code {
   .auth-row { grid-template-columns: 1fr; gap: 6px; }
   .auth-row label { text-align: left; }
 }
+
+.mc-icon {
+  width: 28px;
+  height: 28px;
+  image-rendering: pixelated;
+  vertical-align: middle;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 2px;
+}
+.mc-icon-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  font-weight: 800;
+  color: #8be6d2;
+}
+.item-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+button[title]:hover, a[title]:hover {
+  outline: 1px solid rgba(109, 240, 210, 0.45);
+}

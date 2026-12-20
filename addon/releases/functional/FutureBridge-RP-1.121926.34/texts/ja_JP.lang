@@ -1,0 +1,15 @@
+tile.futurebridge:portal_cyan.name=FutureBridge Portal (Cyan)
+tile.futurebridge:portal_emerald.name=FutureBridge Portal (Emerald)
+tile.futurebridge:portal_amber.name=FutureBridge Portal (Amber)
+tile.futurebridge:portal_rose.name=FutureBridge Portal (Rose)
+tile.futurebridge:portal_violet.name=FutureBridge Portal (Violet)
+tile.futurebridge:portal_azure.name=FutureBridge Portal (Azure)
+fb.ui.syncing=同期中...
+fb.menu.profile=マイプロフィール
+fb.menu.cloud=マイクラウド
+fb.menu.join_cloud=クラウドに参加
+fb.menu.recover=復元
+fb.menu.consent=同意状況
+fb.menu.close=閉じる
+fb.menu.back=戻る
+fb.portal.name=FutureBridgeポータル

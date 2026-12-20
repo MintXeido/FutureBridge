@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.45');
-const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.33');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.46');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.34');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
   const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
@@ -16,17 +16,22 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 37]);
-  assert.deepEqual(rp.header.version, [1, 0, 2]);
+  assert.deepEqual(bp.header.version, [1, 0, 38]);
+  assert.deepEqual(rp.header.version, [1, 0, 3]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
-  assert.deepEqual(rpDep.version, [1, 0, 2]);
+  assert.deepEqual(rpDep.version, [1, 0, 3]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.37"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.45"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.38"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.46"/);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
   assert.ok(JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8')).fb_sync_indicator);
+  const rpLangs = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'texts/languages.json'), 'utf8'));
+  assert.equal(rpLangs.length, 29);
+  assert.equal(rpLangs.includes('en_US'), true);
+  assert.equal(fs.existsSync(path.join(RP_DIR, 'texts/es_MX.lang')), true);
+  assert.equal(fs.existsSync(path.join(RP_DIR, 'texts/ja_JP.lang')), true);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
 
   for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
@@ -78,7 +83,9 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'scheduleChatPoll', '/v1/presence/batch', 'lastKnownPortalVersion',
     'promptManualSpiApproval', '/v1/spi/approve', 'pending-approval',
     'FutureBridge server access was revoked', 'setSyncIndicator', 'fb_sync_active',
-    'My Profile', 'My Cloud', 'Join Cloud', '/v1/portals/wake',
+    'fb_sync_done', 'syncMessagesState', '/v1/ppi/sync-messages',
+    '/v1/pcd/management-request/respond', 'fb.menu.profile', 'fb.menu.cloud', 'fb.menu.join_cloud',
+    'My Profile', 'My Cloud', '/v1/portals/wake',
     'Manual /store is disabled by server policy',
     'Manual /restore is disabled by server policy', 'Auto IF-Sync (Forced ON)',
     'Role: Primary User', 'Role: Secondary User', 'Enable Shared Pool Cloud',
@@ -114,6 +121,8 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     '/v1/api-admin/settings/force-auto-if-sync', '/v1/api-admin/settings/shared-pcd',
     'Disable Force Auto IF-Sync', 'Enable Force Auto IF-Sync',
     'Disable Shared PCD', 'Enable Shared PCD', '"Reset PIN"', 'action: "reset_pin"',
+    '/v1/api-admin/settings/cross-messaging', '/v1/api-admin/pcd/request-management',
+    'Request Management Access',
     'if (pcd.sharingEnabled) form.button("Memberlist")'
   ]) {
     assert.equal(adminUi.includes(token), true, `Expected ${token} in api-admin-ui.js`);
