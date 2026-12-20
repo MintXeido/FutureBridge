@@ -26,7 +26,11 @@ function createAdminOps({
   runDeletionSweeper,
   authorizeAnySpiServer,
   getForceAutoIfSync,
-  setForceAutoIfSync
+  setForceAutoIfSync,
+  getSharedPcdEnabled,
+  setSharedPcdEnabled,
+  wakeServerById,
+  triggerServerWakeWebhook
 }) {
   async function getApiAdminRow(conn = pool) {
     const [rows] = await conn.query(
@@ -136,7 +140,14 @@ function createAdminOps({
       return true;
     }
 
-    // 0b. First-time permanent registration (ONLY allowed when fb_api_admin is empty; requires enrolled SPI server).
+    // 0. Public status (NO auth, returns ONLY configured boolean — zero secrets or username!)
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/public-status') {
+      const row = await getApiAdminRow();
+      sendJson(res, 200, { configured: !!row });
+      return true;
+    }
+
+    // 0a. First-time permanent registration (ONLY allowed when fb_api_admin is empty; requires enrolled SPI server).
     if (req.method === 'POST' && url.pathname === '/v1/api-admin/register') {
       const serverAuth = await authorizeAnySpiServer(req);
       if (!serverAuth) {
@@ -247,7 +258,9 @@ function createAdminOps({
       const stats = Object.fromEntries(counts.map(r => [r.k, Number(r.c)]));
       const adminRow = await getApiAdminRow();
       const forceAutoIfSync = await getForceAutoIfSync();
-      sendJson(res, 200, { username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes, settings: { forceAutoIfSync }, stats });
+      const sharedPcdEnabled = await getSharedPcdEnabled();
+      const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
+      sendJson(res, 200, { username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes, settings: { forceAutoIfSync, sharedPcdEnabled }, stats, servers });
       return true;
     }
 
@@ -261,6 +274,104 @@ function createAdminOps({
       const forceAutoIfSync = await setForceAutoIfSync(b.enabled);
       await auditEvent('api_force_auto_if_sync_toggle', forceAutoIfSync ? 'enabled' : 'disabled');
       sendJson(res, 200, { status: 'updated', forceAutoIfSync });
+      return true;
+    }
+
+    // 2c. Shared PCD feature global toggle (disabling kicks all secondary members & resets shared PCDs!)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/shared-pcd') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') {
+        sendJson(res, 400, { error: 'Expected boolean enabled' });
+        return true;
+      }
+      const result = await setSharedPcdEnabled(b.enabled);
+      await auditEvent('api_shared_pcd_toggle', result.sharedPcdEnabled ? 'enabled' : `disabled_kicked_${result.kickedCount}`);
+      sendJson(res, 200, { status: 'updated', ...result });
+      return true;
+    }
+
+    // 2d. Web Dashboard API Account management (change username, password, or rotate API key!)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/account/update') {
+      const b = await readJson(req);
+      if (!(await verifyAdminPassword(String(b.currentPassword || '')))) {
+        sendJson(res, 401, { error: 'invalid_api_password', message: 'Current API password is incorrect.' });
+        return true;
+      }
+      const nextUsername = typeof b.newUsername === 'string' && b.newUsername.trim() ? b.newUsername.trim() : admin.username;
+      if (!/^[a-zA-Z0-9_.-]{3,64}$/.test(nextUsername)) {
+        sendJson(res, 400, { error: 'invalid_username', message: 'API username must be 3-64 characters (letters, numbers, _, ., -).' });
+        return true;
+      }
+      let newPasswordHash = null;
+      if (typeof b.newPassword === 'string' && b.newPassword.length > 0) {
+        if (b.newPassword.length < 8 || b.newPassword.length > 128) {
+          sendJson(res, 400, { error: 'invalid_password', message: 'New password must be 8-128 characters.' });
+          return true;
+        }
+        newPasswordHash = hashSecret(b.newPassword);
+      }
+      let rotatedApiKey = null;
+      if (b.rotateApiKey === true) {
+        rotatedApiKey = generateApiKey();
+        await pool.execute(
+          'UPDATE fb_api_admin SET api_username=?, api_key_hash=?, api_key_prefix=?, password_hash=COALESCE(?, password_hash) WHERE singleton_id=1',
+          [nextUsername, sha256(rotatedApiKey), rotatedApiKey.slice(0, 10) + '...', newPasswordHash]
+        );
+      } else {
+        await pool.execute(
+          'UPDATE fb_api_admin SET api_username=?, password_hash=COALESCE(?, password_hash) WHERE singleton_id=1',
+          [nextUsername, newPasswordHash]
+        );
+      }
+      // Invalidate old sessions and issue a fresh token for the caller.
+      await pool.execute('DELETE FROM fb_api_sessions');
+      const freshToken = randomBytes(32).toString('base64url');
+      await pool.execute(
+        'INSERT INTO fb_api_sessions(token_hash, username, expires_at_ms) VALUES (?,?,?)',
+        [sha256(freshToken), nextUsername, Date.now() + ADMIN_SESSION_TTL_MS]
+      );
+      await auditEvent('api_admin_account_updated', rotatedApiKey ? 'rotated_key' : 'credentials_updated');
+      sendJson(res, 200, {
+        status: 'updated',
+        username: nextUsername,
+        apiSessionToken: freshToken,
+        ...(rotatedApiKey ? { apiKey: rotatedApiKey } : {})
+      });
+      return true;
+    }
+
+    // 2e. Exaroton-style SPI server wake / sleep / endpoint management
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/spi/action') {
+      const b = await readJson(req);
+      if (typeof b.serverId !== 'string' || !b.serverId.trim()) {
+        sendJson(res, 400, { error: 'Expected serverId' });
+        return true;
+      }
+      const serverId = b.serverId.trim();
+      if (b.action === 'wake' || b.action === 'start') {
+        const outcome = await wakeServerById(serverId, `api-admin:${admin.username}`);
+        if (outcome.error) { sendJson(res, outcome.error[0], outcome.error[1]); return true; }
+        sendJson(res, 200, outcome);
+        return true;
+      }
+      if (b.action === 'sleep' || b.action === 'stop') {
+        await pool.execute("UPDATE fb_sten_servers SET status='offline' WHERE server_id=? AND status<>'suspended'", [serverId]);
+        await triggerServerWakeWebhook(serverId, 'stop');
+        await auditEvent('server_sleep_requested', `api-admin:${admin.username}`, { serverId });
+        sendJson(res, 200, { status: 'offline', serverId });
+        return true;
+      }
+      if (b.action === 'set_endpoint') {
+        const port = Number(b.transferPort);
+        if (typeof b.transferHost !== 'string' || !b.transferHost.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
+          sendJson(res, 400, { error: 'Expected valid transferHost and transferPort (1-65535)' });
+          return true;
+        }
+        await pool.execute('UPDATE fb_sten_servers SET transfer_host=?, transfer_port=? WHERE server_id=?', [b.transferHost.trim(), port, serverId]);
+        sendJson(res, 200, { status: 'updated', serverId, transferHost: b.transferHost.trim(), transferPort: port });
+        return true;
+      }
+      sendJson(res, 400, { error: 'Expected action wake|sleep|set_endpoint' });
       return true;
     }
 
@@ -507,6 +618,12 @@ function createAdminOps({
         const nextFrozen = !pcd.frozen;
         await pool.execute('UPDATE fb_pcds SET frozen=? WHERE pcd_id=?', [nextFrozen ? 1 : 0, pcd.pcd_id]);
         sendJson(res, 200, { status: 'updated', pcdId: pcd.pcd_id, frozen: nextFrozen });
+        return true;
+      }
+      if (action === 'reset_pin') {
+        await pool.execute('UPDATE fb_pcds SET pin_hash=NULL WHERE pcd_id=?', [pcd.pcd_id]);
+        await auditEvent('api_pcd_pin_reset', 'ok', { pcdId: pcd.pcd_id, playerId: pcd.player_id });
+        sendJson(res, 200, { status: 'pin_reset', pcdId: pcd.pcd_id, message: 'PIN cleared. Remind the player to set a new 4-digit PIN in My Cloud.' });
         return true;
       }
       if (action === 'remove_entry') {

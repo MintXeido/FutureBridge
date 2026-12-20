@@ -1,0 +1,8 @@
+[
+  { "flipbook_texture": "textures/blocks/fb_portal_cyan", "atlas_tile": "fb_portal_cyan", "ticks_per_frame": 2, "blend_frames": true },
+  { "flipbook_texture": "textures/blocks/fb_portal_emerald", "atlas_tile": "fb_portal_emerald", "ticks_per_frame": 2, "blend_frames": true },
+  { "flipbook_texture": "textures/blocks/fb_portal_amber", "atlas_tile": "fb_portal_amber", "ticks_per_frame": 2, "blend_frames": true },
+  { "flipbook_texture": "textures/blocks/fb_portal_rose", "atlas_tile": "fb_portal_rose", "ticks_per_frame": 2, "blend_frames": true },
+  { "flipbook_texture": "textures/blocks/fb_portal_violet", "atlas_tile": "fb_portal_violet", "ticks_per_frame": 2, "blend_frames": true },
+  { "flipbook_texture": "textures/blocks/fb_portal_azure", "atlas_tile": "fb_portal_azure", "ticks_per_frame": 2, "blend_frames": true }
+]

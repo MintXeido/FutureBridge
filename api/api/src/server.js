@@ -26,7 +26,10 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.8.8';
+const API_VERSION = '0.8.9';
+const WEB_DASHBOARD_URL = (process.env.FB_WEB_DASHBOARD_URL || '').replace(/\/$/, '');
+const SERVER_WAKE_WEBHOOK_URL = (process.env.FB_SERVER_WAKE_WEBHOOK_URL || '').trim();
+const SERVER_WAKE_WEBHOOK_TOKEN = (process.env.FB_SERVER_WAKE_WEBHOOK_TOKEN || '').trim();
 const USERNAME_HASH_KEY = process.env.FB_USERNAME_HASH_KEY || '';
 const USERNAME_HASH_KEY_VERSION = process.env.FB_USERNAME_HASH_KEY_VERSION || 'v1';
 const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -176,7 +179,7 @@ const schema = [
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_sten_servers (
   server_id VARCHAR(80) PRIMARY KEY, display_name VARCHAR(120) NOT NULL,
-  status ENUM('registered','online','offline','suspended') NOT NULL DEFAULT 'registered',
+  status ENUM('registered','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered',
   endpoint VARCHAR(255) NULL, transfer_host VARCHAR(255) NULL, transfer_port INT NULL,
   metadata JSON NULL, auth_token_hash CHAR(64) NULL, last_seen_at TIMESTAMP(3) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -456,8 +459,15 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-arrival-teleport-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-shared-mode-and-cross-chat-v1')");
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('force_auto_if_sync', 'true')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('shared_pcd_enabled', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pool-only-shared-pcd-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('force-auto-if-sync-and-pcd-fb-confirm-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-policy-shared-toggle-wake-v1')");
+
+  const [stenCols089] = await pool.query("SHOW COLUMNS FROM fb_sten_servers LIKE 'status'");
+  if (stenCols089[0] && !String(stenCols089[0].Type || '').includes('starting')) {
+    await pool.query("ALTER TABLE fb_sten_servers MODIFY COLUMN status ENUM('registered','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered'");
+  }
 
   const [stenCols] = await pool.query('SHOW COLUMNS FROM fb_sten_servers');
   const stenNames = new Set(stenCols.map(c => c.Field));
@@ -486,20 +496,30 @@ async function initDb() {
 }
 
 async function seedMandatoryConsent() {
-  const [rows] = await pool.execute('SELECT document_key FROM fb_consent_docs WHERE document_key=? AND version=?', ['mandatory-core', '1.0.0']);
+  const version = '2026-12-20-beta-1';
+  const [rows] = await pool.execute('SELECT document_key FROM fb_consent_docs WHERE document_key=? AND version=?', ['mandatory-core', version]);
   if (rows.length) return;
   const body = [
-    'FutureBridge Mandatory Data and Service Consent',
+    'FutureBridge Mandatory Consent — Privacy Policy & Terms of Service (Beta 2026-12-20)',
     '',
-    'FutureBridge connects participating Minecraft servers. If you accept, FutureBridge creates a persistent player identity and stores the data required to provide enabled services.',
+    'PRIVACY POLICY SUMMARY:',
+    '- No Minecraft XUIDs are ever collected or used. Usernames are never stored raw; only a keyed HMAC-SHA-256 digest is saved for lookup.',
+    '- Stored data: opaque FutureBridge Player ID, custom FB username, consent version/timestamp, Cloud data (inventory, hotbar, armor, offhand, books, bundles, shulkers), extended player state, presence, portal links, and ephemeral cross-chat (purged after 2 minutes).',
+    '- Cloud PINs and recovery codes are stored only as salted scrypt hashes. Operator Management is opt-in per Profile and Cloud.',
+    '- Data export links expire after 12 hours. Deletion requests have a 24-hour grace period (48 hours for unowned shared Clouds).',
     '',
-    'Data covered may include an opaque FutureBridge player ID, a keyed HMAC hash of your Minecraft username, consent records, Player Cloud Data (inventory, equipment, books, bundles, shulkers), extended player state, and server presence.',
+    'TERMS OF SERVICE SUMMARY:',
+    '- Do NOT exploit bugs, duplicate items, bypass Force Auto IF-Sync, cheat, brute-force credentials, harass/spam in cross-chat, or interfere with FutureBridge servers/APIs.',
+    '- Shared Pool Clouds have NO per-player ownership tracking; merging your dormant Cloud into a shared Pool Cloud is permanent.',
+    '- Keep your PIN, recovery code, and export links private. Operators may temporarily freeze accounts/Clouds or reset PINs upon request for safety.',
+    '- Beta disclaimer: provided as-is during beta testing. Full documents: PRIVACY_POLICY.md & TERMS_OF_SERVICE.md.',
     '',
-    'You may decline and remain in visitor mode. Use /futurebridge:pendashboard to manage consent, request your data (12-hour link), or request deletion (24-hour grace period; 48 hours for unowned shared PCDs).'
+    'You may decline and remain in Visitor Mode while keeping access to /futurebridge:pendashboard to export or delete your data.'
   ].join('\n');
+  await pool.execute("UPDATE fb_consent_docs SET is_active=0 WHERE document_key='mandatory-core' AND is_mandatory=1 AND version<>?", [version]);
   await pool.execute(
     'INSERT IGNORE INTO fb_consent_docs(document_key,version,title,body,is_mandatory,is_active) VALUES (?,?,?,?,1,1)',
-    ['mandatory-core', '1.0.0', 'FutureBridge Mandatory Data and Service Consent', body]
+    ['mandatory-core', version, 'FutureBridge Privacy Policy & Terms of Service (Beta)', body]
   );
 }
 
@@ -842,6 +862,91 @@ async function setForceAutoIfSync(enabled) {
   return !!enabled;
 }
 
+async function getSharedPcdEnabled(conn = pool) {
+  try {
+    const [rows] = await conn.execute("SELECT value_json FROM fb_settings WHERE setting_key='shared_pcd_enabled' LIMIT 1");
+    if (!rows.length) return true;
+    const raw = rows[0].value_json;
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return parsed !== false;
+  } catch { return true; }
+}
+
+async function setSharedPcdEnabled(enabled) {
+  const conn = await pool.getConnection();
+  let kickedCount = 0;
+  let resetPcdCount = 0;
+  try {
+    await conn.beginTransaction();
+    await conn.execute(
+      "INSERT INTO fb_settings(setting_key, value_json) VALUES ('shared_pcd_enabled', ?) ON DUPLICATE KEY UPDATE value_json=VALUES(value_json)",
+      [JSON.stringify(!!enabled)]
+    );
+    if (!enabled) {
+      const [activeMembers] = await conn.execute("SELECT DISTINCT pcd_id FROM fb_pcd_members WHERE status='active'");
+      for (const row of activeMembers) {
+        kickedCount += await kickAllMembersFromPcd(row.pcd_id, conn);
+      }
+      const [resPcd] = await conn.execute("UPDATE fb_pcds SET sharing_enabled=0 WHERE sharing_enabled=1");
+      resetPcdCount = Number(resPcd.affectedRows || 0);
+      await conn.execute("UPDATE fb_pcds SET status='active' WHERE status='dormant'");
+    }
+    await conn.commit();
+  } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+  return { sharedPcdEnabled: !!enabled, kickedCount, resetPcdCount };
+}
+
+async function triggerServerWakeWebhook(serverId, action = 'start') {
+  if (!SERVER_WAKE_WEBHOOK_URL) return false;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (SERVER_WAKE_WEBHOOK_TOKEN) headers.Authorization = `Bearer ${SERVER_WAKE_WEBHOOK_TOKEN}`;
+    await fetch(SERVER_WAKE_WEBHOOK_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ serverId, action, requestedAtMs: Date.now() }),
+      signal: AbortSignal.timeout(4000)
+    });
+    return true;
+  } catch { return false; }
+}
+
+async function wakeServerById(serverId, requestedBy = 'portal') {
+  const [rows] = await pool.execute('SELECT server_id, display_name, status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [serverId]);
+  if (!rows.length) return { error: [404, { error: 'server_not_found' }] };
+  if (rows[0].status === 'suspended') return { error: [403, { error: 'server_suspended' }] };
+  if (rows[0].status === 'online') return { status: 'online', serverId, serverName: rows[0].display_name, webhookTriggered: false };
+  await pool.execute("UPDATE fb_sten_servers SET status='starting' WHERE server_id=? AND status IN ('offline','registered','stopping')", [serverId]);
+  const webhookTriggered = await triggerServerWakeWebhook(serverId, 'start');
+  await auditEvent('server_wake_requested', requestedBy, { serverId });
+  return { status: 'starting', serverId, serverName: rows[0].display_name, webhookTriggered };
+}
+
+function proxyToWebDashboard(req, res) {
+  if (!WEB_DASHBOARD_URL) return false;
+  const target = new URL(req.url, WEB_DASHBOARD_URL);
+  const proxyReq = http.request({
+    hostname: target.hostname,
+    port: target.port || 80,
+    path: target.pathname + target.search,
+    method: req.method,
+    headers: {
+      ...req.headers,
+      host: target.host,
+      'x-forwarded-host': req.headers.host || '',
+      'x-forwarded-proto': req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')
+    }
+  }, proxyRes => {
+    res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+    proxyRes.pipe(res);
+  });
+  proxyReq.on('error', () => {
+    if (!res.headersSent) sendJson(res, 502, { error: 'web_dashboard_unavailable', message: 'FutureBridge web dashboard is starting or unavailable.' });
+  });
+  req.pipe(proxyReq);
+  return true;
+}
+
 async function verifyPcdOwnerCredentials(res, playerId, currentPin, confirmHostFbUsername, limitScope) {
   if (!validPin(currentPin) || typeof confirmHostFbUsername !== 'string' || !confirmHostFbUsername.trim()) {
     sendJson(res, 400, { error: 'confirmation_required', message: 'Current 4-digit PIN and PCD host FutureBridge username are required.' });
@@ -877,6 +982,13 @@ async function verifyPcdOwnerCredentials(res, playerId, currentPin, confirmHostF
 
 async function handler(req, res) {
   const url = new URL(req.url, 'http://localhost');
+
+  if (WEB_DASHBOARD_URL && (
+    url.pathname === '/login' || url.pathname === '/register' || url.pathname === '/logout' ||
+    url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') || url.pathname.startsWith('/assets/')
+  )) {
+    return proxyToWebDashboard(req, res);
+  }
 
   if (req.method === 'GET' && url.pathname === '/health') {
     await pool.query('SELECT 1');
@@ -1082,6 +1194,7 @@ async function handler(req, res) {
       : (pcdRows[0]?.isConfigured ? (prof[0]?.fbUsername || null) : null);
     const ownSharedCount = Number(sharedCnt[0].c);
     const forceAutoIfSync = await getForceAutoIfSync();
+    const sharedPcdEnabled = await getSharedPcdEnabled();
     const rawAutoIfSync = prof[0] ? !!prof[0].autoIfSync : true;
     return sendJson(res, 200, {
       playerId,
@@ -1090,6 +1203,7 @@ async function handler(req, res) {
       activePcdRole: sharedMembership ? 'secondary' : 'primary',
       autoIfSync: rawAutoIfSync,
       forceAutoIfSync,
+      sharedPcdEnabled,
       effectiveAutoIfSync: forceAutoIfSync ? true : rawAutoIfSync,
       crossMessaging: prof[0] ? !!prof[0].crossMessaging : true,
       allowOpManagement: prof[0] ? !!prof[0].allowOp : false,
@@ -1403,6 +1517,9 @@ async function handler(req, res) {
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
       const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostFbUsername ?? b.confirmHostUsername, `pcd-sharing:${playerId}`);
       if (!verified) return;
+      if (b.enabled && !(await getSharedPcdEnabled())) {
+        return sendJson(res, 403, { error: 'shared_pcd_disabled', message: 'Shared Cloud feature is currently disabled by the server administrator.' });
+      }
       const conn = await pool.getConnection();
       let kickedCount = 0;
       try {
@@ -1502,6 +1619,9 @@ async function handler(req, res) {
       }
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
+      if (!(await getSharedPcdEnabled())) {
+        return sendJson(res, 403, { error: 'shared_pcd_disabled', message: 'Shared Cloud feature is currently disabled by the server administrator.' });
+      }
       const target = await resolveJoinTargetPcd(res, b, playerId);
       if (!target) return;
       const own = await ensurePlayerPcd(playerId);
@@ -1565,6 +1685,9 @@ async function handler(req, res) {
       }
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
+      if (!(await getSharedPcdEnabled())) {
+        return sendJson(res, 403, { error: 'shared_pcd_disabled', message: 'Shared Cloud feature is currently disabled by the server administrator.' });
+      }
       const target = await resolveJoinTargetPcd(res, b, playerId);
       if (!target) return;
 
@@ -1798,6 +1921,18 @@ async function handler(req, res) {
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     const [rows] = await pool.execute('SELECT portal_id AS portalId, pattern_key AS pairKey, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, color_key AS colorKey, active, target_server_id AS targetServerId FROM fb_portals WHERE server_id=?', [serverId]);
     return sendJson(res, 200, { portals: rows.map(r => ({ ...r, active: !!r.active })) });
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/portals/wake') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || !validId(b.targetServerId, 80)) {
+        return sendJson(res, 400, { error: 'Expected serverId and targetServerId' });
+      }
+      if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const outcome = await wakeServerById(b.targetServerId, `portal:${b.serverId}`);
+      if (outcome.error) return sendJson(res, outcome.error[0], outcome.error[1]);
+      return sendJson(res, 200, outcome);
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/portals/arrival') {
     try {
@@ -2042,9 +2177,10 @@ async function handler(req, res) {
     const [activePortals] = await pool.query('SELECT COUNT(*) AS c FROM fb_portals WHERE active=1');
     const selfServer = servers.find(s => s.serverId === serverId) || null;
     const forceAutoIfSync = await getForceAutoIfSync();
+    const sharedPcdEnabled = await getSharedPcdEnabled();
     return sendJson(res, 200, {
       apiVersion: API_VERSION, apiName: CONFIG.apiName,
-      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
+      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
       selfServer, servers, activePlayerCount: Number(activePlayers[0].c), activePortalCount: Number(activePortals[0].c)
     });
   }
@@ -2095,7 +2231,7 @@ async function handler(req, res) {
     const [rows] = await pool.execute('SELECT server_id AS serverId,display_name AS serverName,status,endpoint,transfer_host AS transferHost,transfer_port AS transferPort,metadata,last_seen_at AS lastSeenAt,created_at AS createdAt FROM fb_sten_servers WHERE server_id=?', [serverId]);
     if (!rows.length) return sendJson(res, 404, { error: 'spi_server_not_found' });
     if (typeof rows[0].metadata === 'string') rows[0].metadata = JSON.parse(rows[0].metadata || 'null');
-    return sendJson(res, 200, { ...rows[0], apiName: CONFIG.apiName, forceAutoIfSync: await getForceAutoIfSync() });
+    return sendJson(res, 200, { ...rows[0], apiName: CONFIG.apiName, forceAutoIfSync: await getForceAutoIfSync(), sharedPcdEnabled: await getSharedPcdEnabled() });
   }
 
   // STEN routes
@@ -2218,7 +2354,8 @@ async function handler(req, res) {
 const adminOps = createAdminOps({
   pool, sendJson, readJson, bearerToken, hashUsername, verifyPlayerMcUsername,
   ensurePlayerPcd, auditEvent, runDeletionSweeper, authorizeAnySpiServer,
-  getForceAutoIfSync, setForceAutoIfSync
+  getForceAutoIfSync, setForceAutoIfSync, getSharedPcdEnabled, setSharedPcdEnabled,
+  wakeServerById, triggerServerWakeWebhook
 });
 
 if (!USERNAME_HASH_KEY) {

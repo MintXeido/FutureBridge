@@ -44,10 +44,28 @@ services:
       STEN_ADMIN_TOKEN: ${STEN_ADMIN_TOKEN:?Set STEN_ADMIN_TOKEN in the root .env}
       SPI_ENROLLMENT_TOKEN: ${SPI_ENROLLMENT_TOKEN:-}
       LEGACY_DATA_FILE: /data/snapshots.json
+      FB_WEB_DASHBOARD_URL: http://futurebridge-web:80
+      FB_SERVER_WAKE_WEBHOOK_URL: ${FB_SERVER_WAKE_WEBHOOK_URL:-}
+      FB_SERVER_WAKE_WEBHOOK_TOKEN: ${FB_SERVER_WAKE_WEBHOOK_TOKEN:-}
     ports:
       - "3000:3000"
     volumes:
       - ./data:/data
+    networks:
+      - futurebridge
+
+  futurebridge-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: futurebridge-web
+    restart: unless-stopped
+    depends_on:
+      - futurebridge-api
+    environment:
+      FB_API_INTERNAL_URL: http://futurebridge-api:3000
+    ports:
+      - "127.0.0.1:8089:80"
     networks:
       - futurebridge
 

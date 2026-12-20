@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.8.8 Force Auto IF-Sync, My PCD FB username confirm, pool-only PCD, join preview, merge-own, portals, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.8.9 Shared PCD toggle, Reset PIN, auto-wake, beta consent, Force Auto IF-Sync, and portals suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,14 +54,16 @@ test('live API + MariaDB 0.8.8 Force Auto IF-Sync, My PCD FB username confirm, p
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.8.8, deprecated contributive columns are dropped, and fb_settings defaults force_auto_if_sync=true.
+    // 1. Health check reports 0.8.9, deprecated contributive columns dropped, fb_settings defaults true, beta consent active.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.8.8');
+    assert.equal(health.json.version, '0.8.9');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_chest LIKE 'contributed_by_player_id'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='force_auto_if_sync'"), 'true');
+    assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='shared_pcd_enabled'"), 'true');
+    assert.equal(sql("SELECT version FROM fb_consent_docs WHERE document_key='mandatory-core' AND is_active=1"), '2026-12-20-beta-1');
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
@@ -338,6 +340,19 @@ test('live API + MariaDB 0.8.8 Force Auto IF-Sync, My PCD FB username confirm, p
     assert.equal((await req('/v1/api-admin/settings/force-auto-if-sync', 'POST', { enabled: true }, adminToken)).json.forceAutoIfSync, true);
     assert.equal((await req(`/v1/spi/servers/${sA}`, 'GET', undefined, tA)).json.forceAutoIfSync, true);
 
+    // 11d. Exaroton-style auto-wake: sleep -> wake transitions to 'starting'!
+    assert.equal((await req('/v1/api-admin/spi/action', 'POST', { serverId: sC, action: 'sleep' }, adminToken)).json.status, 'offline');
+    const woke = await req('/v1/portals/wake', 'POST', { serverId: sA, targetServerId: sC }, tA);
+    assert.equal(woke.status, 200);
+    assert.equal(woke.json.status, 'starting');
+    assert.equal(sql(`SELECT status FROM fb_sten_servers WHERE server_id='${sC}'`), 'starting');
+
+    // 11e. Shared PCD global toggle (disable kicks members & resets sharing, blocks new joins; re-enable & re-enable host sharing).
+    assert.equal((await req('/v1/api-admin/settings/shared-pcd', 'POST', { enabled: false }, adminToken)).json.sharedPcdEnabled, false);
+    assert.equal((await req('/v1/pcd/join/preview', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123' }, tA)).status, 403);
+    assert.equal((await req('/v1/api-admin/settings/shared-pcd', 'POST', { enabled: true }, adminToken)).json.sharedPcdEnabled, true);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostFbUsername: hostFb }, tA)).status, 200);
+
     // 12. 0.8.8 Pool-only shared PCDs, /v1/pcd/join/preview, /v1/pcd/merge-own, switching shared PCDs, and recover ownership reclaim.
     // Give member a configured PCD with sharing enabled and 1 item.
     assert.equal((await req('/v1/pcd/setup', 'POST', { playerId: memId, pcdName: `MemV_${suffix}`, pin: '4567' }, tA)).status, 201);
@@ -422,6 +437,10 @@ test('live API + MariaDB 0.8.8 Force Auto IF-Sync, My PCD FB username confirm, p
     // Set new PIN after recover succeeds once, then rejects second attempt (409 pin_already_set).
     assert.equal((await req('/v1/pcd/pin/reset-after-recover', 'POST', { sessionId: memSid, serverId: sA, newPin: '0987' }, tA)).status, 200);
     assert.equal((await req('/v1/pcd/pin/reset-after-recover', 'POST', { sessionId: memSid, serverId: sA, newPin: '0000' }, tA)).status, 409);
+    // 12e. Manage PCD Reset PIN (no extra prompt) clears pin_hash immediately.
+    assert.equal((await req('/v1/api-admin/pcd/action', 'POST', { pcdId: hostPcdId, action: 'reset_pin' }, adminToken)).status, 200);
+    assert.equal(sql(`SELECT pin_hash IS NULL FROM fb_pcds WHERE pcd_id='${hostPcdId}'`), '1');
+
     // Track replacement PCDs created during recovery for clean teardown.
     const extraPcds = sql(`SELECT pcd_id FROM fb_pcds WHERE player_id IN ('${hostId}','${memId}')`).split('\n').filter(Boolean);
     for (const pid of extraPcds) if (!createdPcdIds.includes(pid)) createdPcdIds.push(pid);
@@ -432,6 +451,6 @@ test('live API + MariaDB 0.8.8 Force Auto IF-Sync, My PCD FB username confirm, p
     }
     for (const pcdId of createdPcdIds) sql(`DELETE FROM fb_pcds WHERE pcd_id='${pcdId}';`);
     for (const id of createdPlayerIds) sql(`DELETE FROM fb_ppi WHERE player_id='${id}';`);
-    sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions; UPDATE fb_settings SET value_json='true' WHERE setting_key='force_auto_if_sync';${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
+    sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions; UPDATE fb_settings SET value_json='true' WHERE setting_key IN ('force_auto_if_sync','shared_pcd_enabled');${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
   }
 });

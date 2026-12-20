@@ -1,19 +1,24 @@
-FutureBridge API 0.8.8
+FutureBridge API 0.8.9
 
-Key changes in 0.8.8
+Key changes in 0.8.9
 --------------------
-- My PCD owner confirmation uses FutureBridge username:
-  - verifyPcdOwnerCredentials checks fb_ppi.fb_username (case-insensitive) via
-    confirmHostFbUsername (with fallback reading confirmHostUsername) instead of MC username.
-  - Returns 400 fb_username_required if the owner has not set a FutureBridge username yet.
-- Force Auto IF-Sync global setting (default ON):
-  - New fb_settings table seeded with force_auto_if_sync=true.
-  - New POST /v1/api-admin/settings/force-auto-if-sync ({ enabled: boolean }).
-  - Included in GET /v1/api-admin/summary (settings.forceAutoIfSync),
-    GET /v1/spi/servers/:serverId (forceAutoIfSync), GET /v1/stendashboard/summary
-    (features.forceAutoIfSync), and GET /v1/pendashboard/summary (forceAutoIfSync &
-    effectiveAutoIfSync).
-  - When enabled: POST /v1/ppi/auto-if-sync rejects enabled:false (409), and manual
-    /merge and /claim requests without isOperator:true are rejected (403 manual_sync_disabled).
-    Auto syncOrigin='fsync' and 'isync' remain allowed.
-- Migration key: force-auto-if-sync-and-pcd-fb-confirm-v1.
+- Shared PCD global toggle:
+  - fb_settings.shared_pcd_enabled (default true).
+  - POST /v1/api-admin/settings/shared-pcd ({ enabled: boolean }): disabling kicks all
+    active secondary members and resets all shared PCDs to default private state.
+  - Exposed in /v1/api-admin/summary, /v1/spi/servers/:serverId, /v1/stendashboard/summary,
+    and /v1/pendashboard/summary.
+- Manage PCD PIN reset:
+  - POST /v1/api-admin/pcd/action { action: 'reset_pin' } clears pin_hash immediately.
+- Web Dashboard API account management:
+  - POST /v1/api-admin/account/update changes username, password, or rotates API key
+    (requires currentPassword, invalidates old sessions, returns fresh session token).
+  - Proxies /login, /register, /logout, /dashboard, and /assets/* to FB_WEB_DASHBOARD_URL
+    (http://futurebridge-web:80).
+- Exaroton-style server auto-wake:
+  - fb_sten_servers.status adds 'starting' and 'stopping'.
+  - POST /v1/portals/wake and POST /v1/api-admin/spi/action (wake|sleep|set_endpoint)
+    with optional FB_SERVER_WAKE_WEBHOOK_URL / FB_SERVER_WAKE_WEBHOOK_TOKEN.
+- Mandatory Consent updated to 2026-12-20-beta-1 embedding Privacy Policy & Terms of Service
+  (full documents at PRIVACY_POLICY.md and TERMS_OF_SERVICE.md in repo root).
+- Migration key: beta-policy-shared-toggle-wake-v1.

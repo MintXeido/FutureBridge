@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.42');
-const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.32');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.43');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.33');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
   const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
@@ -16,15 +16,17 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 34]);
-  assert.deepEqual(rp.header.version, [1, 0, 1]);
+  assert.deepEqual(bp.header.version, [1, 0, 35]);
+  assert.deepEqual(rp.header.version, [1, 0, 2]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
-  assert.deepEqual(rpDep.version, [1, 0, 1]);
+  assert.deepEqual(rpDep.version, [1, 0, 2]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.34"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.42"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.35"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.43"/);
+  assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8')).fb_sync_indicator);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
 
   for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
@@ -72,9 +74,11 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'Only operators can initialize a FutureBridge Portal',
     'BlockPermutation.resolve', 'futurebridge:axis', '4x5 quartz portal frame',
     '/v1/portals/arrival', '/v1/portals/arrival/consume', 'consumePortalArrival', 'player.teleport',
-    'forceAutoIfSyncCached', 'Manual /store is disabled by server policy',
+    'forceAutoIfSyncCached', 'sharedPcdEnabledCached', 'setSyncIndicator', 'fb_sync_active',
+    'My Profile', 'My Cloud', 'Join Cloud', '/v1/portals/wake',
+    'Manual /store is disabled by server policy',
     'Manual /restore is disabled by server policy', 'Auto IF-Sync (Forced ON)',
-    'Role: Primary User', 'Role: Secondary User', 'Enable Shared Pool PCD',
+    'Role: Primary User', 'Role: Secondary User', 'Enable Shared Pool Cloud',
     'promptSetPinAfterRecover', '/v1/pcd/pin/reset-after-recover', 'confirmHostFbUsername',
     'minecraft:nausea', 'minecraft:portal_reverse_particle', 'spawnParticle',
     'crossMessagingState', '/v1/ppi/cross-messaging', '/v1/chat/send', '/v1/chat/poll', 'futurebridge:xchat',
@@ -104,8 +108,9 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     '/v1/api-admin/pcd/inspect', '/v1/api-admin/pcd/action',
     'My API — First-Time Register',
     'Manage PCD — Denied',
-    '/v1/api-admin/settings/force-auto-if-sync',
+    '/v1/api-admin/settings/force-auto-if-sync', '/v1/api-admin/settings/shared-pcd',
     'Disable Force Auto IF-Sync', 'Enable Force Auto IF-Sync',
+    'Disable Shared PCD', 'Enable Shared PCD', '"Reset PIN"', 'action: "reset_pin"',
     'if (pcd.sharingEnabled) form.button("Memberlist")'
   ]) {
     assert.equal(adminUi.includes(token), true, `Expected ${token} in api-admin-ui.js`);
