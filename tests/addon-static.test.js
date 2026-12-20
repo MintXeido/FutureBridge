@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.49');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.50');
 const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.37');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
@@ -16,15 +16,16 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 41]);
+  assert.deepEqual(bp.header.version, [1, 0, 42]);
   assert.deepEqual(rp.header.version, [1, 0, 6]);
+  assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server' && d.version === '2.13.0-beta'), true);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
   assert.deepEqual(rpDep.version, [1, 0, 6]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.41"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.49"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.42"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.50"/);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot_red.png')), true);
   const hud = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8'));
