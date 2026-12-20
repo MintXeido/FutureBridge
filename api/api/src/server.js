@@ -12,6 +12,7 @@ const {
   validPin,
   validPcdName,
   validFbUsername,
+  generateFbUsername,
   hashPin,
   verifyPin,
   generateRecoveryCode,
@@ -26,7 +27,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.9.2';
+const API_VERSION = '0.9.3';
 const MAX_CHAT_RING = 100;
 const CHAT_TTL_MS = 2 * 60 * 1000;
 let chatSeq = 1;
@@ -527,6 +528,13 @@ async function initDb() {
   await pool.query('UPDATE fb_identities SET display_name=NULL WHERE display_name IS NOT NULL');
   await pool.query('UPDATE fb_consents SET display_name=NULL WHERE display_name IS NOT NULL');
 
+  // Auto-resolve any missing/blank FB usernames on active profiles so PCD logic never breaks.
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('auto-fb-username-and-single-rejoin-v1')");
+  const [missingNames] = await pool.query("SELECT player_id FROM fb_ppi WHERE status<>'deleted' AND (fb_username IS NULL OR TRIM(fb_username)='')");
+  for (const row of missingNames) {
+    try { await ensureAssignedFbUsername(row.player_id); } catch (e) { console.warn(`[PEN] Auto-assign FB username skipped for ${row.player_id}: ${e.message}`); }
+  }
+
   await seedMandatoryConsent();
   await refreshOfflineServers();
   await runTempDataCleanup();
@@ -701,16 +709,45 @@ async function kickAllMembersFromPcd(pcdId, conn = pool) {
   return members.length;
 }
 
+async function ensureAssignedFbUsername(playerId, conn = pool) {
+  const [cur] = await conn.execute('SELECT fb_username, status FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
+  if (!cur.length) return null;
+  if (cur[0].status === 'deleted') return null;
+  const existing = typeof cur[0].fb_username === 'string' ? cur[0].fb_username.trim() : '';
+  if (existing && validFbUsername(existing)) return existing;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const candidate = generateFbUsername(attempt >= 18);
+    const [taken] = await conn.execute('SELECT player_id FROM fb_ppi WHERE LOWER(fb_username)=LOWER(?) LIMIT 1', [candidate]);
+    if (taken.length) continue;
+    try {
+      await conn.execute('UPDATE fb_ppi SET fb_username=? WHERE player_id=?', [candidate, playerId]);
+      return candidate;
+    } catch (err) {
+      if (err && err.code === 'ER_DUP_ENTRY') continue;
+      throw err;
+    }
+  }
+  const fallback = `Bridge${randomBytes(3).toString('hex')}`;
+  await conn.execute('UPDATE fb_ppi SET fb_username=? WHERE player_id=?', [fallback, playerId]);
+  return fallback;
+}
+
 async function ensureFutureBridgeProfile(usernameHash) {
   const subject = unifiedUsernameSubject(usernameHash);
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
     const [rows] = await conn.execute("SELECT player_id FROM fb_identities WHERE provider='minecraft-name-hmac' AND subject=? FOR UPDATE", [subject]);
-    if (rows.length) { await ensurePlayerPcd(rows[0].player_id, conn); await conn.commit(); return rows[0].player_id; }
+    if (rows.length) {
+      await ensurePlayerPcd(rows[0].player_id, conn);
+      await ensureAssignedFbUsername(rows[0].player_id, conn);
+      await conn.commit();
+      return rows[0].player_id;
+    }
     const playerId = randomUUID();
     const pcdId = randomUUID();
     await conn.execute('INSERT INTO fb_ppi(player_id,display_name,auto_if_sync) VALUES (?,NULL,1)', [playerId]);
+    await ensureAssignedFbUsername(playerId, conn);
     await conn.execute("INSERT INTO fb_identities(provider,subject,player_id,display_name,server_id) VALUES ('minecraft-name-hmac',?,?,NULL,NULL)", [subject, playerId]);
     await conn.execute('INSERT INTO fb_pcds(pcd_id,player_id,revision) VALUES (?,?,0)', [pcdId, playerId]);
     await conn.commit();
@@ -742,6 +779,7 @@ async function runDeletionSweeper() {
       await conn.execute("DELETE FROM fb_consents WHERE provider='futurebridge-player' AND subject=?", [playerId]);
       await conn.execute('DELETE FROM fb_identities WHERE player_id=?', [playerId]);
       await conn.execute('DELETE FROM fb_onboarding WHERE player_id=?', [playerId]);
+      await conn.execute('DELETE FROM fb_pcd_mgmt_requests WHERE owner_player_id=?', [playerId]);
       await conn.execute('DELETE FROM fb_pcd_members WHERE player_id=?', [playerId]);
 
       const [ownPcds] = await conn.execute('SELECT pcd_id FROM fb_pcds WHERE player_id=? LIMIT 1', [playerId]);
@@ -777,6 +815,7 @@ async function runDeletionSweeper() {
     try {
       await conn.beginTransaction();
       await kickAllMembersFromPcd(row.pcd_id, conn);
+      await conn.execute('DELETE FROM fb_pcd_mgmt_requests WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [row.pcd_id]);
@@ -1228,10 +1267,11 @@ async function handler(req, res) {
       }
       await pool.execute("INSERT IGNORE INTO fb_consents(provider,subject,document_key,version,acceptance_source,server_id,display_name) VALUES ('futurebridge-player',?,?,?,?,?,NULL)", [playerId, b.documentKey, b.version, 'minecraft-addon', session.server_id]);
       const mandatoryAccepted = await hasCurrentConsent(playerId);
+      const fbUsername = mandatoryAccepted ? await ensureAssignedFbUsername(playerId) : null;
       const pcd = mandatoryAccepted ? await ensurePlayerPcd(playerId) : null;
       if (mandatoryAccepted) await pool.execute('UPDATE fb_onboarding SET player_id=? WHERE username_hash=? AND expires_at_ms>?', [playerId, session.username_hash, Date.now()]);
       console.log(`[PEN/Consent] ${b.documentKey}@${b.version} accepted for FutureBridge identity ${playerId}; mandatory=${mandatoryAccepted}; server=${session.server_id}`);
-      return sendJson(res, 201, { status: 'accepted', playerId, pcdId: pcd?.pcdId || null, documentKey: b.documentKey, version: b.version, mandatoryConsent: mandatoryAccepted, identity: mandatoryAccepted ? { playerId, pcdId: pcd?.pcdId || null, registered: true } : null });
+      return sendJson(res, 201, { status: 'accepted', playerId, fbUsername, pcdId: pcd?.pcdId || null, documentKey: b.documentKey, version: b.version, mandatoryConsent: mandatoryAccepted, identity: mandatoryAccepted ? { playerId, fbUsername, pcdId: pcd?.pcdId || null, registered: true } : null });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/consent/documents/publish') {
@@ -1278,6 +1318,7 @@ async function handler(req, res) {
         deletionRequest: null, ownPcd: null, sharedMembership: null, presence: null
       });
     }
+    await ensureAssignedFbUsername(playerId);
     const [prof] = await pool.execute('SELECT fb_username AS fbUsername, auto_if_sync AS autoIfSync, cross_messaging AS crossMessaging, sync_messages AS syncMessages, allow_op_management AS allowOp, frozen, status, created_at AS createdAt FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
     const [delRows] = await pool.execute("SELECT status, requested_at_ms AS requestedAtMs, scheduled_for_ms AS scheduledForMs FROM fb_deletion_requests WHERE player_id=? AND status='pending' LIMIT 1", [playerId]);
     const own = await ensurePlayerPcd(playerId);
@@ -1463,7 +1504,7 @@ async function handler(req, res) {
       if (!(await verifyPlayerMcUsername(playerId, b.confirmUsername))) {
         return sendJson(res, 403, { error: 'username_confirmation_failed', message: 'Minecraft username confirmation did not match.' });
       }
-      if (!validFbUsername(b.fbUsername)) return sendJson(res, 400, { error: 'invalid_fb_username' });
+      if (!validFbUsername(b.fbUsername)) return sendJson(res, 400, { error: 'invalid_fb_username', message: 'FB username cannot be empty (3-32 letters, numbers, _, ., -).' });
       const cleanName = b.fbUsername.trim();
       const [taken] = await pool.execute('SELECT player_id FROM fb_ppi WHERE LOWER(fb_username)=LOWER(?) AND player_id<>? LIMIT 1', [cleanName, playerId]);
       if (taken.length) return sendJson(res, 409, { error: 'fb_username_taken' });

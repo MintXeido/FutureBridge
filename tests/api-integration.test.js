@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.9.2 sync msgs, cross-msg policy, mgmt requests, item metadata, and Hetzner optimizations suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immediate delete, mgmt requests, and Hetzner suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,10 +54,10 @@ test('live API + MariaDB 0.9.2 sync msgs, cross-msg policy, mgmt requests, item 
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.9.2, deprecated columns & fb_cross_chat table dropped, fb_settings defaults true, beta consent active.
+    // 1. Health check reports 0.9.3, deprecated columns & fb_cross_chat table dropped, fb_settings defaults true, beta consent active.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.9.2');
+    assert.equal(health.json.version, '0.9.3');
     assert.equal(sql("SHOW TABLES LIKE 'fb_cross_chat'"), '');
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='cross_messaging_enabled'"), 'true');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
@@ -103,10 +103,13 @@ test('live API + MariaDB 0.9.2 sync msgs, cross-msg policy, mgmt requests, item 
     const docs = (await req(`/v1/consent/status?sessionId=${sid}&serverId=${sA}`, 'GET', undefined, tA)).json.documents;
     const mand = docs.find(d => d.mandatory);
     const acc = await req('/v1/consent/accept', 'POST', { sessionId: sid, serverId: sA, documentKey: mand.documentKey, version: mand.version, accepted: true }, tA);
+    assert.match(String(acc.json.fbUsername || ''), /^[A-Z][a-z]+[A-Z][a-z]+(\d{2,3})?$/);
     let hostId = acc.json.identity.playerId;
     const hostPcdId = acc.json.identity.pcdId;
     createdPlayerIds.push(hostId);
     createdPcdIds.push(hostPcdId);
+    // Empty FB usernames are strictly rejected!
+    assert.equal((await req('/v1/ppi/username', 'POST', { sessionId: sid, serverId: sA, fbUsername: '   ', confirmUsername: hostRaw }, tA)).status, 400);
 
     let memSid = (await req('/v1/onboarding/observe', 'POST', { name: memRaw, serverId: sA }, tA)).json.sessionId;
     const memAcc = await req('/v1/consent/accept', 'POST', { sessionId: memSid, serverId: sA, documentKey: mand.documentKey, version: mand.version, accepted: true }, tA);

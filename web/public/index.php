@@ -355,7 +355,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300
             ? (string)($r['body']['message'] ?? ('PCD action completed: ' . $payload['action']))
             : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'PCD action failed.'));
-        if ($r['status'] < 300 && !empty($_SESSION['inspected_pcd_creds']) && $_SESSION['inspected_pcd_creds']['pcdId'] === $payload['pcdId']) {
+        if ($r['status'] < 300 && $payload['action'] === 'delete_now') {
+            unset($_SESSION['inspected_pcd'], $_SESSION['inspected_pcd_creds']);
+        } elseif ($r['status'] < 300 && !empty($_SESSION['inspected_pcd_creds']) && $_SESSION['inspected_pcd_creds']['pcdId'] === $payload['pcdId']) {
             $re = api_request('/v1/api-admin/pcd/inspect', 'POST', $_SESSION['inspected_pcd_creds'], $token);
             if ($re['status'] >= 200 && $re['status'] < 300) $_SESSION['inspected_pcd'] = $re['body'];
         }
@@ -670,7 +672,8 @@ if ($tab === 'pcd') {
                   <div class="inline-actions">
                     <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="toggle_freeze"><button class="btn" style="padding:4px 9px"><?= !empty($u['frozen']) ? 'Unfreeze' : 'Freeze' ?></button></form>
                     <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="refactor_id"><button class="btn" style="padding:4px 9px">Refactor ID</button></form>
-                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_grace"><button class="btn btn-danger" style="padding:4px 9px">Delete (24h)</button></form>
+                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_grace"><button class="btn" style="padding:4px 9px" title="Schedule account deletion with a 24-hour cancellation window">Delete (24h)</button></form>
+                    <form method="post" action="/dashboard?tab=ppi" onsubmit="return confirm('WARNING: Immediately and permanently delete this PPI profile (<?= h(addslashes((string)($u['fbUsername'] ?? $pid))) ?>)? This bypasses the 24h grace period and cannot be undone.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_now"><button class="btn btn-danger" style="padding:4px 9px" title="PERMANENTLY delete this player profile immediately (no 24h grace period)">Immediate Deletion</button></form>
                   </div>
                 </td>
               </tr>
@@ -705,7 +708,8 @@ if ($tab === 'pcd') {
                 <td>
                   <div class="inline-actions">
                     <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_inspect_direct"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="host_fb_username" value="<?= h($c['ownerFbUsername'] ?? '') ?>"><button class="btn" style="padding:4px 9px" title="Open this Cloud to inspect PCDC entries, members, and blocklist">Manage</button></form>
-                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn btn-danger" style="padding:4px 9px" title="Immediately clear this Cloud's 4-digit PIN (notify owner afterwards)">Reset PIN</button></form>
+                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn" style="padding:4px 9px" title="Immediately clear this Cloud's 4-digit PIN (notify owner afterwards)">Reset PIN</button></form>
+                    <form method="post" action="/dashboard?tab=pcd" onsubmit="return confirm('WARNING: Immediately and permanently delete Cloud &quot;<?= h(addslashes((string)($c['pcdName'] ?? $cid))) ?>&quot; and ALL stored PCDC entries? Secondary members will return to their own Clouds. This cannot be undone.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="pcd_op" value="delete_now"><button class="btn btn-danger" style="padding:4px 9px" title="PERMANENTLY delete this Cloud and all its PCDC entries immediately">Immediate Deletion</button></form>
                   </div>
                 </td>
               </tr>
@@ -730,7 +734,8 @@ if ($tab === 'pcd') {
           <h3>Managing Cloud: <?= h($p['pcdName'] ?? 'Unnamed') ?> (<code><?= h($p['pcdId'] ?? '') ?></code>)</h3>
           <div class="inline-actions" style="margin-bottom:12px">
             <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="toggle_freeze"><button class="btn" title="Freeze or unfreeze all item actions on this Cloud"><?= !empty($p['frozen']) ? 'Unfreeze PCD' : 'Freeze PCD' ?></button></form>
-            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn btn-danger" title="Clear this Cloud's PIN immediately; owner sets a new PIN on next access">Reset PIN</button></form>
+            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn" title="Clear this Cloud's PIN immediately; owner sets a new PIN on next access">Reset PIN</button></form>
+            <form method="post" action="/dashboard?tab=pcd" onsubmit="return confirm('WARNING: Immediately and permanently delete Cloud &quot;<?= h(addslashes((string)($p['pcdName'] ?? ($p['pcdId'] ?? '')))) ?>&quot; and ALL stored PCDC entries? Secondary members will return to their own Clouds. This cannot be undone.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="delete_now"><button class="btn btn-danger" title="PERMANENTLY delete this Cloud and all its PCDC entries immediately">Immediate Deletion</button></form>
           </div>
           <h4>PCDC Entries (<?= count($entries) ?>)</h4>
           <table>

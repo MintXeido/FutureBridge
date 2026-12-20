@@ -177,6 +177,32 @@ function generateAdminPassword() {
   return out;
 }
 
+const FB_WORD1 = [
+  'Red', 'Blue', 'Slime', 'Golden', 'Frost', 'Moss', 'Copper', 'Amber',
+  'Star', 'Cloud', 'Ender', 'Oak', 'Pixel', 'Quartz', 'Coral', 'Lunar',
+  'Solar', 'Swift', 'Mint', 'Cobalt', 'Crimson', 'Shadow', 'Emerald', 'Honey',
+  'Iron', 'Crystal', 'River', 'Storm', 'Cinder', 'Breeze', 'Echo', 'Pine',
+  'Sage', 'Pearl', 'Blaze', 'Dusk', 'Dawn', 'Nova', 'Maple', 'Berry',
+  'Velvet', 'Silver', 'Spark', 'Lapis', 'Spruce', 'Cedar', 'Meadow', 'Bright'
+];
+const FB_WORD2 = [
+  'Bunny', 'Donut', 'Fox', 'Panda', 'Wolf', 'Bee', 'Axolotl', 'Otter',
+  'Hawk', 'Cat', 'Bear', 'Frog', 'Turtle', 'Comet', 'Acorn', 'Waffle',
+  'Muffin', 'Mango', 'Peach', 'Pebble', 'Lantern', 'Compass', 'Beacon', 'Feather',
+  'Sprout', 'Drift', 'Badger', 'Robin', 'Finch', 'Loom', 'Flint', 'Petal',
+  'Nectar', 'Crumb', 'Toast', 'Biscuit', 'Pretzel', 'Noodle', 'Pudding', 'Cookie',
+  'Cherry', 'Melon', 'Clover', 'Fern', 'Puffin', 'Quail', 'Gecko', 'Bramble'
+];
+
+function generateFbUsername(withSuffix = false) {
+  const bytes = randomBytes(4);
+  const w1 = FB_WORD1[bytes[0] % FB_WORD1.length];
+  const w2 = FB_WORD2[bytes[1] % FB_WORD2.length];
+  if (!withSuffix) return `${w1}${w2}`;
+  const num = 10 + (((bytes[2] << 8) | bytes[3]) % 990);
+  return `${w1}${w2}${num}`.slice(0, 32);
+}
+
 const PORTAL_COLORS = ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure'];
 function portalColorKey(patternKey) {
   const hash = createHash('sha256').update(String(patternKey).trim().toLowerCase(), 'utf8').digest();
@@ -193,6 +219,7 @@ module.exports = {
   validPin,
   validPcdName,
   validFbUsername,
+  generateFbUsername,
   hashPin,
   verifyPin,
   normalizeRecoveryCode,

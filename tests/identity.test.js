@@ -13,6 +13,7 @@ const {
   validPin,
   validPcdName,
   validFbUsername,
+  generateFbUsername,
   hashPin,
   verifyPin,
   generateRecoveryCode,
@@ -180,4 +181,18 @@ test('API admin secret hashing, key generation, and password generation work sec
 
   const key = generateApiKey();
   assert.match(key, /^fbk_[a-f0-9]{32}$/);
+});
+
+test('generateFbUsername produces valid non-empty Word1Word2 usernames', () => {
+  const seen = new Set();
+  for (let i = 0; i < 30; i++) {
+    const name = generateFbUsername(false);
+    assert.equal(validFbUsername(name), true);
+    assert.match(name, /^[A-Z][a-z]+[A-Z][a-z]+$/);
+    seen.add(name);
+  }
+  assert.ok(seen.size > 15);
+  const suffixed = generateFbUsername(true);
+  assert.equal(validFbUsername(suffixed), true);
+  assert.match(suffixed, /^[A-Z][a-z]+[A-Z][a-z]+\d{2,3}$/);
 });

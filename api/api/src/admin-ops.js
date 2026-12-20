@@ -735,7 +735,7 @@ function createAdminOps({
         const now = Date.now();
         await pool.execute("INSERT INTO fb_deletion_requests(player_id, status, requested_at_ms, scheduled_for_ms) VALUES (?,'pending',?,?) ON DUPLICATE KEY UPDATE status='pending', requested_at_ms=VALUES(requested_at_ms), scheduled_for_ms=VALUES(scheduled_for_ms)", [b.playerId, now, now - 1000]);
         await runDeletionSweeper();
-        sendJson(res, 200, { status: 'deleted', playerId: b.playerId, requiresRejoin: true });
+        sendJson(res, 200, { status: 'deleted', playerId: b.playerId, requiresRejoin: true, rejoinScope: 'player' });
         return true;
       }
       if (b.action === 'delete_grace') {
@@ -757,7 +757,7 @@ function createAdminOps({
           await conn.commit();
         } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
         await auditEvent('api_ppi_refactor', 'ok', { playerId: newId });
-        sendJson(res, 200, { status: 'refactored', oldPlayerId: b.playerId, newPlayerId: newId, requiresRejoin: true });
+        sendJson(res, 200, { status: 'refactored', oldPlayerId: b.playerId, newPlayerId: newId, requiresRejoin: true, rejoinScope: 'player' });
         return true;
       }
     }
@@ -830,6 +830,26 @@ function createAdminOps({
         await pool.execute('UPDATE fb_pcds SET pin_hash=NULL WHERE pcd_id=?', [pcd.pcd_id]);
         await auditEvent('api_pcd_pin_reset', 'ok', { pcdId: pcd.pcd_id, playerId: pcd.player_id });
         sendJson(res, 200, { status: 'pin_reset', pcdId: pcd.pcd_id, message: 'PIN cleared. Remind the player to set a new 4-digit PIN in My Cloud.' });
+        return true;
+      }
+      if (action === 'delete_now') {
+        const conn = await pool.getConnection();
+        let kickedMembers = 0;
+        try {
+          await conn.beginTransaction();
+          const [activeMems] = await conn.execute("SELECT player_id FROM fb_pcd_members WHERE pcd_id=? AND status='active'", [pcd.pcd_id]);
+          for (const m of activeMems) {
+            await conn.execute("UPDATE fb_pcds SET status='active' WHERE player_id=? AND status='dormant'", [m.player_id]);
+            kickedMembers++;
+          }
+          await conn.execute('DELETE FROM fb_pcd_mgmt_requests WHERE pcd_id=?', [pcd.pcd_id]);
+          await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [pcd.pcd_id]);
+          await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=?', [pcd.pcd_id]);
+          await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [pcd.pcd_id]);
+          await conn.commit();
+        } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+        await auditEvent('api_pcd_delete_now', `kicked_${kickedMembers}`, { pcdId: pcd.pcd_id, playerId: pcd.player_id });
+        sendJson(res, 200, { status: 'deleted', pcdId: pcd.pcd_id, kickedMembers, message: `PCD deleted immediately (${kickedMembers} member(s) returned to their own Clouds).` });
         return true;
       }
       if (action === 'remove_entry') {

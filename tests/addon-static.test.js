@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.46');
-const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.34');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.47');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.35');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
   const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
@@ -16,20 +16,27 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 38]);
-  assert.deepEqual(rp.header.version, [1, 0, 3]);
+  assert.deepEqual(bp.header.version, [1, 0, 39]);
+  assert.deepEqual(rp.header.version, [1, 0, 4]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
-  assert.deepEqual(rpDep.version, [1, 0, 3]);
+  assert.deepEqual(rpDep.version, [1, 0, 4]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.38"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.46"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.39"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.47"/);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
-  assert.ok(JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8')).fb_sync_indicator);
+  assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot_red.png')), true);
+  const hud = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8'));
+  assert.ok(hud.fb_sync_indicator);
+  assert.ok(hud.fb_sync_error_indicator);
   const rpLangs = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'texts/languages.json'), 'utf8'));
   assert.equal(rpLangs.length, 29);
   assert.equal(rpLangs.includes('en_US'), true);
+  const enLines = fs.readFileSync(path.join(RP_DIR, 'texts/en_US.lang'), 'utf8').trim().split('\n');
+  assert.ok(enLines.length >= 100);
+  const esLines = fs.readFileSync(path.join(RP_DIR, 'texts/es_ES.lang'), 'utf8').trim().split('\n');
+  assert.equal(esLines.length, enLines.length);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'texts/es_MX.lang')), true);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'texts/ja_JP.lang')), true);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
@@ -69,14 +76,16 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   assert.equal(/contributive/i.test(adminUi), false);
 
   for (const token of [
-    'transferPlayer', 'kickIfApiDown', 'openStenDashboard', 'futurebridge:stendashboard',
+    'transferPlayer', 'kickIfApiDown', 'openStenDashboard', 'futurebridge:sten', 'futurebridge:pen',
+    'kickPlayerById', 'fb_visitor_shield', 'before.entityHurt', 'fb_sync_error',
+    'fb.portal.teleported_to', 'fb.consent.accepted_with_name', 'tellRaw', 'actionBarRaw', 'broadcastRaw',
     'promptPcdOwnerConfirmation', '/v1/pcd/pin/verify', 'autoIfSyncState',
     'clearAllLocalItems', 'isAutoIsync', 'syncOrigin: "fsync"',
     'QUARTZ_BLOCK_IDS', 'minecraft:smooth_quartz', 'detectQuartzPortal',
-    'openPortalTargetForm', 'Link FutureBridge Portal', '/v1/portals/targets', 'syncPortalStates',
+    'openPortalTargetForm', 'fb.portal.link_title', '/v1/portals/targets', 'syncPortalStates',
     'PORTAL_COUNTDOWN_MS = 5000', 'PORTAL_ARRIVAL_GRACE_MS = 10000',
     'portalCountdowns', 'portalArrivalGrace', 'portalMustExit', 'portalTransferring',
-    'Only operators can initialize a FutureBridge Portal',
+    'fb.portal.op_only',
     'BlockPermutation.resolve', 'futurebridge:axis', '4x5 quartz portal frame',
     '/v1/portals/arrival', '/v1/portals/arrival/consume', 'consumePortalArrival', 'player.teleport',
     'forceAutoIfSyncCached', 'sharedPcdEnabledCached', 'panicModeCached', 'lockdownModeCached',
@@ -85,9 +94,9 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'FutureBridge server access was revoked', 'setSyncIndicator', 'fb_sync_active',
     'fb_sync_done', 'syncMessagesState', '/v1/ppi/sync-messages',
     '/v1/pcd/management-request/respond', 'fb.menu.profile', 'fb.menu.cloud', 'fb.menu.join_cloud',
-    'My Profile', 'My Cloud', '/v1/portals/wake',
+    'fb.profile.title', 'fb.cloud.title', 'My Cloud', '/v1/portals/wake',
     'Manual /store is disabled by server policy',
-    'Manual /restore is disabled by server policy', 'Auto IF-Sync (Forced ON)',
+    'Manual /restore is disabled by server policy', 'fb.profile.btn_auto_forced',
     'Role: Primary User', 'Role: Secondary User', 'Enable Shared Pool Cloud',
     'promptSetPinAfterRecover', '/v1/pcd/pin/reset-after-recover', 'confirmHostFbUsername',
     'minecraft:nausea', 'minecraft:portal_reverse_particle', 'spawnParticle',
@@ -97,11 +106,13 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'Disable Operator Management', 'Enable Operator Management',
     'GameMode', 'player.setGameMode', 'restoreExtendedPlayerState',
     'syncPlayerNameTag', '/v1/pcd/join/preview', '/v1/pcd/merge-own',
-    'Confirm Join Shared PCD', 'Join & Keep Own PCD Dormant', 'Join & Merge Own PCD',
+    'fb.join.confirm_title', 'fb.join.btn_dormant', 'fb.join.btn_merge',
     'Merge My Dormant PCD', 'Recover PCD Ownership'
   ]) {
     assert.equal(script.includes(token), true, `Expected ${token} in main.js`);
   }
+  assert.equal(script.includes('name: "futurebridge:pendashboard"'), false);
+  assert.equal(script.includes('name: "futurebridge:stendashboard"'), false);
 
   // Contributive mode set aside; My PCD host confirmation uses FB username, not MC username.
   assert.equal(script.includes('Choose Shared PCD Type'), false);
@@ -123,8 +134,10 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'Disable Shared PCD', 'Enable Shared PCD', '"Reset PIN"', 'action: "reset_pin"',
     '/v1/api-admin/settings/cross-messaging', '/v1/api-admin/pcd/request-management',
     'Request Management Access',
+    'kickPlayerById',
     'if (pcd.sharingEnabled) form.button("Memberlist")'
   ]) {
     assert.equal(adminUi.includes(token), true, `Expected ${token} in api-admin-ui.js`);
   }
+  assert.equal(/if \(ab\.requiresRejoin\) kickAllOnlinePlayers/.test(adminUi), false);
 });
