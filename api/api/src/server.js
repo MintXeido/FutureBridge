@@ -2,7 +2,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID, randomBytes } = require('node:crypto');
+const { randomUUID, randomBytes, createHash, createCipheriv, createDecipheriv } = require('node:crypto');
 const mysql = require('mysql2/promise');
 const {
   hashUsername: computeUsernameHash,
@@ -27,7 +27,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.9.4';
+const API_VERSION = '0.9.5';
 const MAX_CHAT_RING = 100;
 const CHAT_TTL_MS = 2 * 60 * 1000;
 const PENDING_KICK_TTL_MS = 5 * 60 * 1000;
@@ -86,6 +86,27 @@ const TEMP_HISTORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function hashUsername(name) {
   return computeUsernameHash(name, USERNAME_HASH_KEY);
+}
+function exportEncKey() {
+  return createHash('sha256').update(`${USERNAME_HASH_KEY}:fb-export-v1`, 'utf8').digest();
+}
+function encryptExportToken(token) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', exportEncKey(), iv);
+  const ct = Buffer.concat([cipher.update(String(token), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${ct.toString('base64url')}`;
+}
+function decryptExportToken(blob) {
+  if (typeof blob !== 'string') return null;
+  const parts = blob.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const [ivB, tagB, ctB] = parts;
+    const decipher = createDecipheriv('aes-256-gcm', exportEncKey(), Buffer.from(ivB, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tagB, 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(ctB, 'base64url')), decipher.final()]).toString('utf8');
+  } catch { return null; }
 }
 
 const API_ROOT = path.resolve(__dirname, '../..');
@@ -548,6 +569,24 @@ async function initDb() {
   if (!stenNames.has('auth_token_hash')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN auth_token_hash CHAR(64) NULL AFTER metadata');
   if (!stenNames.has('transfer_host')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN transfer_host VARCHAR(255) NULL AFTER endpoint');
   if (!stenNames.has('transfer_port')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN transfer_port INT NULL AFTER transfer_host');
+  if (!stenNames.has('is_home_server')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN is_home_server TINYINT(1) NOT NULL DEFAULT 0 AFTER mc_version');
+
+  const [expCols] = await pool.query('SHOW COLUMNS FROM fb_export_tokens');
+  const expNames = new Set(expCols.map(c => c.Field));
+  if (!expNames.has('token_enc')) await pool.query('ALTER TABLE fb_export_tokens ADD COLUMN token_enc TEXT NULL AFTER token_hash');
+  // Deduplicate existing active export rows so each player holds at most 1 active export.
+  const [dupExports] = await pool.query('SELECT player_id, token_hash FROM fb_export_tokens WHERE expires_at_ms>? ORDER BY player_id, created_at_ms DESC', [Date.now()]);
+  const seenExp = new Set();
+  for (const r of dupExports) {
+    if (seenExp.has(r.player_id)) await pool.execute('DELETE FROM fb_export_tokens WHERE token_hash=?', [r.token_hash]);
+    else seenExp.add(r.player_id);
+  }
+
+  const [arrCols] = await pool.query('SHOW COLUMNS FROM fb_portal_arrivals');
+  const arrNames = new Set(arrCols.map(c => c.Field));
+  if (!arrNames.has('is_home_respawn')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN is_home_respawn TINYINT(1) NOT NULL DEFAULT 0 AFTER axis');
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('home_respawn_enabled', 'true')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('home-server-single-export-death-chat-v1')");
 
   // Clean/rename migration keys per 0.7.0 naming standard.
   await pool.query("DELETE FROM fb_migrations WHERE migration_key='snapshots-json-to-mariadb-v1'");
@@ -955,6 +994,22 @@ async function getServerBlocklist(conn = pool) {
 }
 async function getCrossMessagingEnabled(conn = pool) {
   return (await getSetting('cross_messaging_enabled', true, conn)) !== false;
+}
+async function getHomeRespawnEnabled(conn = pool) {
+  return (await getSetting('home_respawn_enabled', true, conn)) !== false;
+}
+async function getHomeServer(conn = pool) {
+  const [rows] = await conn.query("SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE is_home_server=1 LIMIT 1");
+  return rows[0] || null;
+}
+async function setHomeServer(serverId, conn = pool) {
+  if (!serverId) {
+    await conn.query('UPDATE fb_sten_servers SET is_home_server=0');
+    return null;
+  }
+  await conn.query('UPDATE fb_sten_servers SET is_home_server=0');
+  await conn.execute('UPDATE fb_sten_servers SET is_home_server=1 WHERE server_id=?', [serverId]);
+  return await getHomeServer(conn);
 }
 async function getPanicMode(conn = pool) { return (await getSetting('panic_mode', false, conn)) === true; }
 async function getLockdownMode(conn = pool) { return (await getSetting('lockdown_mode', false, conn)) === true; }
@@ -1559,12 +1614,34 @@ async function handler(req, res) {
       if (!(await verifyPlayerMcUsername(playerId, b.confirmUsername))) {
         return sendJson(res, 403, { error: 'username_confirmation_failed', message: 'Minecraft username confirmation did not match.' });
       }
-      const token = generateExportToken();
-      const now = Date.now(), expiresAt = now + EXPORT_TOKEN_TTL_MS;
-      await pool.execute('INSERT INTO fb_export_tokens(token_hash, player_id, created_at_ms, expires_at_ms, accessed_count) VALUES (?,?,?,?,0)', [sha256(token), playerId, now, expiresAt]);
-      await auditEvent('data_export_requested', 'ok', { playerId, serverId: b.serverId });
+      const now = Date.now();
       const baseUrl = (process.env.FB_PUBLIC_API_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
-      return sendJson(res, 201, { status: 'created', token, exportUrl: `${baseUrl}/v1/privacy/export/${token}`, expiresAt, ttlHours: 12 });
+      await pool.execute('DELETE FROM fb_export_tokens WHERE expires_at_ms<=?', [now]);
+      const [existing] = await pool.execute(
+        'SELECT token_hash, token_enc, expires_at_ms FROM fb_export_tokens WHERE player_id=? AND expires_at_ms>? ORDER BY created_at_ms DESC LIMIT 1',
+        [playerId, now]
+      );
+      if (existing.length) {
+        const reusedToken = decryptExportToken(existing[0].token_enc);
+        if (reusedToken) {
+          const expiresAt = Number(existing[0].expires_at_ms);
+          const remainingHours = Math.max(1, Math.ceil((expiresAt - now) / 3600000));
+          return sendJson(res, 200, {
+            status: 'existing', reused: true, token: reusedToken,
+            exportUrl: `${baseUrl}/v1/privacy/export/${reusedToken}`,
+            expiresAt, ttlHours: remainingHours
+          });
+        }
+        await pool.execute('DELETE FROM fb_export_tokens WHERE player_id=?', [playerId]);
+      }
+      const token = generateExportToken();
+      const expiresAt = now + EXPORT_TOKEN_TTL_MS;
+      await pool.execute(
+        'INSERT INTO fb_export_tokens(token_hash, token_enc, player_id, created_at_ms, expires_at_ms, accessed_count) VALUES (?,?,?,?,?,0)',
+        [sha256(token), encryptExportToken(token), playerId, now, expiresAt]
+      );
+      await auditEvent('data_export_requested', 'ok', { playerId, serverId: b.serverId });
+      return sendJson(res, 201, { status: 'created', reused: false, token, exportUrl: `${baseUrl}/v1/privacy/export/${token}`, expiresAt, ttlHours: 12 });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
@@ -2204,6 +2281,26 @@ async function handler(req, res) {
       });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
+  if (req.method === 'POST' && url.pathname === '/v1/player/home-respawn/queue') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || !validUuid(b.playerId)) return sendJson(res, 400, { error: 'Expected serverId and playerId' });
+      if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const enabled = await getHomeRespawnEnabled();
+      const home = await getHomeServer();
+      if (!enabled || !home || !home.transferHost || !home.transferPort || home.serverId === b.serverId) {
+        return sendJson(res, 200, { queued: false });
+      }
+      const expiresAtMs = Date.now() + 120000;
+      await pool.execute(
+        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, expires_at_ms)
+         VALUES (?,?,'minecraft:overworld',0,0,0,'x',1,?)
+         ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id='minecraft:overworld', origin_x=0, origin_y=0, origin_z=0, axis='x', is_home_respawn=1, expires_at_ms=VALUES(expires_at_ms)`,
+        [b.playerId, home.serverId, expiresAtMs]
+      );
+      return sendJson(res, 200, { queued: true, homeServer: home, expiresAtMs });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
   if (req.method === 'POST' && url.pathname === '/v1/portals/arrival/consume') {
     try {
       const b = await readJson(req);
@@ -2216,7 +2313,7 @@ async function handler(req, res) {
       try {
         await conn.beginTransaction();
         const [rows] = await conn.execute(
-          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, expires_at_ms FROM fb_portal_arrivals WHERE player_id=? AND target_server_id=? FOR UPDATE',
+          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, expires_at_ms FROM fb_portal_arrivals WHERE player_id=? AND target_server_id=? FOR UPDATE',
           [b.playerId, b.serverId]
         );
         if (rows.length) {
@@ -2227,7 +2324,8 @@ async function handler(req, res) {
               originX: Number(rows[0].origin_x),
               originY: Number(rows[0].origin_y),
               originZ: Number(rows[0].origin_z),
-              axis: rows[0].axis
+              axis: rows[0].axis,
+              isHomeRespawn: !!rows[0].is_home_respawn
             };
           }
         }
@@ -2267,10 +2365,11 @@ async function handler(req, res) {
       if (!(await getCrossMessagingEnabled())) {
         return sendJson(res, 200, { status: 'server_disabled', deliveredServers: [] });
       }
+      const isDeath = b.kind === 'death';
       const msg = b.message.trim().slice(0, 250);
       if (!msg) return sendJson(res, 400, { error: 'empty_message' });
       const [prof] = await pool.execute('SELECT cross_messaging, fb_username FROM fb_ppi WHERE player_id=? LIMIT 1', [b.playerId]);
-      if (!prof.length || !prof[0].cross_messaging) {
+      if (!isDeath && (!prof.length || !prof[0].cross_messaging)) {
         return sendJson(res, 200, { status: 'local_only', deliveredServers: [] });
       }
       const [partners] = await pool.execute(
@@ -2278,7 +2377,7 @@ async function handler(req, res) {
         [b.serverId]
       );
       if (!partners.length) return sendJson(res, 200, { status: 'no_connected_servers', deliveredServers: [] });
-      const senderDisplay = String(prof[0].fb_username || b.senderDisplay || 'Player').trim().slice(0, 64) || 'Player';
+      const senderDisplay = String((prof[0] && prof[0].fb_username) || b.senderDisplay || 'Player').trim().slice(0, 64) || 'Player';
       const now = Date.now();
       pruneChatRing(now);
       const deliveredServers = [];
@@ -2290,6 +2389,7 @@ async function handler(req, res) {
           targetServerId: row.target_server_id,
           senderDisplay,
           message: msg,
+          kind: isDeath ? 'death' : 'chat',
           createdAtMs: now
         });
         deliveredServers.push(row.target_server_id);
@@ -2430,16 +2530,19 @@ async function handler(req, res) {
     if (!validId(serverId, 80)) return sendJson(res, 400, { error: 'Expected serverId' });
     if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     await refreshOfflineServers();
-    const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
+    const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, is_home_server AS isHomeServer, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
     const [activePlayers] = await pool.query("SELECT COUNT(*) AS c FROM fb_presence WHERE state='active'");
     const [activePortals] = await pool.query('SELECT COUNT(*) AS c FROM fb_portals WHERE active=1');
-    const selfServer = servers.find(s => s.serverId === serverId) || null;
+    const mappedServers = servers.map(s => ({ ...s, isHomeServer: !!s.isHomeServer }));
+    const selfServer = mappedServers.find(s => s.serverId === serverId) || null;
+    const homeServer = mappedServers.find(s => s.isHomeServer) || null;
     const forceAutoIfSync = await getForceAutoIfSync();
     const sharedPcdEnabled = await getSharedPcdEnabled();
+    const homeRespawnEnabled = await getHomeRespawnEnabled();
     return sendJson(res, 200, {
       apiVersion: API_VERSION, apiName: CONFIG.apiName,
-      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
-      selfServer, servers, activePlayerCount: Number(activePlayers[0].c), activePortalCount: Number(activePortals[0].c)
+      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, homeRespawnEnabled, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
+      selfServer, homeServer, servers: mappedServers, activePlayerCount: Number(activePlayers[0].c), activePortalCount: Number(activePortals[0].c)
     });
   }
   if (req.method === 'POST' && url.pathname === '/v1/sten/servers/endpoint') {
@@ -2451,6 +2554,26 @@ async function handler(req, res) {
       if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
       await pool.execute('UPDATE fb_sten_servers SET transfer_host=?, transfer_port=? WHERE server_id=?', [b.transferHost.trim(), b.transferPort, b.serverId]);
       return sendJson(res, 200, { status: 'updated', serverId: b.serverId, transferHost: b.transferHost.trim(), transferPort: b.transferPort });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/sten/servers/home') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || typeof b.isHomeServer !== 'boolean') return sendJson(res, 400, { error: 'Expected serverId and boolean isHomeServer' });
+      if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const home = await setHomeServer(b.isHomeServer ? b.serverId : null);
+      await auditEvent(b.isHomeServer ? 'spi_set_home_server' : 'spi_unset_home_server', b.serverId, { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', homeServer: home, isHomeServer: b.isHomeServer });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/sten/settings/home-respawn') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected serverId and boolean enabled' });
+      if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      await setSetting('home_respawn_enabled', b.enabled);
+      await auditEvent('sten_home_respawn_toggle', b.enabled ? 'enabled' : 'disabled', { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', homeRespawnEnabled: b.enabled });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
@@ -2477,8 +2600,9 @@ async function handler(req, res) {
         "INSERT INTO fb_sten_servers(server_id,display_name,status,endpoint,metadata,server_provider,mc_version,auth_token_hash,last_seen_at) VALUES (?,?,'registered',NULL,NULL,?,?,?,NULL) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),status='registered',server_provider=COALESCE(VALUES(server_provider),server_provider),mc_version=COALESCE(VALUES(mc_version),mc_version),auth_token_hash=VALUES(auth_token_hash),updated_at=CURRENT_TIMESTAMP(3)",
         [b.serverId, b.serverName.trim(), provider, mcVersion, sha256(serverToken)]
       );
+      if (b.isHomeServer === true) await setHomeServer(b.serverId);
       console.log(`[SPI] Server enrolled: serverId=${b.serverId}`);
-      return sendJson(res, 201, { status: 'registered', serverId: b.serverId, serverName: b.serverName.trim(), apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
+      return sendJson(res, 201, { status: 'registered', serverId: b.serverId, serverName: b.serverName.trim(), isHomeServer: b.isHomeServer === true, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: 'spi_registration_failed' }); }
   }
   // Check & approve manually pre-created SPI server registrations (one-time approval code required!)
@@ -2510,8 +2634,9 @@ async function handler(req, res) {
         "UPDATE fb_sten_servers SET status='online', auth_token_hash=?, approval_token_hash=NULL, last_seen_at=CURRENT_TIMESTAMP(3) WHERE server_id=?",
         [sha256(serverToken), b.serverId]
       );
+      if (b.isHomeServer === true) await setHomeServer(b.serverId);
       await auditEvent('spi_manual_approval_granted', 'approved', { serverId: b.serverId });
-      return sendJson(res, 200, { status: 'approved', serverId: b.serverId, serverName: rows[0].display_name, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
+      return sendJson(res, 200, { status: 'approved', serverId: b.serverId, serverName: rows[0].display_name, isHomeServer: b.isHomeServer === true, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   const spiServerMatch = url.pathname.match(/^\/v1\/spi\/servers\/([a-zA-Z0-9_-]{1,80})(?:\/(heartbeat))?$/);
@@ -2534,6 +2659,8 @@ async function handler(req, res) {
       lockdownMode: await getLockdownMode(),
       lastChatId: chatSeq,
       portalVersion,
+      homeRespawnEnabled: await getHomeRespawnEnabled(),
+      homeServer: await getHomeServer(),
       pendingKicks: getPendingKicksForServer(serverId)
     });
   }
@@ -2677,6 +2804,7 @@ const adminOps = createAdminOps({
   ensurePlayerPcd, auditEvent, runDeletionSweeper, authorizeAnySpiServer,
   getForceAutoIfSync, setForceAutoIfSync, getSharedPcdEnabled, setSharedPcdEnabled,
   getCrossMessagingEnabled, setCrossMessagingEnabled: v => setSetting('cross_messaging_enabled', !!v),
+  getHomeRespawnEnabled, setHomeRespawnEnabled: v => setSetting('home_respawn_enabled', !!v), setHomeServer,
   wakeServerById, triggerServerWakeWebhook,
   getAllowlistEnabled, setAllowlistEnabled: v => setSetting('allowlist_enabled', !!v),
   getServerAllowlist, setServerAllowlist: v => setSetting('server_allowlist', v),

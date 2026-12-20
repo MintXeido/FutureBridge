@@ -211,6 +211,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('/dashboard?tab=db');
     }
 
+    if ($act === 'toggle_home_respawn') {
+        $en = ($_POST['enabled'] ?? '0') === '1';
+        $r = api_request('/v1/api-admin/settings/home-respawn', 'POST', ['enabled' => $en], $token);
+        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Death-to-Home Respawn ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
+        redirect('/dashboard?tab=db');
+    }
+
     if ($act === 'pcd_request_mgmt') {
         $r = api_request('/v1/api-admin/pcd/request-management', 'POST', [
             'ownerFbUsername' => trim((string)($_POST['owner_fb_username'] ?? '')),
@@ -402,6 +409,7 @@ $servers = $sum['servers'] ?? [];
 $forceAuto = ($settings['forceAutoIfSync'] ?? true) !== false;
 $sharedPcdOn = ($settings['sharedPcdEnabled'] ?? true) !== false;
 $crossMsgOn = ($settings['crossMessagingEnabled'] ?? true) !== false;
+$homeRespawnOn = ($settings['homeRespawnEnabled'] ?? true) !== false;
 $allowlistOn = !empty($settings['allowlistEnabled']);
 $panicOn = !empty($settings['panicMode']);
 $lockdownOn = !empty($settings['lockdownMode']);
@@ -516,8 +524,13 @@ if ($tab === 'pcd') {
             </div>
             <div class="divider"></div>
             <div class="inline-actions" style="justify-content:space-between">
-              <span><strong>Cross-Messaging</strong><br><span class="muted">Server-wide toggle for portal-linked chat relay (default ON).</span></span>
+              <span><strong>Cross-Messaging</strong><br><span class="muted">Server-wide toggle for portal-linked chat &amp; death relay (default ON).</span></span>
               <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_cross_msg"><input type="hidden" name="enabled" value="<?= $crossMsgOn ? '0' : '1' ?>"><button type="submit" title="Enable or disable cross-server chat across all linked servers" class="btn <?= $crossMsgOn ? 'btn-ok' : 'btn-danger' ?>"><?= $crossMsgOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
+            </div>
+            <div class="divider"></div>
+            <div class="inline-actions" style="justify-content:space-between">
+              <span><strong>Death-to-Home Respawn</strong><br><span class="muted">Send players who die on other servers to the single Home Server.</span></span>
+              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_home_respawn"><input type="hidden" name="enabled" value="<?= $homeRespawnOn ? '0' : '1' ?>"><button type="submit" title="Enable or disable respawning dead players at the Home Server" class="btn <?= $homeRespawnOn ? 'btn-ok' : 'btn-danger' ?>"><?= $homeRespawnOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
             </div>
             <div class="divider"></div>
             <div class="inline-actions" style="justify-content:space-between">
@@ -572,7 +585,7 @@ if ($tab === 'pcd') {
           <tbody>
             <?php foreach ($servers as $srv): $sid = (string)$srv['serverId']; $st = (string)($srv['status'] ?? 'offline'); ?>
             <tr>
-              <td><strong><?= h($srv['serverName'] ?? $sid) ?></strong><br><code><?= h($sid) ?></code></td>
+              <td><strong><?= h($srv['serverName'] ?? $sid) ?></strong><?= !empty($srv['isHomeServer']) ? ' <span class="stat-chip" style="color:#b8ffe0;padding:2px 6px">HOME</span>' : '' ?><br><code><?= h($sid) ?></code></td>
               <td><span class="dot <?= h($st) ?>"></span> <?= h(ucfirst(str_replace('_', ' ', $st))) ?></td>
               <td>
                 <form method="post" action="/dashboard?tab=spi" class="inline-actions">
@@ -594,6 +607,7 @@ if ($tab === 'pcd') {
                 <div class="inline-actions">
                   <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="wake"><button type="submit" title="Mark server starting and trigger wake webhook if configured" class="btn btn-ok" style="padding:5px 9px">Wake</button></form>
                   <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="sleep"><button type="submit" title="Set server offline (simulated sleep or power hook)" class="btn" style="padding:5px 9px">Sleep</button></form>
+                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="<?= !empty($srv['isHomeServer']) ? 'unset_home' : 'set_home' ?>"><button type="submit" title="<?= !empty($srv['isHomeServer']) ? 'Unset as the Home Server' : 'Set as the single Home Server (death respawn target)' ?>" class="btn <?= !empty($srv['isHomeServer']) ? 'btn-ok' : '' ?>" style="padding:5px 9px"><?= !empty($srv['isHomeServer']) ? 'Unset Home' : 'Set Home' ?></button></form>
                   <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="revoke"><button type="submit" title="Revoke API token — forces re-setup and rejoins all online players" class="btn btn-danger" style="padding:5px 9px">Revoke</button></form>
                 </div>
               </td>
@@ -659,19 +673,21 @@ if ($tab === 'pcd') {
           </form>
         </div>
         <table>
-          <thead><tr><th>FB Username</th><th>Player ID</th><th>Status</th><th>Auto Sync</th><th>Actions</th></tr></thead>
+          <thead><tr><th>FB Username</th><th>Player ID</th><th>Status</th><th>Auto Sync</th><th>Export</th><th>Actions</th></tr></thead>
           <tbody>
-            <?php if (!$ppiList): ?><tr><td colspan="5" class="muted">No opted-in profiles match your search.</td></tr>
+            <?php if (!$ppiList): ?><tr><td colspan="6" class="muted">No opted-in profiles match your search.</td></tr>
             <?php else: foreach ($ppiList as $u): $pid = (string)$u['playerId']; ?>
               <tr>
                 <td><strong><?= h($u['fbUsername'] ?? 'Unset') ?></strong></td>
                 <td><code><?= h($pid) ?></code></td>
                 <td><?= h($u['status'] ?? '') ?> <?= !empty($u['frozen']) ? '&bull; <strong style="color:#ffcf66">FROZEN</strong>' : '' ?></td>
                 <td><?= !empty($u['autoIfSync']) ? 'On' : 'Off' ?></td>
+                <td><?= !empty($u['hasActiveExport']) ? '<strong style="color:#b8ffe0">Active</strong>' : '<span class="muted">None</span>' ?></td>
                 <td>
                   <div class="inline-actions">
-                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="toggle_freeze"><button class="btn" style="padding:4px 9px"><?= !empty($u['frozen']) ? 'Unfreeze' : 'Freeze' ?></button></form>
-                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="refactor_id"><button class="btn" style="padding:4px 9px">Refactor ID</button></form>
+                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="toggle_freeze"><button class="btn" style="padding:4px 9px" title="Freeze or unfreeze this player profile"><?= !empty($u['frozen']) ? 'Unfreeze' : 'Freeze' ?></button></form>
+                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="refactor_id"><button class="btn" style="padding:4px 9px" title="Regenerate this player's opaque UUID (forces single-player rejoin)">Refactor ID</button></form>
+                    <form method="post" action="/dashboard?tab=ppi" onsubmit="return confirm('Delete all privacy exports for <?= h(addslashes((string)($u['fbUsername'] ?? $pid))) ?>? Active export links will stop working immediately.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_export"><button class="btn" style="padding:4px 9px" title="Delete active privacy export link(s) for this player">Delete Export</button></form>
                     <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_grace"><button class="btn" style="padding:4px 9px" title="Schedule account deletion with a 24-hour cancellation window">Delete (24h)</button></form>
                     <form method="post" action="/dashboard?tab=ppi" onsubmit="return confirm('WARNING: Immediately and permanently delete this PPI profile (<?= h(addslashes((string)($u['fbUsername'] ?? $pid))) ?>)? This bypasses the 24h grace period and cannot be undone.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_now"><button class="btn btn-danger" style="padding:4px 9px" title="PERMANENTLY delete this player profile immediately (no 24h grace period)">Immediate Deletion</button></form>
                   </div>

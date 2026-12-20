@@ -31,6 +31,9 @@ function createAdminOps({
   setSharedPcdEnabled,
   getCrossMessagingEnabled,
   setCrossMessagingEnabled,
+  getHomeRespawnEnabled,
+  setHomeRespawnEnabled,
+  setHomeServer,
   wakeServerById,
   triggerServerWakeWebhook,
   getAllowlistEnabled,
@@ -274,17 +277,18 @@ function createAdminOps({
       const forceAutoIfSync = await getForceAutoIfSync();
       const sharedPcdEnabled = await getSharedPcdEnabled();
       const crossMessagingEnabled = await getCrossMessagingEnabled();
+      const homeRespawnEnabled = await getHomeRespawnEnabled();
       const allowlistEnabled = await getAllowlistEnabled();
       const serverAllowlist = await getServerAllowlist();
       const serverBlocklist = await getServerBlocklist();
       const panicMode = await getPanicMode();
       const lockdownMode = await getLockdownMode();
-      const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
+      const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, is_home_server AS isHomeServer, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
       sendJson(res, 200, {
         username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes,
-        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, allowlistEnabled, panicMode, lockdownMode },
+        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, allowlistEnabled, panicMode, lockdownMode },
         lists: { allowlist: serverAllowlist, blocklist: serverBlocklist },
-        stats, servers
+        stats, servers: servers.map(s => ({ ...s, isHomeServer: !!s.isHomeServer }))
       });
       return true;
     }
@@ -296,6 +300,16 @@ function createAdminOps({
       const crossMessagingEnabled = await setCrossMessagingEnabled(b.enabled);
       await auditEvent('api_cross_messaging_toggle', crossMessagingEnabled ? 'enabled' : 'disabled');
       sendJson(res, 200, { status: 'updated', crossMessagingEnabled });
+      return true;
+    }
+
+    // 2c-2b. Global Home Server Death Respawn toggle (default ON)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/home-respawn') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
+      const homeRespawnEnabled = await setHomeRespawnEnabled(b.enabled);
+      await auditEvent('api_home_respawn_toggle', homeRespawnEnabled ? 'enabled' : 'disabled');
+      sendJson(res, 200, { status: 'updated', homeRespawnEnabled });
       return true;
     }
 
@@ -333,15 +347,20 @@ function createAdminOps({
     if (req.method === 'GET' && url.pathname === '/v1/api-admin/ppi/list') {
       const q = String(url.searchParams.get('q') || '').trim();
       const like = `%${q}%`;
+      const now = Date.now();
+      const basePpi = `SELECT p.player_id AS playerId, p.fb_username AS fbUsername, p.status, p.frozen, p.auto_if_sync AS autoIfSync, p.cross_messaging AS crossMessaging, p.created_at AS createdAt,
+                              (SELECT MAX(e.expires_at_ms) FROM fb_export_tokens e WHERE e.player_id=p.player_id AND e.expires_at_ms>?) AS activeExportExpiresAtMs
+                       FROM fb_ppi p WHERE p.allow_op_management=1`;
       const [rows] = q
-        ? await pool.execute(
-            'SELECT player_id AS playerId, fb_username AS fbUsername, status, frozen, auto_if_sync AS autoIfSync, cross_messaging AS crossMessaging, created_at AS createdAt FROM fb_ppi WHERE allow_op_management=1 AND (player_id LIKE ? OR fb_username LIKE ?) ORDER BY created_at DESC LIMIT 200',
-            [like, like]
-          )
-        : await pool.query(
-            'SELECT player_id AS playerId, fb_username AS fbUsername, status, frozen, auto_if_sync AS autoIfSync, cross_messaging AS crossMessaging, created_at AS createdAt FROM fb_ppi WHERE allow_op_management=1 ORDER BY created_at DESC LIMIT 200'
-          );
-      sendJson(res, 200, { ppis: rows.map(r => ({ ...r, frozen: !!r.frozen, autoIfSync: !!r.autoIfSync, crossMessaging: !!r.crossMessaging })) });
+        ? await pool.execute(`${basePpi} AND (p.player_id LIKE ? OR p.fb_username LIKE ?) ORDER BY p.created_at DESC LIMIT 200`, [now, like, like])
+        : await pool.execute(`${basePpi} ORDER BY p.created_at DESC LIMIT 200`, [now]);
+      sendJson(res, 200, {
+        ppis: rows.map(r => ({
+          ...r, frozen: !!r.frozen, autoIfSync: !!r.autoIfSync, crossMessaging: !!r.crossMessaging,
+          hasActiveExport: !!r.activeExportExpiresAtMs,
+          activeExportExpiresAtMs: r.activeExportExpiresAtMs ? Number(r.activeExportExpiresAtMs) : null
+        }))
+      });
       return true;
     }
 
@@ -565,7 +584,19 @@ function createAdminOps({
         sendJson(res, 200, { status: 'updated', serverId, serverProvider: provider, mcVersion });
         return true;
       }
-      sendJson(res, 400, { error: 'Expected action wake|sleep|set_endpoint|revoke|set_meta' });
+      if (b.action === 'set_home') {
+        const home = await setHomeServer(serverId);
+        await auditEvent('spi_set_home_server', serverId, { serverId });
+        sendJson(res, 200, { status: 'updated', homeServer: home, serverId, isHomeServer: true });
+        return true;
+      }
+      if (b.action === 'unset_home') {
+        await setHomeServer(null);
+        await auditEvent('spi_unset_home_server', serverId, { serverId });
+        sendJson(res, 200, { status: 'updated', homeServer: null, serverId, isHomeServer: false });
+        return true;
+      }
+      sendJson(res, 400, { error: 'Expected action wake|sleep|set_endpoint|revoke|set_meta|set_home|unset_home' });
       return true;
     }
 
@@ -713,18 +744,26 @@ function createAdminOps({
       const nameOk = await verifyPlayerMcUsername(b.playerId, b.username);
       if (!nameOk) { sendJson(res, 403, { error: 'username_mismatch', message: 'Player username did not match PPI ID.' }); return true; }
       if (!rows[0].allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'This player has disabled Allow Operator Management.' }); return true; }
-      sendJson(res, 200, { ppi: { ...rows[0], frozen: !!rows[0].frozen, allowOpManagement: !!rows[0].allowOp, autoIfSync: !!rows[0].autoIfSync } });
+      const [exp] = await pool.execute('SELECT MAX(expires_at_ms) AS exp FROM fb_export_tokens WHERE player_id=? AND expires_at_ms>?', [b.playerId, Date.now()]);
+      const activeExp = exp[0]?.exp ? Number(exp[0].exp) : null;
+      sendJson(res, 200, { ppi: { ...rows[0], frozen: !!rows[0].frozen, allowOpManagement: !!rows[0].allowOp, autoIfSync: !!rows[0].autoIfSync, hasActiveExport: !!activeExp, activeExportExpiresAtMs: activeExp } });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/v1/api-admin/ppi/action') {
       const b = await readJson(req);
-      if (!validUuid(b.playerId) || !['delete_now', 'delete_grace', 'refactor_id', 'toggle_freeze'].includes(b.action)) {
+      if (!validUuid(b.playerId) || !['delete_now', 'delete_grace', 'refactor_id', 'toggle_freeze', 'delete_export'].includes(b.action)) {
         sendJson(res, 400, { error: 'Expected playerId and valid action' });
         return true;
       }
       const [rows] = await pool.execute('SELECT player_id, frozen, allow_op_management FROM fb_ppi WHERE player_id=? LIMIT 1', [b.playerId]);
       if (!rows.length) { sendJson(res, 404, { error: 'ppi_not_found' }); return true; }
       if (!rows[0].allow_op_management) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      if (b.action === 'delete_export') {
+        const [del] = await pool.execute('DELETE FROM fb_export_tokens WHERE player_id=?', [b.playerId]);
+        await auditEvent('api_ppi_export_deleted', `count_${del.affectedRows || 0}`, { playerId: b.playerId });
+        sendJson(res, 200, { status: 'export_deleted', playerId: b.playerId, deletedCount: Number(del.affectedRows || 0), message: `Deleted ${del.affectedRows || 0} privacy export(s).` });
+        return true;
+      }
       if (b.action === 'toggle_freeze') {
         const nextFrozen = !rows[0].frozen;
         await pool.execute('UPDATE fb_ppi SET frozen=? WHERE player_id=?', [nextFrozen ? 1 : 0, b.playerId]);

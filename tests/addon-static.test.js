@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.48');
-const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.36');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.49');
+const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.37');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
   const bp = JSON.parse(fs.readFileSync(path.join(BP_DIR, 'manifest.json'), 'utf8'));
@@ -16,15 +16,15 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 40]);
-  assert.deepEqual(rp.header.version, [1, 0, 5]);
+  assert.deepEqual(bp.header.version, [1, 0, 41]);
+  assert.deepEqual(rp.header.version, [1, 0, 6]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
-  assert.deepEqual(rpDep.version, [1, 0, 5]);
+  assert.deepEqual(rpDep.version, [1, 0, 6]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.40"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.48"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.41"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.49"/);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot_red.png')), true);
   const hud = JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8'));
@@ -106,7 +106,10 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'GameMode', 'player.setGameMode', 'restoreExtendedPlayerState',
     'syncPlayerNameTag', '/v1/pcd/join/preview', '/v1/pcd/merge-own',
     'fb.join.confirm_title', 'fb.join.btn_dormant', 'fb.join.btn_merge',
-    'fb.cloud.merge_title', 'fb.recover.title'
+    'fb.cloud.merge_title', 'fb.recover.title',
+    'showFormWithRetry', 'unmountPlayerSafely', 'minecraft:weakness',
+    'entityDie', 'home-respawn/queue', 'isHomeRespawn', 'fb.pen.opening',
+    'fb.profile.export_reused', 'fb.death.respawn_home', 'fb.portal.unmounted'
   ]) {
     assert.equal(script.includes(token), true, `Expected ${token} in main.js`);
   }
@@ -133,7 +136,7 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'Disable Shared PCD', 'Enable Shared PCD', '"Reset PIN"', 'action: "reset_pin"',
     '/v1/api-admin/settings/cross-messaging', '/v1/api-admin/pcd/request-management',
     'Request Management Access',
-    'kickPlayerById',
+    'kickPlayerById', 'Delete Privacy Export', 'delete_export',
     'if (pcd.sharingEnabled) form.button("Memberlist")'
   ]) {
     assert.equal(adminUi.includes(token), true, `Expected ${token} in api-admin-ui.js`);
