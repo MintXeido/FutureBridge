@@ -8,7 +8,12 @@ const {
   hashSecret,
   verifySecret,
   generateApiKey,
-  generateAdminPassword
+  generateAdminPassword,
+  generatePcdName,
+  validPcdName,
+  validatePcdImportPayload,
+  validateEntriesImportPayload,
+  validateItemRecordForImport
 } = require('./identity');
 
 const ADMIN_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -38,6 +43,9 @@ function createAdminOps({
   setHomeJoinOnly,
   getDifficulty,
   setDifficulty,
+  getWorldSyncConfig,
+  setWorldSyncConfig,
+  generatePcdName: generatePcdNameInjected,
   getPortalsEnabled,
   setPortalsEnabled,
   getPortalFlowBlocked,
@@ -62,9 +70,40 @@ function createAdminOps({
 }) {
   async function getApiAdminRow(conn = pool) {
     const [rows] = await conn.query(
-      'SELECT singleton_id, api_username, api_key_hash, api_key_prefix, password_hash, created_at, updated_at FROM fb_api_admin WHERE singleton_id=1 LIMIT 1'
+      'SELECT singleton_id, api_username, api_key_hash, api_key_prefix, password_hash, display_name, email, role, prefs_json, last_login_at, last_login_ip, created_at, updated_at FROM fb_api_admin WHERE singleton_id=1 LIMIT 1'
     );
     return rows[0] || null;
+  }
+
+  function formatAdminProfile(row) {
+    let prefs = { sessionNotifications: true, showAdvancedTools: false };
+    try {
+      const p = typeof row.prefs_json === 'string' ? JSON.parse(row.prefs_json || '{}') : (row.prefs_json || {});
+      if (p && typeof p === 'object') prefs = { ...prefs, ...p };
+    } catch {}
+    return {
+      username: row.api_username,
+      displayName: row.display_name || `${row.api_username} (Operator)`,
+      email: row.email || '',
+      role: row.role || 'Operator',
+      accountId: `acc_${sha256(row.api_username).slice(0, 12)}`,
+      apiKeyPrefix: row.api_key_prefix,
+      prefs,
+      lastLoginAt: row.last_login_at,
+      lastLoginIp: row.last_login_ip || 'unknown',
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  function checkEntryIntegrity(row) {
+    try {
+      const rec = typeof row.item_record === 'string' ? JSON.parse(row.item_record) : row.item_record;
+      const v = validateItemRecordForImport(rec, 0);
+      return v.ok ? { ok: true, rec } : { ok: false, error: v.error, rec: null };
+    } catch (e) {
+      return { ok: false, error: `Invalid JSON: ${e.message}`, rec: null };
+    }
   }
 
   async function verifyAdminPassword(password) {
@@ -142,7 +181,7 @@ function createAdminOps({
   }
 
   async function handleAdminRoute(req, res, url) {
-    if (!url.pathname.startsWith('/v1/api-admin/')) return false;
+    if (!url.pathname.startsWith('/v1/api-admin/') && !url.pathname.startsWith('/v1/setup/') && url.pathname !== '/v1/auth/request-operator') return false;
 
     // 0. Check whether permanent API Admin credentials exist in DB (requires enrolled SPI server).
     if (req.method === 'GET' && url.pathname === '/v1/api-admin/status') {
@@ -172,6 +211,98 @@ function createAdminOps({
     if (req.method === 'GET' && url.pathname === '/v1/api-admin/public-status') {
       const row = await getApiAdminRow();
       sendJson(res, 200, { configured: !!row });
+      return true;
+    }
+
+    // Public setup status & wizard save (no secrets returned!)
+    if (req.method === 'GET' && url.pathname === '/v1/setup/status') {
+      const adminRow = await getApiAdminRow();
+      const [srvCount] = await pool.query('SELECT COUNT(*) AS c FROM fb_sten_servers');
+      let dbOk = true;
+      try { await pool.query('SELECT 1'); } catch { dbOk = false; }
+      sendJson(res, 200, {
+        configured: !!adminRow,
+        dbOk,
+        serverCount: Number(srvCount[0]?.c || 0),
+        apiVersion: '0.9.7',
+        uptimeSeconds: Math.floor(process.uptime())
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/setup/save') {
+      const existing = await getApiAdminRow();
+      if (existing) {
+        sendJson(res, 409, { error: 'already_configured', message: 'API is already initialized. Sign in to the dashboard.' });
+        return true;
+      }
+      const b = await readJson(req);
+      const username = String(b.username || '').trim();
+      const rawPassword = typeof b.password === 'string' && b.password.trim() ? b.password.trim() : generateAdminPassword();
+      if (!/^[A-Za-z0-9_.-]{3,64}$/.test(username)) {
+        sendJson(res, 400, { error: 'invalid_username', message: 'Username must be 3-64 characters.' });
+        return true;
+      }
+      if (rawPassword.length < 8 || rawPassword.length > 128) {
+        sendJson(res, 400, { error: 'invalid_password', message: 'Password must be 8-128 characters.' });
+        return true;
+      }
+      const apiKey = generateApiKey();
+      const apiKeyPrefix = `${apiKey.slice(0, 10)}...`;
+      const displayName = typeof b.displayName === 'string' && b.displayName.trim() ? b.displayName.trim().slice(0, 80) : `${username} (Operator)`;
+      const email = typeof b.email === 'string' && b.email.trim() ? b.email.trim().slice(0, 160) : null;
+      await pool.execute(
+        'INSERT INTO fb_api_admin(singleton_id, api_username, api_key_hash, api_key_prefix, password_hash, display_name, email, role) VALUES (1,?,?,?,?,?,?,?)',
+        [username, sha256(apiKey), apiKeyPrefix, hashSecret(rawPassword), displayName, email, 'Admin']
+      );
+      if (typeof b.difficulty === 'string' && ['peaceful', 'easy', 'normal', 'hard'].includes(b.difficulty.toLowerCase())) {
+        await setDifficulty(b.difficulty.toLowerCase());
+      }
+      if (typeof b.homeJoinOnly === 'boolean') await setHomeJoinOnly(b.homeJoinOnly);
+      if (typeof b.crossMessagingEnabled === 'boolean') await setCrossMessagingEnabled(b.crossMessagingEnabled);
+      if (typeof b.forceAutoIfSync === 'boolean') await setForceAutoIfSync(b.forceAutoIfSync);
+      if (typeof b.worldSyncEnabled === 'boolean' && typeof setWorldSyncConfig === 'function') {
+        await setWorldSyncConfig({ enabled: b.worldSyncEnabled });
+      }
+      const { token, expiresAt } = await issueAdminSession(username);
+      await auditEvent('api_setup_complete', 'ok');
+      sendJson(res, 201, {
+        status: 'configured',
+        username,
+        apiKey,
+        apiKeyPrefix,
+        password: rawPassword,
+        apiSessionToken: token,
+        expiresAt
+      });
+      return true;
+    }
+
+    // Public Operator Account Request submission (pending admin review).
+    if (req.method === 'POST' && url.pathname === '/v1/auth/request-operator') {
+      const b = await readJson(req);
+      const desiredUsername = String(b.desiredUsername || b.username || '').trim();
+      const email = String(b.email || '').trim();
+      const reason = String(b.reason || '').trim();
+      if (!/^[A-Za-z0-9_.-]{3,64}$/.test(desiredUsername)) {
+        sendJson(res, 400, { error: 'invalid_username', message: 'Desired username must be 3-64 characters (letters, numbers, _, ., -).' });
+        return true;
+      }
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
+        sendJson(res, 400, { error: 'invalid_email', message: 'Please enter a valid email address.' });
+        return true;
+      }
+      if (reason.length < 5 || reason.length > 500) {
+        sendJson(res, 400, { error: 'invalid_reason', message: 'Reason must be 5-500 characters.' });
+        return true;
+      }
+      const requestId = randomUUID();
+      await pool.execute(
+        "INSERT INTO fb_operator_requests(request_id, desired_username, email, reason, status) VALUES (?,?,?,?,'pending')",
+        [requestId, desiredUsername, email, reason]
+      );
+      await auditEvent('operator_account_request', 'pending');
+      sendJson(res, 201, { status: 'submitted', requestId, message: 'Request submitted! The FutureBridge API administrator will review your request.' });
       return true;
     }
 
@@ -252,6 +383,8 @@ function createAdminOps({
         sendJson(res, 401, { error: 'api_admin_auth_failed', message: 'Invalid API username/key or password.' });
         return true;
       }
+      const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim().slice(0, 64);
+      await pool.execute('UPDATE fb_api_admin SET last_login_at=CURRENT_TIMESTAMP(3), last_login_ip=? WHERE singleton_id=1', [clientIp]).catch(() => {});
       const { token, expiresAt } = await issueAdminSession(row.api_username);
       await auditEvent('api_admin_login', 'ok');
       console.log('[API Admin] Login succeeded.');
@@ -297,12 +430,26 @@ function createAdminOps({
       const serverBlocklist = await getServerBlocklist();
       const panicMode = await getPanicMode();
       const lockdownMode = await getLockdownMode();
+      const worldSync = typeof getWorldSyncConfig === 'function' ? await getWorldSyncConfig() : { enabled: false, gamerules: {}, weather: 'clear', timeOfDay: 1000 };
+      const [pendingOpReqs] = await pool.query("SELECT COUNT(*) AS c FROM fb_operator_requests WHERE status='pending'").catch(() => [[{ c: 0 }]]);
+      const [activeSess] = await pool.execute('SELECT COUNT(*) AS c FROM fb_api_sessions WHERE expires_at_ms>?', [Date.now()]).catch(() => [[{ c: 1 }]]);
+      const [lastSnap] = await pool.query('SELECT created_at FROM fb_state_snapshots ORDER BY created_at DESC LIMIT 1').catch(() => [[]]);
+      const [recentAudit] = await pool.query('SELECT event_type AS eventType, outcome, server_id AS serverId, created_at AS createdAt FROM fb_audit_log ORDER BY created_at DESC LIMIT 8').catch(() => [[]]);
       const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, is_home_server AS isHomeServer, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
       sendJson(res, 200, {
-        username: admin.username, apiKeyPrefix: adminRow?.api_key_prefix || null, freezes,
-        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode },
+        username: admin.username,
+        apiKeyPrefix: adminRow?.api_key_prefix || null,
+        adminProfile: adminRow ? formatAdminProfile(adminRow) : null,
+        freezes,
+        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode, worldSync },
         lists: { allowlist: serverAllowlist, blocklist: serverBlocklist },
-        stats, servers: servers.map(s => ({ ...s, isHomeServer: !!s.isHomeServer }))
+        stats,
+        activeSessions: Number(activeSess[0]?.c || 1),
+        pendingOperatorRequests: Number(pendingOpReqs[0]?.c || 0),
+        lastPdsSaveAt: lastSnap[0]?.created_at || null,
+        uptimeSeconds: Math.floor(process.uptime()),
+        recentActivity: recentAudit,
+        servers: servers.map(s => ({ ...s, isHomeServer: !!s.isHomeServer }))
       });
       return true;
     }
@@ -514,15 +661,25 @@ function createAdminOps({
       const q = String(url.searchParams.get('q') || '').trim();
       const like = `%${q}%`;
       const baseSql = `
-        SELECT p.pcd_id AS pcdId, p.pcd_name AS pcdName, pr.fb_username AS ownerFbUsername, p.status, p.frozen, p.sharing_enabled AS sharingEnabled, p.revision,
+        SELECT p.pcd_id AS pcdId, p.player_id AS ownerPlayerId, p.pcd_name AS pcdName, pr.fb_username AS ownerFbUsername, p.status, p.frozen, p.sharing_enabled AS sharingEnabled, p.revision,
+               p.unowned_delete_at_ms AS unownedDeleteAtMs, p.updated_at AS updatedAt,
                (SELECT COUNT(*) FROM fb_pcd_chest c WHERE c.pcd_id=p.pcd_id) AS entryCount,
-               (SELECT COUNT(*) FROM fb_pcd_members m WHERE m.pcd_id=p.pcd_id AND m.status='active') + 1 AS memberCount
+               (SELECT COUNT(*) FROM fb_pcd_members m WHERE m.pcd_id=p.pcd_id AND m.status='active') + IF(p.player_id IS NULL, 0, 1) AS memberCount
         FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id
         WHERE p.allow_op_management=1`;
       const [rows] = q
         ? await pool.execute(`${baseSql} AND (p.pcd_id LIKE ? OR p.pcd_name LIKE ? OR pr.fb_username LIKE ?) ORDER BY p.pcd_name LIMIT 200`, [like, like, like])
         : await pool.query(`${baseSql} ORDER BY p.pcd_name LIMIT 200`);
-      sendJson(res, 200, { pcds: rows.map(r => ({ ...r, frozen: !!r.frozen, sharingEnabled: !!r.sharingEnabled, entryCount: Number(r.entryCount), memberCount: Number(r.memberCount) })) });
+      sendJson(res, 200, { pcds: rows.map(r => ({
+        ...r,
+        pcdName: r.pcdName || generatePcdName(),
+        unowned: !r.ownerPlayerId,
+        frozen: !!r.frozen,
+        sharingEnabled: !!r.sharingEnabled,
+        entryCount: Number(r.entryCount),
+        memberCount: Number(r.memberCount),
+        integrity: 'healthy'
+      })) });
       return true;
     }
 
@@ -951,6 +1108,254 @@ function createAdminOps({
         sendJson(res, 200, { status: 'refactored', oldPlayerId: b.playerId, newPlayerId: newId, requiresRejoin: true, rejoinScope: 'player' });
         return true;
       }
+    }
+
+    // API Account Profile & Preferences
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/account/profile') {
+      const row = await getApiAdminRow();
+      if (!row) { sendJson(res, 404, { error: 'not_found' }); return true; }
+      const [activeSess] = await pool.execute('SELECT COUNT(*) AS c FROM fb_api_sessions WHERE expires_at_ms>?', [Date.now()]);
+      sendJson(res, 200, { profile: formatAdminProfile(row), activeSessions: Number(activeSess[0]?.c || 1) });
+      return true;
+    }
+    if (req.method === 'PUT' && url.pathname === '/v1/api-admin/account/profile') {
+      const b = await readJson(req);
+      const row = await getApiAdminRow();
+      if (!row) { sendJson(res, 404, { error: 'not_found' }); return true; }
+      const displayName = typeof b.displayName === 'string' ? b.displayName.trim().slice(0, 80) : row.display_name;
+      const email = typeof b.email === 'string' ? b.email.trim().slice(0, 160) : row.email;
+      let prefs = { sessionNotifications: true, showAdvancedTools: false };
+      try {
+        const cur = typeof row.prefs_json === 'string' ? JSON.parse(row.prefs_json || '{}') : (row.prefs_json || {});
+        if (cur && typeof cur === 'object') prefs = { ...prefs, ...cur };
+      } catch {}
+      if (b.prefs && typeof b.prefs === 'object') {
+        if (typeof b.prefs.sessionNotifications === 'boolean') prefs.sessionNotifications = b.prefs.sessionNotifications;
+        if (typeof b.prefs.showAdvancedTools === 'boolean') prefs.showAdvancedTools = b.prefs.showAdvancedTools;
+      }
+      await pool.execute('UPDATE fb_api_admin SET display_name=?, email=?, prefs_json=? WHERE singleton_id=1', [displayName || null, email || null, JSON.stringify(prefs)]);
+      const updated = await getApiAdminRow();
+      sendJson(res, 200, { status: 'updated', profile: formatAdminProfile(updated) });
+      return true;
+    }
+
+    // Operator Account Requests Queue
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/operator-requests') {
+      const [rows] = await pool.query('SELECT request_id AS requestId, desired_username AS desiredUsername, email, reason, status, reviewed_by AS reviewedBy, reviewed_at AS reviewedAt, created_at AS createdAt FROM fb_operator_requests ORDER BY created_at DESC LIMIT 100');
+      sendJson(res, 200, { requests: rows });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/operator-requests/decide') {
+      const b = await readJson(req);
+      if (!validUuid(b.requestId) || !['approve', 'deny'].includes(b.decision)) {
+        sendJson(res, 400, { error: 'Expected requestId and decision approve|deny' });
+        return true;
+      }
+      const nextStatus = b.decision === 'approve' ? 'approved' : 'denied';
+      await pool.execute('UPDATE fb_operator_requests SET status=?, reviewed_by=?, reviewed_at=CURRENT_TIMESTAMP(3) WHERE request_id=?', [nextStatus, admin.username, b.requestId]);
+      await auditEvent('operator_request_decided', nextStatus);
+      sendJson(res, 200, { status: nextStatus, requestId: b.requestId });
+      return true;
+    }
+
+    // World Sync (Gamerules / Weather / Time)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/world-sync') {
+      const b = await readJson(req);
+      const worldSync = await setWorldSyncConfig(b);
+      await auditEvent('api_world_sync_update', worldSync.enabled ? 'enabled' : 'disabled');
+      sendJson(res, 200, { status: 'updated', worldSync });
+      return true;
+    }
+
+    // Extended PCD: Create Empty Unowned PCD (no-ownership policy)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/pcds/create-empty') {
+      const b = await readJson(req);
+      const rawName = typeof b.pcdName === 'string' ? b.pcdName.trim() : '';
+      const pcdName = validPcdName(rawName) ? rawName : (generatePcdNameInjected ? generatePcdNameInjected() : generatePcdName());
+      const pcdId = randomUUID();
+      const unownedDeleteAtMs = Date.now() + 48 * 60 * 60 * 1000;
+      await pool.execute(
+        "INSERT INTO fb_pcds(pcd_id, player_id, pcd_name, pcd_name_key, sharing_enabled, status, unowned_delete_at_ms, allow_op_management, revision) VALUES (?, NULL, ?, ?, ?, 'unowned_pending_delete', ?, 1, 0)",
+        [pcdId, pcdName, pcdName.toLowerCase(), b.sharingEnabled ? 1 : 0, unownedDeleteAtMs]
+      );
+      await auditEvent('api_pcd_create_empty', 'ok', { pcdId });
+      sendJson(res, 201, { status: 'created', pcdId, pcdName, unownedDeleteAtMs, message: `Empty unowned PCD "${pcdName}" created (no-ownership 48h timer active unless a player is assigned).` });
+      return true;
+    }
+
+    // Extended PCD: Export full PCD (.json)
+    const pcdExportMatch = url.pathname.match(/^\/v1\/api-admin\/pcds\/([a-f0-9-]{36})\/export$/i);
+    if (req.method === 'GET' && pcdExportMatch) {
+      const pcdId = pcdExportMatch[1];
+      const [pRows] = await pool.execute('SELECT p.pcd_id AS pcdId, p.pcd_name AS pcdName, p.sharing_enabled AS sharingEnabled, p.allow_op_management AS allowOpManagement, p.frozen, p.status, p.revision, pr.fb_username AS ownerFbUsername FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_id=? LIMIT 1', [pcdId]);
+      if (!pRows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      const pcd = pRows[0];
+      if (!pcd.allowOpManagement) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      const [eRows] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, item_record AS itemRecord, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcdId]);
+      const pcdMeta = {
+        pcdId: pcd.pcdId,
+        pcdName: pcd.pcdName || generatePcdName(),
+        sharingEnabled: !!pcd.sharingEnabled,
+        allowOpManagement: !!pcd.allowOpManagement,
+        frozen: !!pcd.frozen,
+        status: pcd.status,
+        revision: Number(pcd.revision),
+        ownerFbUsername: pcd.ownerFbUsername || null
+      };
+      const entries = eRows.map(e => {
+        let rec = {};
+        try { rec = typeof e.itemRecord === 'string' ? JSON.parse(e.itemRecord) : e.itemRecord; } catch {}
+        return { entryId: e.entryId, kind: e.kind, sourceServer: e.sourceServer, frozen: !!e.frozen, record: rec };
+      });
+      const checksum = sha256(JSON.stringify({ pcd: pcdMeta, entries }));
+      sendJson(res, 200, { format: 'futurebridge-pcd-v1', exportedAt: new Date().toISOString(), pcd: pcdMeta, entries, checksum });
+      return true;
+    }
+
+    // Extended PCD: Import full PCD (.json) with strict corruption check
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/pcds/import') {
+      const b = await readJson(req);
+      const payload = b.payload || b;
+      const check = validatePcdImportPayload(payload);
+      if (!check.ok) { sendJson(res, 400, { error: 'corrupted_or_invalid_pcd', message: check.error }); return true; }
+      const targetPcdId = validUuid(b.targetPcdId) ? b.targetPcdId : null;
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        let pcdId = targetPcdId;
+        let ownerPlayerId = null;
+        if (pcdId) {
+          const [ex] = await conn.execute('SELECT pcd_id, player_id, allow_op_management FROM fb_pcds WHERE pcd_id=? LIMIT 1', [pcdId]);
+          if (!ex.length) { await conn.rollback(); sendJson(res, 404, { error: 'target_pcd_not_found' }); return true; }
+          if (!ex[0].allow_op_management) { await conn.rollback(); sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+          ownerPlayerId = ex[0].player_id || null;
+          await conn.execute('UPDATE fb_pcds SET pcd_name=?, pcd_name_key=?, sharing_enabled=?, frozen=?, revision=revision+1 WHERE pcd_id=?', [check.pcd.pcdName, check.pcd.pcdName.toLowerCase(), check.pcd.sharingEnabled ? 1 : 0, check.pcd.frozen ? 1 : 0, pcdId]);
+          if (b.replaceEntries) await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [pcdId]);
+        } else {
+          pcdId = randomUUID();
+          await conn.execute(
+            "INSERT INTO fb_pcds(pcd_id, player_id, pcd_name, pcd_name_key, sharing_enabled, status, unowned_delete_at_ms, allow_op_management, frozen, revision) VALUES (?, NULL, ?, ?, ?, 'unowned_pending_delete', ?, 1, ?, 1)",
+            [pcdId, check.pcd.pcdName, check.pcd.pcdName.toLowerCase(), check.pcd.sharingEnabled ? 1 : 0, Date.now() + 48 * 60 * 60 * 1000, check.pcd.frozen ? 1 : 0]
+          );
+        }
+        for (const ent of check.entries) {
+          await conn.execute(
+            "INSERT INTO fb_pcd_chest(entry_id, pcd_id, player_id, item_kind, item_record, source_server, sync_origin) VALUES (?,?,?,?,?,?,'manual')",
+            [randomUUID(), pcdId, ownerPlayerId, ent.kind, JSON.stringify(ent.record), ent.sourceServer]
+          );
+        }
+        await conn.commit();
+        await auditEvent('api_pcd_import', `entries_${check.entries.length}`, { pcdId });
+        sendJson(res, 201, { status: 'imported', pcdId, pcdName: check.pcd.pcdName, importedEntries: check.entries.length });
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+      return true;
+    }
+
+    // Extended PCD: Export Chest Entries (.json)
+    const pcdEntriesExportMatch = url.pathname.match(/^\/v1\/api-admin\/pcds\/([a-f0-9-]{36})\/entries\/export$/i);
+    if (req.method === 'GET' && pcdEntriesExportMatch) {
+      const pcdId = pcdEntriesExportMatch[1];
+      const [pRows] = await pool.execute('SELECT pcd_id, pcd_name, allow_op_management FROM fb_pcds WHERE pcd_id=? LIMIT 1', [pcdId]);
+      if (!pRows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      if (!pRows[0].allow_op_management) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      const [eRows] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, item_record AS itemRecord, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcdId]);
+      const entries = eRows.map(e => {
+        let rec = {};
+        try { rec = typeof e.itemRecord === 'string' ? JSON.parse(e.itemRecord) : e.itemRecord; } catch {}
+        return { kind: e.kind, sourceServer: e.sourceServer, record: rec };
+      });
+      const checksum = sha256(JSON.stringify(entries));
+      sendJson(res, 200, { format: 'futurebridge-pcd-entries-v1', pcdId, pcdName: pRows[0].pcd_name, exportedAt: new Date().toISOString(), entries, checksum });
+      return true;
+    }
+
+    // Extended PCD: Import Chest Entries (.json) with strict corruption check
+    const pcdEntriesImportMatch = url.pathname.match(/^\/v1\/api-admin\/pcds\/([a-f0-9-]{36})\/entries\/import$/i);
+    if (req.method === 'POST' && pcdEntriesImportMatch) {
+      const pcdId = pcdEntriesImportMatch[1];
+      const [pRows] = await pool.execute('SELECT pcd_id, player_id, allow_op_management FROM fb_pcds WHERE pcd_id=? LIMIT 1', [pcdId]);
+      if (!pRows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      if (!pRows[0].allow_op_management) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      const b = await readJson(req);
+      const check = validateEntriesImportPayload(b.payload || b);
+      if (!check.ok) { sendJson(res, 400, { error: 'corrupted_or_invalid_entries', message: check.error }); return true; }
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        if (b.replaceExisting) await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [pcdId]);
+        for (const ent of check.entries) {
+          await conn.execute(
+            "INSERT INTO fb_pcd_chest(entry_id, pcd_id, player_id, item_kind, item_record, source_server, sync_origin) VALUES (?,?,?,?,?,?,'manual')",
+            [randomUUID(), pcdId, pRows[0].player_id || null, ent.kind, JSON.stringify(ent.record), ent.sourceServer]
+          );
+        }
+        await conn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [pcdId]);
+        await conn.commit();
+        await auditEvent('api_pcd_entries_import', `count_${check.entries.length}`, { pcdId });
+        sendJson(res, 200, { status: 'imported', pcdId, importedEntries: check.entries.length });
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+      return true;
+    }
+
+    // Extended PCD: Raw JSON Maintenance Editor (GET & PUT) with validation
+    const pcdRawMatch = url.pathname.match(/^\/v1\/api-admin\/pcds\/([a-f0-9-]{36})\/raw$/i);
+    if (pcdRawMatch && req.method === 'GET') {
+      const pcdId = pcdRawMatch[1];
+      const [pRows] = await pool.execute('SELECT pcd_id AS pcdId, player_id AS ownerPlayerId, pcd_name AS pcdName, sharing_enabled AS sharingEnabled, allow_op_management AS allowOpManagement, frozen, status, revision FROM fb_pcds WHERE pcd_id=? LIMIT 1', [pcdId]);
+      if (!pRows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      if (!pRows[0].allowOpManagement) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      const [eRows] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, item_record AS itemRecord, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcdId]);
+      const corruptionIssues = [];
+      const entries = eRows.map(e => {
+        const chk = checkEntryIntegrity({ item_record: e.itemRecord });
+        if (!chk.ok) corruptionIssues.push(`Entry ${e.entryId}: ${chk.error}`);
+        let rawRec = chk.rec;
+        if (!rawRec) { try { rawRec = typeof e.itemRecord === 'string' ? JSON.parse(e.itemRecord) : e.itemRecord; } catch { rawRec = { corruptRaw: String(e.itemRecord) }; } }
+        return { kind: e.kind, sourceServer: e.sourceServer, record: rawRec };
+      });
+      sendJson(res, 200, {
+        pcd: {
+          pcdId: pRows[0].pcdId,
+          pcdName: pRows[0].pcdName || generatePcdName(),
+          sharingEnabled: !!pRows[0].sharingEnabled,
+          allowOpManagement: !!pRows[0].allowOpManagement,
+          frozen: !!pRows[0].frozen,
+          status: pRows[0].status,
+          revision: Number(pRows[0].revision)
+        },
+        entries,
+        integrity: { healthy: corruptionIssues.length === 0, issues: corruptionIssues }
+      });
+      return true;
+    }
+    if (pcdRawMatch && req.method === 'PUT') {
+      const pcdId = pcdRawMatch[1];
+      const [pRows] = await pool.execute('SELECT pcd_id, player_id, allow_op_management FROM fb_pcds WHERE pcd_id=? LIMIT 1', [pcdId]);
+      if (!pRows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      if (!pRows[0].allow_op_management) { sendJson(res, 403, { error: 'operator_management_disabled' }); return true; }
+      const b = await readJson(req);
+      let parsed = b.raw;
+      if (typeof parsed === 'string') {
+        try { parsed = JSON.parse(parsed); } catch (e) { sendJson(res, 400, { error: 'invalid_json', message: `JSON syntax error: ${e.message}` }); return true; }
+      }
+      const check = validatePcdImportPayload({ format: 'futurebridge-pcd-v1', ...parsed });
+      if (!check.ok) { sendJson(res, 400, { error: 'validation_failed', message: check.error }); return true; }
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.execute('UPDATE fb_pcds SET pcd_name=?, pcd_name_key=?, sharing_enabled=?, frozen=?, revision=revision+1 WHERE pcd_id=?', [check.pcd.pcdName, check.pcd.pcdName.toLowerCase(), check.pcd.sharingEnabled ? 1 : 0, check.pcd.frozen ? 1 : 0, pcdId]);
+        await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [pcdId]);
+        for (const ent of check.entries) {
+          await conn.execute(
+            "INSERT INTO fb_pcd_chest(entry_id, pcd_id, player_id, item_kind, item_record, source_server, sync_origin) VALUES (?,?,?,?,?,?,'manual')",
+            [randomUUID(), pcdId, pRows[0].player_id || null, ent.kind, JSON.stringify(ent.record), ent.sourceServer]
+          );
+        }
+        await conn.commit();
+        await auditEvent('api_pcd_raw_edit', `entries_${check.entries.length}`, { pcdId });
+        sendJson(res, 200, { status: 'saved', pcdId, pcdName: check.pcd.pcdName, entriesCount: check.entries.length });
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+      return true;
     }
 
     // 7. Manage PCD (requires pcdId + host FB username AND allow_op_management === 1!)

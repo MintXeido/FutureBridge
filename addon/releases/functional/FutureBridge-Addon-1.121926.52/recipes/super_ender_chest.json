@@ -1,0 +1,24 @@
+{
+  "format_version": "1.20.10",
+  "minecraft:recipe_shaped": {
+    "description": {
+      "identifier": "futurebridge:super_ender_chest_recipe"
+    },
+    "tags": ["crafting_table"],
+    "pattern": [
+      "CNC",
+      "CEC",
+      "CSC"
+    ],
+    "key": {
+      "C": { "item": "minecraft:crying_obsidian" },
+      "N": { "item": "minecraft:netherite_ingot" },
+      "E": { "item": "minecraft:ender_chest" },
+      "S": { "item": "minecraft:echo_shard" }
+    },
+    "result": {
+      "item": "futurebridge:super_ender_chest",
+      "count": 1
+    }
+  }
+}

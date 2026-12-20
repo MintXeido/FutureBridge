@@ -2,462 +2,72 @@
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 
-$uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
-$uriPath = rtrim($uriPath, '/') ?: '/';
+$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$path = rtrim($path, '/') ?: '/';
 
-if ($uriPath === '/') {
-    redirect(admin_token() ? '/dashboard' : '/login');
+// SVG icon helper (crisp Lucide-style icons, 100% CSP-safe).
+function ico(string $name, string $cls = 'ico'): string {
+    $paths = [
+        'home'     => '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10h14V10"/>',
+        'db'       => '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>',
+        'spi'      => '<path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
+        'portals'  => '<path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/>',
+        'messages' => '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+        'ppi'      => '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        'pcd'      => '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+        'key'      => '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.8 12.2 9.2-9.2"/><path d="m17 6 3 3"/><path d="m14 9 3 3"/>',
+        'bell'     => '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+        'user'     => '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
+        'search'   => '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+        'eye'      => '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+        'shield'   => '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+        'lock'     => '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+        'snow'     => '<path d="M12 2v20M2 12h20m-4.9-7.1L6.9 19.1m10.2 0L6.9 4.9"/>',
+        'sliders'  => '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+        'refresh'  => '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M21 21v-5h-5"/>',
+        'bolt'     => '<path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/>',
+        'check'    => '<circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/>',
+        'server'   => '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="0.6"/><circle cx="7" cy="17" r="0.6"/>',
+        'send'     => '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+        'upload'   => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+        'download' => '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+        'code'     => '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+        'trash'    => '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>',
+        'logout'   => '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+        'plus'     => '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+        'copy'     => '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    ];
+    $d = $paths[$name] ?? $paths['home'];
+    return '<svg class="' . h($cls) . '" viewBox="0 0 24 24" aria-hidden="true">' . $d . '</svg>';
 }
 
-if ($uriPath === '/logout') {
-    if ($_SERVER['REQUEST_METHOD'] === 'POST' && verify_csrf()) {
-        $_SESSION = [];
-        session_regenerate_id(true);
-        flash('ok', 'Logged out.');
-    }
-    redirect('/login');
+function fmt_uptime(int $sec): string {
+    $d = intdiv($sec, 86400); $sec %= 86400;
+    $h = intdiv($sec, 3600); $sec %= 3600;
+    $m = intdiv($sec, 60);
+    if ($d > 0) return "{$d}d {$h}h";
+    if ($h > 0) return "{$h}h {$m}m";
+    return "{$m}m";
 }
 
-// Public status exposes ONLY { configured: boolean } — never username or secrets.
-$statusRes = api_request('/v1/api-admin/public-status');
-$apiConfigured = (bool)($statusRes['body']['configured'] ?? true);
-
-if ($uriPath === '/register') {
-    if ($apiConfigured) {
-        flash('warn', 'API admin account is already configured. Please log in.');
-        redirect('/login');
-    }
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        if (!verify_csrf()) {
-            flash('err', 'Invalid security token. Please try again.');
-            redirect('/register');
-        }
-        $username = trim((string)($_POST['username'] ?? ''));
-        $password = (string)($_POST['password'] ?? '');
-        $reg = api_request('/v1/api-admin/register', 'POST', [
-            'username' => $username,
-            'password' => $password,
-        ]);
-        if ($reg['status'] >= 200 && $reg['status'] < 300 && !empty($reg['body']['apiSessionToken'])) {
-            session_regenerate_id(true);
-            $_SESSION['api_session_token'] = $reg['body']['apiSessionToken'];
-            $_SESSION['api_admin_user'] = $reg['body']['username'] ?? $username;
-            $_SESSION['once_secret'] = [
-                'username' => $reg['body']['username'] ?? $username,
-                'apiKey' => $reg['body']['apiKey'] ?? '',
-                'note' => 'Save your API Key now — it is shown only once.',
-            ];
-            flash('ok', 'FutureBridge API account registered successfully.');
-            redirect('/dashboard?tab=account');
-        }
-        flash('err', (string)($reg['body']['message'] ?? $reg['body']['error'] ?? 'Registration failed.'));
-        redirect('/register');
-    }
-    $flash = consume_flash();
-    ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FB Dashboard — Register</title>
-  <link rel="stylesheet" href="/assets/styles.css">
-</head>
-<body class="auth-page">
-  <main class="auth-card">
-    <div class="auth-brand">
-      <img src="/assets/fb-logo.png" alt="FutureBridge">
-      <span class="brand-word">FB<span class="beta">Beta</span></span>
-      <span class="auth-sep">&bull;</span>
-      <span class="auth-title">Register</span>
-    </div>
-    <?php if ($flash): ?><div class="flash <?= h($flash['type']) ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
-    <p class="muted" style="text-align:center;color:#e6fff9;margin-top:0">First-time FutureBridge API administrator setup.</p>
-    <form method="post" action="/register" autocomplete="off">
-      <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-      <div class="auth-row">
-        <label for="username">Username</label>
-        <input id="username" class="input" type="text" name="username" value="admin" required minlength="3" maxlength="64" pattern="[a-zA-Z0-9_.\-]+" placeholder="admin">
-      </div>
-      <div class="auth-row">
-        <label for="password">Password</label>
-        <input id="password" class="input" type="password" name="password" required minlength="8" maxlength="128" placeholder="Min 8 characters">
-      </div>
-      <div class="auth-actions">
-        <button type="submit" class="btn btn-lg">Create API Account</button>
-        <a href="/login" class="auth-link">Already configured? Go to Login</a>
-      </div>
-    </form>
-  </main>
-</body>
-</html>
-    <?php
-    exit;
+function fmt_date(?string $iso): string {
+    if (!$iso) return '—';
+    $t = strtotime($iso);
+    return $t ? date('M j, Y H:i', $t) : $iso;
 }
 
-if ($uriPath === '/login') {
-    if (admin_token()) {
-        $chk = api_request('/v1/api-admin/summary', 'GET', null, admin_token());
-        if ($chk['status'] >= 200 && $chk['status'] < 300) redirect('/dashboard');
-        unset($_SESSION['api_session_token']);
-    }
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        if (!verify_csrf()) {
-            flash('err', 'Invalid security token. Please try again.');
-            redirect('/login');
-        }
-        $username = trim((string)($_POST['username'] ?? ''));
-        $password = (string)($_POST['password'] ?? '');
-        $res = api_request('/v1/api-admin/login', 'POST', [
-            'username' => $username,
-            'password' => $password,
-        ]);
-        if ($res['status'] >= 200 && $res['status'] < 300 && !empty($res['body']['apiSessionToken'])) {
-            session_regenerate_id(true);
-            $_SESSION['api_session_token'] = $res['body']['apiSessionToken'];
-            $_SESSION['api_admin_user'] = $res['body']['username'] ?? $username;
-            flash('ok', 'Signed in to FutureBridge API Dashboard.');
-            redirect('/dashboard');
-        }
-        flash('err', (string)($res['body']['message'] ?? $res['body']['error'] ?? 'Invalid credentials.'));
-        redirect('/login');
-    }
-    $flash = consume_flash();
-    ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FB Dashboard — Login</title>
-  <link rel="stylesheet" href="/assets/styles.css">
-</head>
-<body class="auth-page">
-  <main class="auth-card">
-    <div class="auth-brand">
-      <img src="/assets/fb-logo.png" alt="FutureBridge">
-      <span class="brand-word">FB<span class="beta">Beta</span></span>
-      <span class="auth-sep">&bull;</span>
-      <span class="auth-title">Login</span>
-    </div>
-    <?php if ($flash): ?><div class="flash <?= h($flash['type']) ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
-    <?php if (!$apiConfigured && $statusRes['status'] === 200): ?>
-      <div class="flash warn">API account is not configured yet. <a href="/register" style="text-decoration:underline">Complete setup here</a>.</div>
-    <?php endif; ?>
-    <form method="post" action="/login" autocomplete="on">
-      <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-      <div class="auth-row">
-        <label for="username">Username</label>
-        <input id="username" class="input" type="text" name="username" required placeholder="Username or API Key">
-      </div>
-      <div class="auth-row">
-        <label for="password">Password</label>
-        <input id="password" class="input" type="password" name="password" required placeholder="Password">
-      </div>
-      <div class="auth-actions">
-        <button type="submit" class="btn btn-lg">Submit</button>
-        <?php if (!$apiConfigured && $statusRes['status'] === 200): ?>
-          <a href="/register" class="auth-link">First-time setup? Register</a>
-        <?php endif; ?>
-      </div>
-    </form>
-  </main>
-</body>
-</html>
-    <?php
-    exit;
+function render_head(string $title): void {
+    echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
+    echo '<title>' . h($title) . ' · FutureBridge</title>';
+    echo '<link rel="stylesheet" href="/assets/styles.css?v=097">';
+    echo '<script src="/assets/app.js?v=097" defer></script>';
+    echo '</head><body>';
 }
 
-if (!str_starts_with($uriPath, '/dashboard')) {
-    http_response_code(404);
-    echo 'Not Found';
-    exit;
+function render_foot(): void {
+    echo '</body></html>';
 }
 
-$token = admin_token();
-if (!$token) redirect('/login');
-
-$tab = (string)($_GET['tab'] ?? 'summary');
-if (!in_array($tab, ['summary', 'db', 'spi', 'portals', 'messages', 'ppi', 'pcd', 'account'], true)) $tab = 'summary';
-$q = trim((string)($_GET['q'] ?? ''));
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (!verify_csrf()) {
-        flash('err', 'CSRF verification failed. Please retry.');
-        redirect('/dashboard?tab=' . urlencode($tab));
-    }
-    $act = (string)($_POST['action'] ?? '');
-
-    if ($act === 'toggle_force_sync') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/settings/force-auto-if-sync', 'POST', ['enabled' => $en], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Force Auto IF-Sync ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'toggle_shared_pcd') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/settings/shared-pcd', 'POST', ['enabled' => $en], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300
-            ? ($en ? 'Shared Cloud feature ENABLED.' : ('Shared Cloud DISABLED. Reset ' . (int)($r['body']['resetPcdCount'] ?? 0) . ' cloud(s), kicked ' . (int)($r['body']['kickedCount'] ?? 0) . ' member(s).'))
-            : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'toggle_cross_msg') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/settings/cross-messaging', 'POST', ['enabled' => $en], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Cross-Messaging ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'set_difficulty') {
-        $diff = strtolower(trim((string)($_POST['difficulty'] ?? 'normal')));
-        $r = api_request('/v1/api-admin/settings/difficulty', 'POST', ['difficulty' => $diff], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Game difficulty synced to ' . strtoupper($diff) . '.') : (string)($r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'toggle_home_join_only') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/settings/home-join-only', 'POST', ['enabled' => $en], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Home-Only Direct Join Lock ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=spi');
-    }
-
-    if ($act === 'portal_action') {
-        $payload = ['action' => (string)($_POST['portal_op'] ?? '')];
-        if (isset($_POST['enabled'])) $payload['enabled'] = ($_POST['enabled'] === '1');
-        if (!empty($_POST['pair_key'])) $payload['pairKey'] = (string)$_POST['pair_key'];
-        if (!empty($_POST['portal_id'])) $payload['portalId'] = (string)$_POST['portal_id'];
-        $r = api_request('/v1/api-admin/portals/action', 'POST', $payload, $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Portal action completed: ' . $payload['action']) : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Portal action failed.'));
-        redirect('/dashboard?tab=portals');
-    }
-
-    if ($act === 'send_board_message') {
-        $payload = [
-            'scope' => (string)($_POST['scope'] ?? 'global'),
-            'title' => trim((string)($_POST['title'] ?? '')),
-            'message' => trim((string)($_POST['message'] ?? '')),
-            'targetServerId' => trim((string)($_POST['target_server_id'] ?? '')),
-            'targetPlayer' => trim((string)($_POST['target_player'] ?? '')),
-        ];
-        $r = api_request('/v1/api-admin/messages/send', 'POST', $payload, $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Message queued (' . $payload['scope'] . ').') : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Could not send message.'));
-        redirect('/dashboard?tab=messages');
-    }
-
-    if ($act === 'toggle_home_respawn') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/settings/home-respawn', 'POST', ['enabled' => $en], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Death-to-Home Respawn ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'pcd_request_mgmt') {
-        $r = api_request('/v1/api-admin/pcd/request-management', 'POST', [
-            'ownerFbUsername' => trim((string)($_POST['owner_fb_username'] ?? '')),
-            'pcdName' => trim((string)($_POST['pcd_name'] ?? '')),
-        ], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Request failed.'));
-        redirect('/dashboard?tab=pcd');
-    }
-
-    if ($act === 'toggle_panic') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/settings/panic', 'POST', ['enabled' => $en], $token);
-        flash($r['status'] < 300 ? 'warn' : 'err', $r['status'] < 300 ? ('Panic Mode ' . ($en ? 'ACTIVATED.' : 'cleared.')) : (string)($r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'toggle_lockdown') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $body = ['enabled' => $en];
-        if (!$en) $body['confirmPassword'] = (string)($_POST['confirm_password'] ?? '');
-        $r = api_request('/v1/api-admin/settings/lockdown', 'POST', $body, $token);
-        flash($r['status'] < 300 ? ($en ? 'err' : 'ok') : 'err', $r['status'] < 300
-            ? ($en ? 'LOCKDOWN MODE ACTIVATED — all scopes frozen.' : 'Lockdown Mode lifted.')
-            : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'toggle_allowlist_mode') {
-        $en = ($_POST['enabled'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/settings/allowlist', 'POST', ['enabled' => $en], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Server Allowlist mode ' . ($en ? 'ENABLED.' : 'DISABLED.')) : (string)($r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=spi');
-    }
-
-    if ($act === 'spi_list') {
-        $r = api_request('/v1/api-admin/spi/lists', 'POST', [
-            'action' => (string)($_POST['list_op'] ?? ''),
-            'serverId' => trim((string)($_POST['server_id'] ?? '')),
-        ], $token);
-        $extra = !empty($r['body']['revoked']) ? ' (Existing server access automatically revoked!)' : '';
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Updated SPI list' . $extra) : (string)($r['body']['error'] ?? 'List update failed.'));
-        redirect('/dashboard?tab=spi');
-    }
-
-    if ($act === 'spi_create') {
-        $r = api_request('/v1/api-admin/spi/create', 'POST', [
-            'serverId' => trim((string)($_POST['server_id'] ?? '')),
-            'displayName' => trim((string)($_POST['display_name'] ?? '')),
-            'serverProvider' => trim((string)($_POST['server_provider'] ?? '')),
-            'mcVersion' => trim((string)($_POST['mc_version'] ?? '')),
-            'transferHost' => trim((string)($_POST['transfer_host'] ?? '')),
-            'transferPort' => (int)($_POST['transfer_port'] ?? 0),
-        ], $token);
-        if ($r['status'] >= 200 && $r['status'] < 300) {
-            $_SESSION['once_secret'] = [
-                'note' => 'Manual SPI pre-created! Enter this one-time Approval Code when the operator approves it in-game:',
-                'username' => (string)($r['body']['serverId'] ?? ''),
-                'apiKey' => (string)($r['body']['approvalCode'] ?? ''),
-            ];
-            flash('ok', 'SPI created in pending_approval state.');
-        } else {
-            flash('err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Could not create SPI.'));
-        }
-        redirect('/dashboard?tab=spi');
-    }
-
-    if ($act === 'toggle_freeze') {
-        $scope = (string)($_POST['scope'] ?? '');
-        $frozen = ($_POST['frozen'] ?? '0') === '1';
-        $r = api_request('/v1/api-admin/db/freeze', 'POST', ['scope' => $scope, 'frozen' => $frozen], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ("{$scope} " . ($frozen ? 'FROZEN.' : 'unfrozen.')) : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'db_reset') {
-        $r = api_request('/v1/api-admin/db/reset', 'POST', [
-            'action' => (string)($_POST['reset_action'] ?? ''),
-            'confirmPassword' => (string)($_POST['confirm_password'] ?? ''),
-        ], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Reset completed: ' . ($_POST['reset_action'] ?? '')) : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Reset failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'db_refactor') {
-        $r = api_request('/v1/api-admin/db/refactor', 'POST', ['scope' => (string)($_POST['scope'] ?? '')], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300 ? ('Refactored IDs for ' . ($_POST['scope'] ?? '')) : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Refactor failed.'));
-        redirect('/dashboard?tab=db');
-    }
-
-    if ($act === 'spi_action') {
-        $payload = [
-            'serverId' => trim((string)($_POST['server_id'] ?? '')),
-            'action' => (string)($_POST['spi_op'] ?? ''),
-        ];
-        if ($payload['action'] === 'set_endpoint') {
-            $payload['transferHost'] = trim((string)($_POST['transfer_host'] ?? ''));
-            $payload['transferPort'] = (int)($_POST['transfer_port'] ?? 0);
-        } elseif ($payload['action'] === 'set_meta') {
-            $payload['serverProvider'] = trim((string)($_POST['server_provider'] ?? ''));
-            $payload['mcVersion'] = trim((string)($_POST['mc_version'] ?? ''));
-        }
-        $r = api_request('/v1/api-admin/spi/action', 'POST', $payload, $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300
-            ? ($payload['action'] === 'revoke'
-                ? ('Access revoked for ' . $payload['serverId'] . '. Server must re-run /futurebridge:setup and players must rejoin.')
-                : ('SPI action "' . $payload['action'] . '" applied to ' . $payload['serverId'] . '.'))
-            : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'SPI action failed.'));
-        redirect('/dashboard?tab=spi');
-    }
-
-    if ($act === 'ppi_action') {
-        $pid = trim((string)($_POST['player_id'] ?? ''));
-        $op = (string)($_POST['ppi_op'] ?? '');
-        $r = api_request('/v1/api-admin/ppi/action', 'POST', ['playerId' => $pid, 'action' => $op], $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300
-            ? ($op === 'refactor_id' && !empty($r['body']['newPlayerId']) ? ('PPI ID refactored to ' . $r['body']['newPlayerId']) : ('PPI action completed: ' . $op))
-            : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'PPI action failed.'));
-        redirect('/dashboard?tab=ppi');
-    }
-
-    if ($act === 'pcd_inspect_direct') {
-        $r = api_request('/v1/api-admin/pcd/inspect', 'POST', [
-            'pcdId' => trim((string)($_POST['pcd_id'] ?? '')),
-            'hostFbUsername' => trim((string)($_POST['host_fb_username'] ?? '')),
-        ], $token);
-        if ($r['status'] >= 200 && $r['status'] < 300) {
-            $_SESSION['inspected_pcd'] = $r['body'];
-            $_SESSION['inspected_pcd_creds'] = ['pcdId' => trim((string)($_POST['pcd_id'] ?? '')), 'hostFbUsername' => trim((string)($_POST['host_fb_username'] ?? ''))];
-            flash('ok', 'PCD loaded.');
-        } else {
-            unset($_SESSION['inspected_pcd'], $_SESSION['inspected_pcd_creds']);
-            flash('err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Could not inspect PCD.'));
-        }
-        redirect('/dashboard?tab=pcd');
-    }
-
-    if ($act === 'pcd_action') {
-        $payload = ['pcdId' => trim((string)($_POST['pcd_id'] ?? '')), 'action' => (string)($_POST['pcd_op'] ?? '')];
-        if (!empty($_POST['entry_id'])) $payload['entryId'] = trim((string)$_POST['entry_id']);
-        if (!empty($_POST['target_player_id'])) $payload['targetPlayerId'] = trim((string)$_POST['target_player_id']);
-        $r = api_request('/v1/api-admin/pcd/action', 'POST', $payload, $token);
-        flash($r['status'] < 300 ? 'ok' : 'err', $r['status'] < 300
-            ? (string)($r['body']['message'] ?? ('PCD action completed: ' . $payload['action']))
-            : (string)($r['body']['message'] ?? $r['body']['error'] ?? 'PCD action failed.'));
-        if ($r['status'] < 300 && $payload['action'] === 'delete_now') {
-            unset($_SESSION['inspected_pcd'], $_SESSION['inspected_pcd_creds']);
-        } elseif ($r['status'] < 300 && !empty($_SESSION['inspected_pcd_creds']) && $_SESSION['inspected_pcd_creds']['pcdId'] === $payload['pcdId']) {
-            $re = api_request('/v1/api-admin/pcd/inspect', 'POST', $_SESSION['inspected_pcd_creds'], $token);
-            if ($re['status'] >= 200 && $re['status'] < 300) $_SESSION['inspected_pcd'] = $re['body'];
-        }
-        redirect('/dashboard?tab=pcd');
-    }
-
-    if ($act === 'account_update') {
-        $payload = [
-            'currentPassword' => (string)($_POST['current_password'] ?? ''),
-            'newUsername' => trim((string)($_POST['new_username'] ?? '')),
-            'newPassword' => (string)($_POST['new_password'] ?? ''),
-            'rotateApiKey' => ($_POST['rotate_api_key'] ?? '0') === '1',
-        ];
-        $r = api_request('/v1/api-admin/account/update', 'POST', $payload, $token);
-        if ($r['status'] >= 200 && $r['status'] < 300) {
-            session_regenerate_id(true);
-            $_SESSION['api_session_token'] = $r['body']['apiSessionToken'] ?? $token;
-            $_SESSION['api_admin_user'] = $r['body']['username'] ?? $payload['newUsername'];
-            if (!empty($r['body']['apiKey'])) {
-                $_SESSION['once_secret'] = ['username' => $r['body']['username'] ?? '', 'apiKey' => $r['body']['apiKey'], 'note' => 'Your API Key was rotated. Save it now — shown only once.'];
-            }
-            flash('ok', 'API account credentials updated.');
-        } else {
-            flash('err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Account update failed.'));
-        }
-        redirect('/dashboard?tab=account');
-    }
-}
-
-$sumRes = api_request('/v1/api-admin/summary', 'GET', null, $token);
-if ($sumRes['status'] === 401) {
-    unset($_SESSION['api_session_token']);
-    flash('warn', 'Your session expired. Please sign in again.');
-    redirect('/login');
-}
-$sum = $sumRes['body'];
-$stats = $sum['stats'] ?? [];
-$freezes = $sum['freezes'] ?? [];
-$settings = $sum['settings'] ?? [];
-$lists = $sum['lists'] ?? ['allowlist' => [], 'blocklist' => []];
-$servers = $sum['servers'] ?? [];
-$forceAuto = ($settings['forceAutoIfSync'] ?? true) !== false;
-$sharedPcdOn = ($settings['sharedPcdEnabled'] ?? true) !== false;
-$crossMsgOn = ($settings['crossMessagingEnabled'] ?? true) !== false;
-$homeRespawnOn = ($settings['homeRespawnEnabled'] ?? true) !== false;
-$homeJoinOnlyOn = ($settings['homeJoinOnly'] ?? true) !== false;
-$syncDifficulty = (string)($settings['difficulty'] ?? 'normal');
-$allowlistOn = !empty($settings['allowlistEnabled']);
-$panicOn = !empty($settings['panicMode']);
-$lockdownOn = !empty($settings['lockdownMode']);
-$iconMap = [];
-$iconMapPath = __DIR__ . '/assets/mc-icons/icon-map.json';
-if (is_file($iconMapPath)) {
-    $decodedMap = json_decode((string)file_get_contents($iconMapPath), true);
-    if (is_array($decodedMap)) $iconMap = $decodedMap;
-}
 function mc_icon_src(string $typeId, array $iconMap): ?string {
     $short = strtolower(preg_replace('/^minecraft:/i', '', trim($typeId)) ?? '');
     if ($short === '') return null;
@@ -469,546 +79,1538 @@ function mc_icon_src(string $typeId, array $iconMap): ?string {
     }
     return null;
 }
+
+$iconMap = [];
+$iconMapPath = __DIR__ . '/assets/mc-icons/icon-map.json';
+if (is_file($iconMapPath)) {
+    $decodedMap = json_decode((string)file_get_contents($iconMapPath), true);
+    if (is_array($decodedMap)) $iconMap = $decodedMap;
+}
+
+// =========================================================================
+// Public routes: /, /login, /register (Operator Request), /setup, /logout
+// =========================================================================
+if ($path === '/logout' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (verify_csrf()) {
+        $tok = admin_token();
+        if ($tok) api_request('/v1/api-admin/logout', 'POST', null, $tok);
+        $_SESSION = [];
+        session_regenerate_id(true);
+    }
+    redirect('/login');
+}
+
+if ($path === '/') {
+    $setupStatus = api_request('/v1/setup/status', 'GET');
+    if (($setupStatus['status'] ?? 0) === 200 && empty($setupStatus['body']['configured'])) {
+        redirect('/setup');
+    }
+    redirect(admin_token() ? '/dashboard' : '/login');
+}
+
+// --- 6-Step API Setup Wizard (/setup) ---
+if ($path === '/setup') {
+    $setupStatus = api_request('/v1/setup/status', 'GET');
+    $st = $setupStatus['body'] ?? [];
+    if (!empty($st['configured'])) {
+        flash('ok', 'FutureBridge API is already initialized. Please sign in.');
+        redirect('/login');
+    }
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!verify_csrf()) { flash('err', 'Invalid CSRF token.'); redirect('/setup'); }
+        $r = api_request('/v1/setup/save', 'POST', [
+            'username' => trim((string)($_POST['username'] ?? '')),
+            'password' => (string)($_POST['password'] ?? ''),
+            'displayName' => trim((string)($_POST['display_name'] ?? '')),
+            'email' => trim((string)($_POST['email'] ?? '')),
+            'difficulty' => (string)($_POST['difficulty'] ?? 'normal'),
+            'homeJoinOnly' => isset($_POST['home_join_only']),
+            'crossMessagingEnabled' => isset($_POST['cross_messaging']),
+            'forceAutoIfSync' => isset($_POST['force_auto_ifsync']),
+            'worldSyncEnabled' => isset($_POST['world_sync']),
+        ]);
+        if (($r['status'] ?? 0) === 201 && !empty($r['body']['apiSessionToken'])) {
+            session_regenerate_id(true);
+            $_SESSION['api_session_token'] = $r['body']['apiSessionToken'];
+            $_SESSION['admin_username'] = $r['body']['username'];
+            $_SESSION['once_secret'] = [
+                'username' => $r['body']['username'],
+                'apiKey' => $r['body']['apiKey'] ?? '',
+                'password' => $r['body']['password'] ?? '',
+            ];
+            flash('ok', 'FutureBridge API setup complete! Save your API key & password shown below.');
+            redirect('/dashboard?tab=account');
+        }
+        flash('err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Setup failed.'));
+        redirect('/setup');
+    }
+    $flash = consume_flash();
+    render_head('API Setup');
+    ?>
+    <div class="auth-page">
+      <form id="fb-setup-wizard" class="setup-shell" method="post" action="/setup">
+        <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+        <div class="setup-steps">
+          <div class="brand-box" style="padding:0 4px 14px">
+            <img src="/assets/fb-logo.png" alt="FutureBridge">
+            <div><div class="brand-title">FutureBridge<sup>API</sup></div><div class="brand-sub">Setup Wizard</div></div>
+          </div>
+          <?php
+          $steps = [1=>'Welcome', 2=>'Environment', 3=>'Database', 4=>'API Config', 5=>'Security', 6=>'Review & Install'];
+          foreach ($steps as $n => $label): ?>
+            <div class="step-item<?= $n === 1 ? ' active' : '' ?>" data-step="<?= $n ?>">
+              <span class="step-num"><?= $n ?></span><span><?= h($label) ?></span>
+            </div>
+          <?php endforeach; ?>
+          <div class="mt-3 dim small" style="margin-top:auto">v0.9.7 (API Setup)</div>
+        </div>
+        <div class="setup-main">
+          <div class="flex justify-between items-center mb-2">
+            <div>
+              <h1 class="mt-0" style="margin:0;font-size:20px">FutureBridge API Setup</h1>
+              <p class="muted small" style="margin:3px 0 0">Initialize and configure a new FutureBridge API instance on this server.</p>
+            </div>
+            <span id="setup-step-label" class="badge">Step 1 of 6</span>
+          </div>
+          <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
+
+          <div class="setup-pane active" data-step="1">
+            <div class="card" style="background:var(--bg-input)">
+              <h2 class="card-title" style="font-size:18px">Welcome to FutureBridge API</h2>
+              <p class="muted">This setup guides you through initializing your self-hosted / VPS FutureBridge API for Minecraft Bedrock cross-server synchronization.</p>
+              <div class="stack mt-2" style="gap:10px">
+                <div class="flex items-center gap-2"><?= ico('sliders') ?><span><strong>Configure Environment</strong> — core API options &amp; sync defaults</span></div>
+                <div class="flex items-center gap-2"><?= ico('db') ?><span><strong>Database Verification</strong> — confirm live MariaDB connectivity</span></div>
+                <div class="flex items-center gap-2"><?= ico('shield') ?><span><strong>Security &amp; Operator Access</strong> — create primary Admin account &amp; API key</span></div>
+                <div class="flex items-center gap-2"><?= ico('check') ?><span><strong>Review &amp; Install</strong> — start managing CocoaSMP, Gildma, or your own servers</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="setup-pane" data-step="2">
+            <div class="card" style="background:var(--bg-input)">
+              <h3 class="card-title mb-2">Environment</h3>
+              <div class="field"><label>API Version</label><input type="text" value="v0.9.7" readonly></div>
+              <div class="field"><label>Internal API Endpoint</label><input type="text" value="<?= h(api_base_url()) ?>" readonly></div>
+              <div class="field"><label>Default Synced Difficulty</label>
+                <select name="difficulty"><option value="peaceful">Peaceful</option><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
+              </div>
+            </div>
+          </div>
+
+          <div class="setup-pane" data-step="3">
+            <div class="card" style="background:var(--bg-input)">
+              <h3 class="card-title mb-2">Database Status</h3>
+              <div class="health-banner<?= empty($st['dbOk']) ? ' warn' : '' ?>">
+                <?= ico('db') ?>
+                <span>MariaDB Connection: <?= !empty($st['dbOk']) ? 'Healthy &amp; Connected' : 'Unreachable — check DB container' ?></span>
+              </div>
+              <p class="muted small mt-2">Schema migrations run automatically on API startup (`fb_ppi`, `fb_pcds`, `fb_pcd_chest`, `fb_sten_servers`, `fb_portals`, `fb_super_ender_chest`, `fb_entity_transfers`, `fb_operator_requests`).</p>
+            </div>
+          </div>
+
+          <div class="setup-pane" data-step="4">
+            <div class="card" style="background:var(--bg-input)">
+              <h3 class="card-title mb-2">Default API Policies</h3>
+              <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="force_auto_ifsync" checked style="width:auto"> Force Auto IF-Sync (blocks manual /store &amp; /restore for players)</label>
+              <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="home_join_only" checked style="width:auto"> Home-Only Direct Join Lock (non-ops must join via Home Server)</label>
+              <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="cross_messaging" checked style="width:auto"> Cross-Messaging Enabled by default</label>
+              <label class="flex items-center gap-2"><input type="checkbox" name="world_sync" style="width:auto"> Enable World Sync (gamerules, weather &amp; time)</label>
+            </div>
+          </div>
+
+          <div class="setup-pane" data-step="5">
+            <div class="card" style="background:var(--bg-input)">
+              <h3 class="card-title mb-2">Create Operator Admin Account</h3>
+              <div class="grid-2">
+                <div class="field"><label>Username</label><input type="text" name="username" required minlength="3" maxlength="64" placeholder="admin"></div>
+                <div class="field"><label>Display Name</label><input type="text" name="display_name" placeholder="Mint (Operator)"></div>
+              </div>
+              <div class="field"><label>Email (optional)</label><input type="email" name="email" placeholder="operator@example.com"></div>
+              <div class="field"><label>Password (8+ chars, leave blank to auto-generate)</label>
+                <div class="input-with-eye"><input id="setup-pw" type="password" name="password" minlength="8" placeholder="Leave blank to auto-generate"><button type="button" class="eye-toggle" data-eye-target="setup-pw"><?= ico('eye') ?></button></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="setup-pane" data-step="6">
+            <div class="card" style="background:var(--bg-input)">
+              <h3 class="card-title mb-2">Review &amp; Install</h3>
+              <p class="muted">When you click <strong>Initialize API</strong>, FutureBridge creates your permanent admin credentials, generates a scoped `fbk_...` API key, saves your policy defaults, and logs you into the dashboard.</p>
+              <p class="small dim">Remember to copy your one-time API key &amp; password shown immediately after installation.</p>
+            </div>
+          </div>
+
+          <div class="setup-footer">
+            <a href="/login" class="btn btn-ghost">Cancel</a>
+            <div class="flex gap-1">
+              <button type="button" id="setup-prev" class="btn">← Back</button>
+              <button type="button" id="setup-next" class="btn btn-primary">Next →</button>
+              <button type="submit" id="setup-finish" class="btn btn-primary" style="display:none">✓ Initialize API</button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </div>
+    <?php
+    render_foot();
+    exit;
+}
+
+// --- Operator Login (/login) ---
+if ($path === '/login') {
+    if (admin_token()) redirect('/dashboard');
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!verify_csrf()) { flash('err', 'Invalid CSRF token.'); redirect('/login'); }
+        $r = api_request('/v1/api-admin/login', 'POST', [
+            'username' => trim((string)($_POST['username'] ?? '')),
+            'password' => (string)($_POST['password'] ?? ''),
+        ]);
+        if (($r['status'] ?? 0) === 200 && !empty($r['body']['apiSessionToken'])) {
+            session_regenerate_id(true);
+            $_SESSION['api_session_token'] = $r['body']['apiSessionToken'];
+            $_SESSION['admin_username'] = $r['body']['username'] ?? 'admin';
+            redirect('/dashboard');
+        }
+        flash('err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Invalid credentials.'));
+        redirect('/login');
+    }
+    $setupStatus = api_request('/v1/setup/status', 'GET');
+    $needsSetup = ($setupStatus['status'] ?? 0) === 200 && empty($setupStatus['body']['configured']);
+    $flash = consume_flash();
+    render_head('Operator Login');
+    ?>
+    <div class="auth-page">
+      <div class="auth-shell">
+        <div class="auth-brand">
+          <img src="/assets/fb-logo.png" alt="FutureBridge">
+          <div>
+            <h2>FB <sup style="color:var(--accent);font-size:11px">API</sup></h2>
+            <h2 style="font-size:18px;margin-top:2px">FutureBridge</h2>
+          </div>
+          <p>Cross-Server Player Synchronization for Minecraft Bedrock</p>
+        </div>
+        <div class="auth-body">
+          <h1><?= ico('lock') ?> Operator Login</h1>
+          <p class="subtitle">Access the FutureBridge API dashboard.</p>
+          <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
+          <?php if ($needsSetup): ?>
+            <div class="flash flash-warn"><span>API is not set up yet.</span><a class="btn btn-sm btn-primary" href="/setup">Open Setup Wizard</a></div>
+          <?php endif; ?>
+          <form method="post" action="/login">
+            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+            <div class="field"><label>Username or API Key</label><input type="text" name="username" required autocomplete="username" placeholder="Username"></div>
+            <div class="field"><label>Password</label>
+              <div class="input-with-eye"><input id="login-pw" type="password" name="password" required autocomplete="current-password" placeholder="Password"><button type="button" class="eye-toggle" data-eye-target="login-pw"><?= ico('eye') ?></button></div>
+            </div>
+            <button type="submit" class="btn btn-primary w-full mt-1" style="padding:10px">→ Sign In</button>
+          </form>
+          <div class="mt-2 small muted flex justify-between wrap gap-1">
+            <a href="/register">Request an Operator Account</a>
+            <a href="/setup">API Setup Wizard</a>
+          </div>
+        </div>
+      </div>
+    </div>
+    <?php
+    render_foot();
+    exit;
+}
+
+// --- Request an Operator Account (/register) ---
+if ($path === '/register') {
+    $setupStatus = api_request('/v1/setup/status', 'GET');
+    if (($setupStatus['status'] ?? 0) === 200 && empty($setupStatus['body']['configured'])) {
+        redirect('/setup');
+    }
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!verify_csrf()) { flash('err', 'Invalid CSRF token.'); redirect('/register'); }
+        $r = api_request('/v1/auth/request-operator', 'POST', [
+            'desiredUsername' => trim((string)($_POST['username'] ?? '')),
+            'email' => trim((string)($_POST['email'] ?? '')),
+            'reason' => trim((string)($_POST['reason'] ?? '')),
+        ]);
+        if (($r['status'] ?? 0) === 201) {
+            flash('ok', (string)($r['body']['message'] ?? 'Request submitted!'));
+            redirect('/login');
+        }
+        flash('err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Could not submit request.'));
+        redirect('/register');
+    }
+    $flash = consume_flash();
+    render_head('Request Operator Account');
+    ?>
+    <div class="auth-page">
+      <div class="auth-shell">
+        <div class="auth-brand">
+          <img src="/assets/fb-logo.png" alt="FutureBridge">
+          <div>
+            <h2>FB <sup style="color:var(--accent);font-size:11px">API</sup></h2>
+            <h2 style="font-size:18px;margin-top:2px">FutureBridge</h2>
+          </div>
+          <p>Cross-Server Player Synchronization for Minecraft Bedrock</p>
+        </div>
+        <div class="auth-body">
+          <h1><?= ico('user') ?> Request an Operator Account</h1>
+          <p class="subtitle">Submit a request to create an operator account. Accounts require approval by the FutureBridge API administrator.</p>
+          <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
+          <form method="post" action="/register">
+            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+            <div class="field"><label>Desired Username</label><input type="text" name="username" required minlength="3" maxlength="64" placeholder="Desired Username"></div>
+            <div class="field"><label>Email</label><input type="email" name="email" required placeholder="you@example.com"></div>
+            <div class="field"><label>Reason for access</label><textarea name="reason" required minlength="5" maxlength="500" placeholder="e.g., server operation, maintenance, etc."></textarea></div>
+            <button type="submit" class="btn btn-primary w-full mt-1" style="padding:10px"><?= ico('send') ?> Submit Request</button>
+          </form>
+          <div class="mt-2 small muted"><a href="/login">← Back to Operator Login</a></div>
+        </div>
+      </div>
+    </div>
+    <?php
+    render_foot();
+    exit;
+}
+
+// =========================================================================
+// Authenticated Dashboard (/dashboard)
+// =========================================================================
+$token = admin_token();
+if (!$token) redirect('/login');
+
+$tab = (string)($_GET['tab'] ?? 'overview');
+$validTabs = ['overview', 'database', 'spi', 'portals', 'messages', 'ppi', 'pcd', 'account'];
+if (!in_array($tab, $validTabs, true)) $tab = 'overview';
+$sub = (string)($_GET['sub'] ?? '');
+$q = trim((string)($_GET['q'] ?? ''));
+
+// Handle .json file downloads for PCD / Chest Entries Export BEFORE sending HTML.
+if (isset($_GET['download']) && preg_match('/^[a-f0-9-]{36}$/i', (string)($_GET['pcd_id'] ?? ''))) {
+    $dl = (string)$_GET['download'];
+    $dlPcd = (string)$_GET['pcd_id'];
+    if ($dl === 'pcd' || $dl === 'entries') {
+        $ep = $dl === 'pcd' ? "/v1/api-admin/pcds/{$dlPcd}/export" : "/v1/api-admin/pcds/{$dlPcd}/entries/export";
+        $er = api_request($ep, 'GET', null, $token);
+        if (($er['status'] ?? 0) === 200) {
+            $fname = ($dl === 'pcd' ? 'futurebridge-pcd-' : 'futurebridge-entries-') . substr($dlPcd, 0, 8) . '.json';
+            header('Content-Type: application/json; charset=utf-8');
+            header('Content-Disposition: attachment; filename="' . $fname . '"');
+            echo json_encode($er['body'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            exit;
+        }
+        flash('err', (string)($er['body']['message'] ?? $er['body']['error'] ?? 'Export failed.'));
+        redirect('/dashboard?tab=pcd');
+    }
+}
+
+// Handle POST actions
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!verify_csrf()) { flash('err', 'Invalid CSRF token.'); redirect('/dashboard?tab=' . urlencode($tab)); }
+    $act = (string)($_POST['action'] ?? '');
+    $returnTab = (string)($_POST['return_tab'] ?? $tab);
+    $returnSub = (string)($_POST['return_sub'] ?? $sub);
+    $extraQuery = (string)($_POST['return_query'] ?? '');
+    $backUrl = '/dashboard?tab=' . urlencode($returnTab) . ($returnSub !== '' ? '&sub=' . urlencode($returnSub) : '') . $extraQuery;
+
+    $r = ['status' => 400, 'body' => ['error' => 'unknown_action']];
+    switch ($act) {
+        // Settings & Policies
+        case 'toggle_force_auto':
+            $r = api_request('/v1/api-admin/settings/force-auto', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'toggle_shared_pcd':
+            $r = api_request('/v1/api-admin/settings/shared-pcd', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'toggle_cross_msg':
+            $r = api_request('/v1/api-admin/settings/cross-messaging', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'toggle_home_respawn':
+            $r = api_request('/v1/api-admin/settings/home-respawn', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'toggle_home_join_only':
+            $r = api_request('/v1/api-admin/settings/home-join-only', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'set_difficulty':
+            $r = api_request('/v1/api-admin/settings/difficulty', 'POST', ['difficulty' => (string)($_POST['difficulty'] ?? 'normal')], $token);
+            break;
+        case 'update_world_sync':
+            $r = api_request('/v1/api-admin/settings/world-sync', 'POST', [
+                'enabled' => ($_POST['enabled'] ?? '0') === '1',
+                'weather' => (string)($_POST['weather'] ?? 'clear'),
+                'timeOfDay' => (int)($_POST['time_of_day'] ?? 1000),
+                'gamerules' => [
+                    'keepinventory' => isset($_POST['gr_keepinventory']),
+                    'pvp' => isset($_POST['gr_pvp']),
+                    'dodaylightcycle' => isset($_POST['gr_dodaylightcycle']),
+                    'mobgriefing' => isset($_POST['gr_mobgriefing']),
+                ],
+            ], $token);
+            break;
+        case 'toggle_panic':
+            $r = api_request('/v1/api-admin/settings/panic', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'toggle_lockdown':
+            $r = api_request('/v1/api-admin/settings/lockdown', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1', 'confirmPassword' => (string)($_POST['confirm_password'] ?? '')], $token);
+            break;
+        case 'toggle_freeze':
+            $r = api_request('/v1/api-admin/db/freeze', 'POST', ['scope' => (string)($_POST['scope'] ?? ''), 'frozen' => ($_POST['frozen'] ?? '0') === '1'], $token);
+            break;
+        case 'refactor_scope':
+            $r = api_request('/v1/api-admin/db/refactor', 'POST', ['scope' => (string)($_POST['scope'] ?? '')], $token);
+            break;
+        case 'reset_db':
+            $r = api_request('/v1/api-admin/db/reset', 'POST', ['target' => (string)($_POST['target'] ?? ''), 'confirmPassword' => (string)($_POST['confirm_password'] ?? '')], $token);
+            break;
+        // SPI
+        case 'spi_create':
+            $r = api_request('/v1/api-admin/spi/create', 'POST', [
+                'serverId' => trim((string)($_POST['server_id'] ?? '')),
+                'displayName' => trim((string)($_POST['display_name'] ?? '')),
+                'serverProvider' => trim((string)($_POST['server_provider'] ?? '')),
+                'mcVersion' => trim((string)($_POST['mc_version'] ?? '')),
+                'transferHost' => trim((string)($_POST['transfer_host'] ?? '')),
+                'transferPort' => (int)($_POST['transfer_port'] ?? 19132),
+            ], $token);
+            if (($r['status'] ?? 0) < 300 && !empty($r['body']['approvalCode'])) {
+                $_SESSION['once_secret'] = ['title' => 'One-Time SPI Approval Code', 'code' => $r['body']['approvalCode'], 'serverId' => $r['body']['serverId'] ?? ''];
+            }
+            break;
+        case 'spi_set_home':
+            $r = api_request('/v1/api-admin/spi/set-home', 'POST', ['serverId' => (string)($_POST['server_id'] ?? '')], $token);
+            break;
+        case 'spi_wake':
+            $r = api_request('/v1/api-admin/spi/wake', 'POST', ['serverId' => (string)($_POST['server_id'] ?? '')], $token);
+            break;
+        case 'spi_revoke':
+            $r = api_request('/v1/api-admin/spi/revoke', 'POST', ['serverId' => (string)($_POST['server_id'] ?? '')], $token);
+            break;
+        case 'toggle_allowlist':
+            $r = api_request('/v1/api-admin/settings/allowlist', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'list_mutate':
+            $r = api_request('/v1/api-admin/spi/lists', 'POST', [
+                'list' => (string)($_POST['list'] ?? ''),
+                'op' => (string)($_POST['op'] ?? ''),
+                'serverId' => trim((string)($_POST['server_id'] ?? '')),
+            ], $token);
+            break;
+        // Portals
+        case 'portal_action':
+            $r = api_request('/v1/api-admin/portals/action', 'POST', [
+                'action' => (string)($_POST['portal_op'] ?? ''),
+                'portalId' => (string)($_POST['portal_id'] ?? ''),
+                'patternKey' => (string)($_POST['pattern_key'] ?? ''),
+                'enabled' => ($_POST['enabled'] ?? '0') === '1',
+            ], $token);
+            break;
+        // Messages
+        case 'send_message':
+            $r = api_request('/v1/api-admin/messages/send', 'POST', [
+                'scope' => (string)($_POST['scope'] ?? 'global'),
+                'targetServerId' => trim((string)($_POST['target_server_id'] ?? '')),
+                'targetPlayer' => trim((string)($_POST['target_player'] ?? '')),
+                'title' => trim((string)($_POST['title'] ?? '')),
+                'message' => trim((string)($_POST['message'] ?? '')),
+            ], $token);
+            break;
+        // PPI
+        case 'ppi_action':
+            $r = api_request('/v1/api-admin/ppi/action', 'POST', [
+                'playerId' => (string)($_POST['player_id'] ?? ''),
+                'action' => (string)($_POST['ppi_op'] ?? ''),
+            ], $token);
+            break;
+        // PCD
+        case 'pcd_action':
+            $r = api_request('/v1/api-admin/pcd/action', 'POST', [
+                'pcdId' => (string)($_POST['pcd_id'] ?? ''),
+                'action' => (string)($_POST['pcd_op'] ?? ''),
+                'entryId' => (string)($_POST['entry_id'] ?? ''),
+                'targetPlayerId' => (string)($_POST['target_player_id'] ?? ''),
+            ], $token);
+            break;
+        case 'pcd_create_empty':
+            $r = api_request('/v1/api-admin/pcds/create-empty', 'POST', [
+                'pcdName' => trim((string)($_POST['pcd_name'] ?? '')),
+                'sharingEnabled' => isset($_POST['sharing_enabled']),
+            ], $token);
+            break;
+        case 'pcd_import':
+            $raw = trim((string)($_POST['json_payload'] ?? ''));
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                flash('err', 'Corrupted JSON: syntax error in uploaded PCD file.');
+                redirect($backUrl);
+            }
+            $r = api_request('/v1/api-admin/pcds/import', 'POST', [
+                'payload' => $decoded,
+                'targetPcdId' => trim((string)($_POST['target_pcd_id'] ?? '')),
+                'replaceEntries' => isset($_POST['replace_entries']),
+            ], $token);
+            break;
+        case 'pcd_entries_import':
+            $raw = trim((string)($_POST['json_payload'] ?? ''));
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                flash('err', 'Corrupted JSON: syntax error in entries file.');
+                redirect($backUrl);
+            }
+            $pid = trim((string)($_POST['pcd_id'] ?? ''));
+            $r = api_request('/v1/api-admin/pcds/' . urlencode($pid) . '/entries/import', 'POST', [
+                'payload' => $decoded,
+                'replaceExisting' => isset($_POST['replace_existing']),
+            ], $token);
+            break;
+        case 'pcd_raw_save':
+            $pid = trim((string)($_POST['pcd_id'] ?? ''));
+            $r = api_request('/v1/api-admin/pcds/' . urlencode($pid) . '/raw', 'PUT', [
+                'raw' => (string)($_POST['raw_json'] ?? ''),
+            ], $token);
+            break;
+        // Account & Operator Requests
+        case 'account_profile_save':
+            $r = api_request('/v1/api-admin/account/profile', 'PUT', [
+                'displayName' => trim((string)($_POST['display_name'] ?? '')),
+                'email' => trim((string)($_POST['email'] ?? '')),
+                'prefs' => [
+                    'sessionNotifications' => isset($_POST['pref_session_notifs']),
+                    'showAdvancedTools' => isset($_POST['pref_adv_tools']),
+                ],
+            ], $token);
+            break;
+        case 'op_request_decide':
+            $r = api_request('/v1/api-admin/operator-requests/decide', 'POST', [
+                'requestId' => (string)($_POST['request_id'] ?? ''),
+                'decision' => (string)($_POST['decision'] ?? ''),
+            ], $token);
+            break;
+        case 'change_credentials':
+            $r = api_request('/v1/api-admin/credentials', 'POST', [
+                'currentPassword' => (string)($_POST['current_password'] ?? ''),
+                'newUsername' => trim((string)($_POST['new_username'] ?? '')),
+                'newPassword' => (string)($_POST['new_password'] ?? ''),
+            ], $token);
+            break;
+    }
+    if (($r['status'] ?? 0) === 401 && ($r['body']['error'] ?? '') === 'api_admin_session_invalid') {
+        $_SESSION = [];
+        flash('err', 'Session expired. Please log in again.');
+        redirect('/login');
+    }
+    if (($r['status'] ?? 0) >= 200 && ($r['status'] ?? 0) < 300) {
+        flash('ok', (string)($r['body']['message'] ?? 'Updated successfully.'));
+    } else {
+        flash('err', (string)($r['body']['message'] ?? $r['body']['error'] ?? 'Action failed.'));
+    }
+    redirect($backUrl);
+}
+
+// Fetch core summary for sidebar + topbar + active tab
+$sumRes = api_request('/v1/api-admin/summary', 'GET', null, $token);
+if (($sumRes['status'] ?? 0) === 401) {
+    $_SESSION = [];
+    flash('err', 'Session expired. Please sign in again.');
+    redirect('/login');
+}
+$sum = $sumRes['body'] ?? [];
+$stats = $sum['stats'] ?? ['ppi'=>0,'pcd'=>0,'entries'=>0,'pds'=>0,'spi'=>0,'portals'=>0];
+$freezes = $sum['freezes'] ?? ['PDS'=>false,'PCD'=>false,'PPI'=>false,'SPI'=>false];
+$settings = $sum['settings'] ?? [];
+$lists = $sum['lists'] ?? ['allowlist'=>[],'blocklist'=>[]];
+$servers = $sum['servers'] ?? [];
+$adminProfile = $sum['adminProfile'] ?? [];
+$worldSync = $settings['worldSync'] ?? ['enabled'=>false,'weather'=>'clear','timeOfDay'=>1000,'gamerules'=>[]];
+$pendingOpCount = (int)($sum['pendingOperatorRequests'] ?? 0);
+$recentActivity = $sum['recentActivity'] ?? [];
+$freezeCount = count(array_filter($freezes));
+$apiOnline = ($sumRes['status'] ?? 0) === 200;
+
+// Tab-specific fetches
+$portalsData = ['portals'=>[],'pairs'=>[],'portalsEnabled'=>true];
+if ($tab === 'portals') {
+    $pr = api_request('/v1/api-admin/portals/list', 'GET', null, $token);
+    $portalsData = $pr['body'] ?? $portalsData;
+}
+$messagesHistory = [];
+if ($tab === 'messages') {
+    $mr = api_request('/v1/api-admin/messages/history', 'GET', null, $token);
+    $messagesHistory = $mr['body']['messages'] ?? [];
+}
+$ppiList = [];
+$selectedPpi = null;
+if ($tab === 'ppi') {
+    $pr = api_request('/v1/api-admin/ppi/list' . ($q !== '' ? '?q=' . urlencode($q) : ''), 'GET', null, $token);
+    $ppiList = $pr['body']['ppis'] ?? [];
+    $selPpiId = (string)($_GET['player_id'] ?? '');
+    if ($selPpiId !== '') {
+        foreach ($ppiList as $row) if (($row['playerId'] ?? '') === $selPpiId) { $selectedPpi = $row; break; }
+    } elseif (!empty($ppiList)) {
+        $selectedPpi = $ppiList[0];
+    }
+}
+$pcdList = [];
+$selectedPcd = null;
+$selectedPcdDetail = null;
+$selectedPcdRaw = null;
+if ($tab === 'pcd') {
+    $pr = api_request('/v1/api-admin/pcd/list' . ($q !== '' ? '?q=' . urlencode($q) : ''), 'GET', null, $token);
+    $pcdList = $pr['body']['pcds'] ?? [];
+    $selPcdId = (string)($_GET['pcd_id'] ?? '');
+    if ($selPcdId !== '') {
+        foreach ($pcdList as $row) if (($row['pcdId'] ?? '') === $selPcdId) { $selectedPcd = $row; break; }
+    } elseif (!empty($pcdList)) {
+        $selectedPcd = $pcdList[0];
+    }
+    if ($selectedPcd && !empty($selectedPcd['pcdId'])) {
+        if (!empty($selectedPcd['ownerFbUsername'])) {
+            $dr = api_request('/v1/api-admin/pcd/inspect', 'POST', ['pcdId' => $selectedPcd['pcdId'], 'hostFbUsername' => $selectedPcd['ownerFbUsername']], $token);
+            if (($dr['status'] ?? 0) === 200) $selectedPcdDetail = $dr['body'];
+        }
+        $rr = api_request('/v1/api-admin/pcds/' . urlencode($selectedPcd['pcdId']) . '/raw', 'GET', null, $token);
+        if (($rr['status'] ?? 0) === 200) $selectedPcdRaw = $rr['body'];
+    }
+}
+$opRequests = [];
+if ($tab === 'account') {
+    $orr = api_request('/v1/api-admin/operator-requests', 'GET', null, $token);
+    $opRequests = $orr['body']['requests'] ?? [];
+}
+
+$pageMeta = [
+    'overview' => ['home', 'Overview', 'FutureBridge API — System status and management.', 'Search...'],
+    'database' => ['db', 'Database', 'Global policies, locks, freezes, reset operations and data tools.', 'Search database...'],
+    'spi'      => ['spi', 'SPI', 'Manage servers, providers, world sync and operator access.', 'Search servers, SPIs...'],
+    'portals'  => ['portals', 'Portals', 'Manage portal links, network flow, and inter-server transfers.', 'Search portals, pairs...'],
+    'messages' => ['messages', 'Messages', 'Send announcements and targeted messages to servers or players.', 'Search messages...'],
+    'ppi'      => ['ppi', 'PPI', 'Opted-in player profiles (Operator Management).', 'Search PPI (username or UUID)...'],
+    'pcd'      => ['pcd', 'PCD', 'Player Cloud Data (persistent player state, import/export & maintenance).', 'Search clouds (name, owner, UUID)...'],
+    'account'  => ['key', 'API Account', 'Manage your API credentials, access requests, and preferences.', 'Search account settings...'],
+][$tab];
+
 $flash = consume_flash();
 $onceSecret = $_SESSION['once_secret'] ?? null;
 unset($_SESSION['once_secret']);
 
-$ppiList = [];
-if ($tab === 'ppi') {
-    $pr = api_request('/v1/api-admin/ppi/list' . ($q !== '' ? '?q=' . urlencode($q) : ''), 'GET', null, $token);
-    $ppiList = $pr['body']['ppis'] ?? [];
-}
-$pcdList = [];
-if ($tab === 'pcd') {
-    $cr = api_request('/v1/api-admin/pcd/list' . ($q !== '' ? '?q=' . urlencode($q) : ''), 'GET', null, $token);
-    $pcdList = $cr['body']['pcds'] ?? [];
-}
-$portalData = ['portalsEnabled' => true, 'pairs' => [], 'portals' => []];
-if ($tab === 'portals') {
-    $po = api_request('/v1/api-admin/portals/list', 'GET', null, $token);
-    if ($po['status'] < 300 && is_array($po['body'])) $portalData = $po['body'];
-}
-$msgHistory = [];
-if ($tab === 'messages') {
-    $mh = api_request('/v1/api-admin/messages/history', 'GET', null, $token);
-    $msgHistory = $mh['body']['messages'] ?? [];
-}
+render_head($pageMeta[1]);
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FB Dashboard — <?= h(ucfirst($tab)) ?></title>
-  <link rel="stylesheet" href="/assets/styles.css">
-</head>
-<body>
-  <div class="dash-wrap">
-    <header class="topbar">
-      <nav class="nav-pill" aria-label="Primary">
-        <a href="/dashboard" class="nav-brand">
-          <img src="/assets/fb-logo.png" alt="FutureBridge">
-          <span class="brand-word" style="font-size:19px">FB<span class="beta">Beta</span></span>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand-box">
+      <img src="/assets/fb-logo.png" alt="FutureBridge">
+      <div>
+        <div class="brand-title">FB<sup>Beta</sup></div>
+        <div class="brand-sub">FutureBridge · API Dashboard</div>
+      </div>
+    </div>
+    <nav class="nav-list">
+      <?php
+      $navItems = [
+          'overview' => ['home', 'Overview', 0],
+          'database' => ['db', 'Database', 0],
+          'spi'      => ['spi', 'SPI', 0],
+          'portals'  => ['portals', 'Portals', 0],
+          'messages' => ['messages', 'Messages', 0],
+          'ppi'      => ['ppi', 'PPI', 0],
+          'pcd'      => ['pcd', 'PCD', 0],
+          'account'  => ['key', 'API Account', $pendingOpCount],
+      ];
+      foreach ($navItems as $key => [$iconName, $label, $badge]): ?>
+        <a class="nav-item<?= $tab === $key ? ' active' : '' ?>" href="/dashboard?tab=<?= h($key) ?>">
+          <?= ico($iconName) ?>
+          <span><?= h($label) ?></span>
+          <?php if ($badge > 0): ?><span class="nav-badge"><?= $badge ?></span><?php endif; ?>
         </a>
-        <a href="/dashboard?tab=db" class="nav-link <?= $tab === 'db' ? 'active' : '' ?>">Database</a>
-        <a href="/dashboard?tab=spi" class="nav-link <?= $tab === 'spi' ? 'active' : '' ?>">SPI</a>
-        <a href="/dashboard?tab=portals" class="nav-link <?= $tab === 'portals' ? 'active' : '' ?>">Portals</a>
-        <a href="/dashboard?tab=messages" class="nav-link <?= $tab === 'messages' ? 'active' : '' ?>">Messages</a>
-        <a href="/dashboard?tab=ppi" class="nav-link <?= $tab === 'ppi' ? 'active' : '' ?>">PPI</a>
-        <a href="/dashboard?tab=pcd" class="nav-link <?= $tab === 'pcd' ? 'active' : '' ?>">PCD</a>
-      </nav>
-      <a href="/dashboard?tab=account" class="account-pill <?= $tab === 'account' ? 'active' : '' ?>">API Account</a>
+      <?php endforeach; ?>
+    </nav>
+    <div class="sidebar-status">
+      <div class="flex items-center gap-1" style="font-weight:600;font-size:13px">
+        <span class="status-dot <?= $apiOnline ? 'dot-green' : 'dot-red' ?>"></span>
+        <span><?= $apiOnline ? 'API Online' : 'API Offline' ?></span>
+      </div>
+      <div class="dim small mt-1">v0.9.7</div>
+      <form method="post" action="/logout" class="mt-2">
+        <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+        <button type="submit" class="btn btn-ghost btn-sm w-full"><?= ico('logout') ?> Sign Out</button>
+      </form>
+    </div>
+  </aside>
+
+  <main class="main-area">
+    <header class="topbar">
+      <div class="page-head">
+        <div class="page-head-icon"><?= ico($pageMeta[0], 'ico ico-lg') ?></div>
+        <div>
+          <h1><?= h($pageMeta[1]) ?></h1>
+          <p><?= h($pageMeta[2]) ?></p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <form class="search-pill" method="get" action="/dashboard">
+          <input type="hidden" name="tab" value="<?= h($tab) ?>">
+          <?= ico('search') ?>
+          <input type="text" name="q" value="<?= h($q) ?>" placeholder="<?= h($pageMeta[3]) ?>">
+        </form>
+        <a class="icon-btn" href="/dashboard?tab=account&sub=access" title="Operator account requests">
+          <?= ico('bell') ?>
+          <?php if ($pendingOpCount > 0): ?><span class="notif-dot"></span><?php endif; ?>
+        </a>
+        <a class="icon-btn" href="/dashboard?tab=account" title="API Account">
+          <?= ico('user') ?>
+        </a>
+      </div>
     </header>
 
-    <?php if ($lockdownOn): ?><div class="flash err">LOCKDOWN MODE IS ACTIVE — all scopes frozen, onboarding cleared, player sync halted.</div><?php endif; ?>
-    <?php if ($panicOn): ?><div class="flash warn">PANIC MODE IS ACTIVE — non-operator connections are paused to protect Cloud integrity.</div><?php endif; ?>
-    <?php if ($flash): ?><div class="flash <?= h($flash['type']) ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
-    <?php if ($onceSecret): ?>
-      <div class="secret-box">
-        <strong><?= h($onceSecret['note']) ?></strong><br>
-        Target: <code><?= h($onceSecret['username']) ?></code> &nbsp;|&nbsp;
-        Secret / Code: <code><?= h($onceSecret['apiKey']) ?></code>
+    <?php if ($flash): ?>
+      <div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : ($flash['type'] === 'warn' ? 'warn' : 'err') ?>">
+        <span><?= h($flash['msg']) ?></span>
       </div>
     <?php endif; ?>
 
-    <section class="summary-box">
-      <h1>Summary</h1>
-      <div class="summary-groups">
-        <div class="pill-group">
-          <span class="pill-group-label">Servers</span>
-          <?php if (!$servers): ?><span class="stat-chip">None enrolled</span>
-          <?php else: foreach ($servers as $srv): $st = (string)($srv['status'] ?? 'offline'); ?>
-            <span class="stat-chip"><?= h($srv['serverName'] ?? $srv['serverId']) ?> &bull; <span class="dot <?= h($st) ?>"></span> <?= h(ucfirst(str_replace('_', ' ', $st))) ?></span>
-          <?php endforeach; endif; ?>
-        </div>
-        <div class="pill-group">
-          <span class="pill-group-label">DB</span>
-          <span class="stat-chip">SPIs &bull; <?= (int)($stats['spi'] ?? 0) ?></span>
-          <span class="stat-chip">PPIs &bull; <?= (int)($stats['ppi'] ?? 0) ?></span>
-          <span class="stat-chip">PCDs &bull; <?= (int)($stats['pcd'] ?? 0) ?></span>
-          <span class="stat-chip">PDS Stored &bull; <?= (int)($stats['pds'] ?? 0) ?></span>
-          <span class="stat-chip" title="Total stored Player Cloud Data chest entries">PCDC Entries &bull; <?= (int)($stats['entries'] ?? 0) ?></span>
-          <span class="stat-chip">Portals &bull; <?= (int)($stats['portals'] ?? 0) ?></span>
+    <?php if ($onceSecret): ?>
+      <div class="flash flash-warn" style="flex-direction:column;align-items:flex-start;gap:6px">
+        <strong>Save these one-time credentials now (not shown again):</strong>
+        <span class="mono"><?= h(json_encode($onceSecret, JSON_UNESCAPED_SLASHES)) ?></span>
+      </div>
+    <?php endif; ?>
+
+    <?php
+    // ==================== TAB 1: OVERVIEW ====================
+    if ($tab === 'overview'):
+    ?>
+      <div class="card mb-2">
+        <div class="card-header" style="margin-bottom:10px"><h2 class="card-title">System Summary</h2></div>
+        <div class="kpi-strip" style="margin-bottom:0">
+          <div class="kpi-card"><div class="kpi-icon"><?= ico('db','ico ico-lg') ?></div><div><div class="kpi-label">DB Scopes</div><div class="kpi-value">8</div></div></div>
+          <div class="kpi-card"><div class="kpi-icon"><?= ico('spi','ico ico-lg') ?></div><div><div class="kpi-label">SPIs</div><div class="kpi-value"><?= (int)$stats['spi'] ?></div></div></div>
+          <div class="kpi-card"><div class="kpi-icon"><?= ico('ppi','ico ico-lg') ?></div><div><div class="kpi-label">PPIs</div><div class="kpi-value"><?= (int)$stats['ppi'] ?></div></div></div>
+          <div class="kpi-card"><div class="kpi-icon"><?= ico('pcd','ico ico-lg') ?></div><div><div class="kpi-label">PCDs</div><div class="kpi-value"><?= (int)$stats['pcd'] ?></div></div></div>
+          <div class="kpi-card"><div class="kpi-icon"><?= ico('server','ico ico-lg') ?></div><div><div class="kpi-label">PDS Stored</div><div class="kpi-value"><?= (int)$stats['pds'] ?></div></div></div>
+          <div class="kpi-card"><div class="kpi-icon"><?= ico('code','ico ico-lg') ?></div><div><div class="kpi-label">PCDC Entries</div><div class="kpi-value"><?= (int)$stats['entries'] ?></div></div></div>
+          <div class="kpi-card"><div class="kpi-icon"><?= ico('portals','ico ico-lg') ?></div><div><div class="kpi-label">Portals</div><div class="kpi-value"><?= (int)$stats['portals'] ?></div></div></div>
         </div>
       </div>
-    </section>
 
-    <?php if ($tab === 'summary'): ?>
-      <div class="hero-card db"><h2>Database</h2><p>Global policies, Panic &amp; Lockdown modes, freezes, ID rotation, and resets</p><a href="/dashboard?tab=db" class="btn btn-lg">Open DB Dashboard</a></div>
-      <div class="hero-card ppi"><h2>PPI</h2><p>Browse and search all opted-in player profiles with quick management actions</p><a href="/dashboard?tab=ppi" class="btn btn-lg">Open PPI Dashboard</a></div>
-      <div class="hero-card pcd"><h2>PCD</h2><p>Browse and search opted-in clouds, reset PINs, manage entries, blocks, and members</p><a href="/dashboard?tab=pcd" class="btn btn-lg">Open PCD Dashboard</a></div>
-      <div class="hero-card spi"><h2>SPI &amp; Servers</h2><p>Server providers, MC versions, allow/block lists, manual approval, revoke, and auto-wake</p><a href="/dashboard?tab=spi" class="btn btn-lg">Open SPI Dashboard</a></div>
-
-    <?php elseif ($tab === 'db'): ?>
-      <div class="grid-2">
-        <div class="panel">
-          <h3>Global Policies &amp; Emergency Modes</h3>
-          <div class="form-stack">
-            <div class="inline-actions" style="justify-content:space-between">
-              <span><strong>Force Auto IF-Sync</strong><br><span class="muted">Manual /store &amp; /restore ops-only when ON.</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_force_sync"><input type="hidden" name="enabled" value="<?= $forceAuto ? '0' : '1' ?>"><button type="submit" title="Toggle whether non-operators can run manual /store and /restore" class="btn <?= $forceAuto ? 'btn-ok' : '' ?>"><?= $forceAuto ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
-            </div>
-            <div class="divider"></div>
-            <div class="inline-actions" style="justify-content:space-between">
-              <span><strong>Shared PCD Feature</strong><br><span class="muted">OFF kicks secondary members &amp; resets shared clouds.</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_shared_pcd"><input type="hidden" name="enabled" value="<?= $sharedPcdOn ? '0' : '1' ?>"><button type="submit" title="Enable/disable Shared Pool Clouds globally (OFF kicks all secondary members)" class="btn <?= $sharedPcdOn ? 'btn-ok' : 'btn-danger' ?>"><?= $sharedPcdOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
-            </div>
-            <div class="divider"></div>
-            <div class="inline-actions" style="justify-content:space-between">
-              <span><strong>Cross-Messaging</strong><br><span class="muted">Server-wide toggle for portal-linked chat &amp; death relay (default ON).</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_cross_msg"><input type="hidden" name="enabled" value="<?= $crossMsgOn ? '0' : '1' ?>"><button type="submit" title="Enable or disable cross-server chat across all linked servers" class="btn <?= $crossMsgOn ? 'btn-ok' : 'btn-danger' ?>"><?= $crossMsgOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
-            </div>
-            <div class="divider"></div>
-            <div class="inline-actions" style="justify-content:space-between">
-              <span><strong>Death-to-Home Respawn</strong><br><span class="muted">Send players who die on other servers to the single Home Server.</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_home_respawn"><input type="hidden" name="enabled" value="<?= $homeRespawnOn ? '0' : '1' ?>"><button type="submit" title="Enable or disable respawning dead players at the Home Server" class="btn <?= $homeRespawnOn ? 'btn-ok' : 'btn-danger' ?>"><?= $homeRespawnOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
-            </div>
-            <div class="divider"></div>
-            <div class="inline-actions" style="justify-content:space-between">
-              <span><strong>Game Difficulty (Synced)</strong><br><span class="muted">Enforced across all connected Bedrock servers.</span></span>
-              <form method="post" action="/dashboard?tab=db" class="inline-actions">
-                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="set_difficulty">
-                <select name="difficulty" style="width:130px;padding:5px 7px">
-                  <?php foreach (['peaceful', 'easy', 'normal', 'hard'] as $df): ?>
-                    <option value="<?= h($df) ?>" <?= $syncDifficulty === $df ? 'selected' : '' ?>><?= h(ucfirst($df)) ?></option>
-                  <?php endforeach; ?>
-                </select>
-                <button type="submit" class="btn" title="Sync game difficulty to all registered servers">Apply</button>
-              </form>
-            </div>
-            <div class="divider"></div>
-            <div class="inline-actions" style="justify-content:space-between">
-              <span><strong>Panic Mode</strong><br><span class="muted">API instability safety pause (ops stay connected).</span></span>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_panic"><input type="hidden" name="enabled" value="<?= $panicOn ? '0' : '1' ?>"><button type="submit" title="Pause non-operator connections during API instability" class="btn <?= $panicOn ? 'btn-ok' : 'btn-danger' ?>"><?= $panicOn ? 'Clear Panic' : 'Activate Panic' ?></button></form>
-            </div>
-            <div class="divider"></div>
-            <div>
-              <strong>Lockdown Mode</strong> <span class="muted">(Breach response: freezes ALL scopes &amp; halts sync.)</span>
-              <?php if ($lockdownOn): ?>
-                <form method="post" action="/dashboard?tab=db" class="inline-actions" style="margin-top:8px"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_lockdown"><input type="hidden" name="enabled" value="0"><input type="password" class="input" style="max-width:220px" name="confirm_password" required placeholder="API Password to lift"><button type="submit" class="btn btn-ok">Lift Lockdown</button></form>
-              <?php else: ?>
-                <form method="post" action="/dashboard?tab=db" style="margin-top:8px"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_lockdown"><input type="hidden" name="enabled" value="1"><button type="submit" class="btn btn-danger">Activate Lockdown Mode</button></form>
-              <?php endif; ?>
-            </div>
+      <div class="grid-main-side mb-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Servers</h2>
+            <a class="btn btn-sm btn-ghost" href="/dashboard?tab=spi">Manage Servers →</a>
+          </div>
+          <div class="stack" style="gap:10px">
+            <?php if (empty($servers)): ?>
+              <div class="muted small">No servers registered yet.</div>
+            <?php else: foreach ($servers as $srv):
+              $online = ($srv['status'] ?? '') === 'online';
+            ?>
+              <div class="server-row">
+                <div class="flex items-center gap-2">
+                  <?= ico('server') ?>
+                  <div>
+                    <div style="font-weight:650"><?= h($srv['serverName'] ?: $srv['serverId']) ?></div>
+                    <div class="flex items-center gap-1 mt-1">
+                      <?php if (!empty($srv['isHomeServer'])): ?><span class="badge badge-home">HOME</span><?php endif; ?>
+                      <span class="badge"><?= h($srv['serverId']) ?></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="flex items-center gap-1 small"><span class="status-dot <?= $online ? 'dot-green' : 'dot-gray' ?>"></span><?= h(ucfirst((string)$srv['status'])) ?></span>
+                  <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_wake"><input type="hidden" name="return_tab" value="overview"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm" title="Send wake trigger">▷</button></form>
+                </div>
+              </div>
+            <?php endforeach; endif; ?>
           </div>
         </div>
-        <div class="panel">
-          <h3>Global Freezes</h3>
-          <div class="form-stack">
-            <?php foreach (['PDS', 'PCD', 'PPI', 'SPI'] as $sc): $isFrz = !empty($freezes[$sc]); ?>
-              <div class="inline-actions" style="justify-content:space-between">
-                <span><strong><?= h($sc) ?></strong> &bull; <?= $isFrz ? '<span style="color:#ffcf66">FROZEN</span>' : 'Active' ?></span>
-                <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_freeze"><input type="hidden" name="scope" value="<?= h($sc) ?>"><input type="hidden" name="frozen" value="<?= $isFrz ? '0' : '1' ?>"><button type="submit" title="Freeze or unfreeze all <?= h($sc) ?> writes and resets" class="btn <?= $isFrz ? 'btn-ok' : 'btn-danger' ?>"><?= $isFrz ? 'Unfreeze' : 'Freeze' ?></button></form>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">System Controls</h2>
+            <a class="btn btn-sm btn-ghost" href="/dashboard?tab=database">View All →</a>
+          </div>
+          <div class="grid-2" style="gap:10px">
+            <a class="tile-btn" href="/dashboard?tab=database&sub=policies"><?= ico('bolt','ico ico-lg') ?><span>Policies</span></a>
+            <a class="tile-btn" href="/dashboard?tab=database&sub=freezes"><?= ico('snow','ico ico-lg') ?><span>Freezes</span></a>
+            <a class="tile-btn" href="/dashboard?tab=database&sub=resets"><?= ico('sliders','ico ico-lg') ?><span>Refactors</span></a>
+            <a class="tile-btn" href="/dashboard?tab=database&sub=resets"><?= ico('refresh','ico ico-lg') ?><span>Reset</span></a>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mb-2">
+        <div class="card-header" style="margin-bottom:10px"><h2 class="card-title">Quick Access</h2></div>
+        <div class="grid-4">
+          <a class="quick-link-card" href="/dashboard?tab=database"><div class="flex items-center gap-2"><?= ico('db') ?><div><div style="font-weight:600">Database</div><div class="dim small">Policies, locks, data</div></div></div><span>→</span></a>
+          <a class="quick-link-card" href="/dashboard?tab=spi"><div class="flex items-center gap-2"><?= ico('spi') ?><div><div style="font-weight:600">SPI &amp; Servers</div><div class="dim small">Providers, allowlists</div></div></div><span>→</span></a>
+          <a class="quick-link-card" href="/dashboard?tab=portals"><div class="flex items-center gap-2"><?= ico('portals') ?><div><div style="font-weight:600">Portals</div><div class="dim small">Links, flow, pairs</div></div></div><span>→</span></a>
+          <a class="quick-link-card" href="/dashboard?tab=pcd"><div class="flex items-center gap-2"><?= ico('ppi') ?><div><div style="font-weight:600">Player Data</div><div class="dim small">PPI &amp; PCD tools</div></div></div><span>→</span></a>
+        </div>
+      </div>
+
+      <div class="grid-main-side">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Recent Activity</h2><span class="badge">Audit</span></div>
+          <?php if (empty($recentActivity)): ?>
+            <div class="muted small">No recent audit events recorded yet.</div>
+          <?php else: foreach ($recentActivity as $ev): ?>
+            <div class="activity-row">
+              <div class="flex items-center gap-2">
+                <span class="status-dot <?= in_array(($ev['outcome'] ?? ''), ['denied','error'], true) ? 'dot-red' : 'dot-green' ?>"></span>
+                <span><strong><?= h($ev['eventType']) ?></strong> <span class="muted"><?= h($ev['outcome'] ?? '') ?></span><?php if (!empty($ev['serverId'])): ?> <span class="badge"><?= h($ev['serverId']) ?></span><?php endif; ?></span>
+              </div>
+              <span class="dim small"><?= h(fmt_date($ev['createdAt'] ?? null)) ?></span>
+            </div>
+          <?php endforeach; endif; ?>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">System Health</h2></div>
+          <div class="health-banner<?= (!empty($settings['panicMode']) || !empty($settings['lockdownMode'])) ? ' warn' : '' ?>">
+            <?= ico('check') ?>
+            <span><?php
+              if (!empty($settings['lockdownMode'])) echo 'LOCKDOWN MODE ACTIVE';
+              elseif (!empty($settings['panicMode'])) echo 'PANIC MODE ACTIVE';
+              else echo 'All systems operational';
+            ?></span>
+          </div>
+          <div class="grid-2 mt-2" style="gap:10px">
+            <div><div class="dim small">API Uptime</div><div style="font-weight:650"><?= h(fmt_uptime((int)($sum['uptimeSeconds'] ?? 0))) ?></div></div>
+            <div><div class="dim small">Database</div><div class="flex items-center gap-1" style="font-weight:650"><span class="status-dot dot-green"></span>Online</div></div>
+            <div><div class="dim small">Last PDS Save</div><div style="font-weight:650" class="small"><?= h(fmt_date($sum['lastPdsSaveAt'] ?? null)) ?></div></div>
+            <div><div class="dim small">Difficulty</div><div style="font-weight:650"><?= h(strtoupper((string)($settings['difficulty'] ?? 'normal'))) ?></div></div>
+          </div>
+        </div>
+      </div>
+
+    <?php
+    // ==================== TAB 2: DATABASE ====================
+    elseif ($tab === 'database'):
+      $sub = $sub ?: 'policies';
+      $totalRecords = (int)$stats['spi'] + (int)$stats['ppi'] + (int)$stats['pcd'] + (int)$stats['pds'] + (int)$stats['entries'] + (int)$stats['portals'];
+    ?>
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('db','ico ico-lg') ?></div><div><div class="kpi-label">Tables</div><div class="kpi-value">8</div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('spi','ico ico-lg') ?></div><div><div class="kpi-label">Records</div><div class="kpi-value"><?= $totalRecords ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('lock','ico ico-lg') ?></div><div><div class="kpi-label">Locks</div><div class="kpi-value"><?= !empty($settings['lockdownMode']) ? 1 : 0 ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('snow','ico ico-lg') ?></div><div><div class="kpi-label">Freezes</div><div class="kpi-value"><?= $freezeCount ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('refresh','ico ico-lg') ?></div><div><div class="kpi-label">World Sync</div><div class="kpi-value sm <?= !empty($worldSync['enabled']) ? 'ok' : '' ?>"><?= !empty($worldSync['enabled']) ? 'ON' : 'OFF' ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('shield','ico ico-lg') ?></div><div><div class="kpi-label">Health</div><div class="kpi-value sm ok">● Healthy</div></div></div>
+      </div>
+
+      <div class="subtabs">
+        <?php foreach (['policies'=>'Policies & Modes','freezes'=>'Freezes','resets'=>'Resets & Refactor','datatools'=>'World Sync & Tools'] as $sk => $sl): ?>
+          <a class="subtab<?= $sub === $sk ? ' active' : '' ?>" href="/dashboard?tab=database&sub=<?= $sk ?>"><?= h($sl) ?></a>
+        <?php endforeach; ?>
+      </div>
+
+      <div class="grid-main-side">
+        <div class="card">
+          <div class="card-header"><div class="card-title-wrap"><?= ico('sliders') ?><h2 class="card-title">Global Policies &amp; Emergency Modes</h2></div></div>
+          <?php
+          $policyRows = [
+              ['toggle_force_auto', 'forceAutoIfSync', 'Force Auto IF-Sync', 'Manual /store & /restore ops-only when ON.'],
+              ['toggle_shared_pcd', 'sharedPcdEnabled', 'Shared PCD Feature', 'OFF kicks secondary members & resets shared clouds.'],
+              ['toggle_cross_msg', 'crossMessagingEnabled', 'Cross-Messaging', 'Server-wide toggle for portal-linked chat & death relay.'],
+              ['toggle_home_respawn', 'homeRespawnEnabled', 'Death-to-Home Respawn', 'Send players who die on other servers to the single Home Server.'],
+          ];
+          foreach ($policyRows as [$actionName, $key, $title, $desc]):
+            $on = ($settings[$key] ?? true) !== false;
+          ?>
+            <div class="policy-row">
+              <div><div class="policy-title"><?= h($title) ?></div><div class="policy-sub"><?= h($desc) ?></div></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="database">
+                <input type="hidden" name="action" value="<?= h($actionName) ?>">
+                <input type="hidden" name="enabled" value="<?= $on ? '0' : '1' ?>">
+                <button type="submit" class="toggle-btn<?= $on ? ' on' : '' ?>" title="Toggle <?= h($title) ?>"></button>
+              </form>
+            </div>
+          <?php endforeach; ?>
+
+          <div class="policy-row">
+            <div><div class="policy-title">Game Difficulty (Synced)</div><div class="policy-sub">Enforced across all connected Bedrock servers.</div></div>
+            <form method="post" action="/dashboard" class="flex items-center gap-1">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="action" value="set_difficulty">
+              <select name="difficulty" style="width:125px">
+                <?php foreach (['peaceful','easy','normal','hard'] as $d): ?>
+                  <option value="<?= $d ?>"<?= ($settings['difficulty'] ?? 'normal') === $d ? ' selected' : '' ?>><?= ucfirst($d) ?></option>
+                <?php endforeach; ?>
+              </select>
+              <button class="btn btn-sm" type="submit">Apply</button>
+            </form>
+          </div>
+
+          <div class="policy-row">
+            <div><div class="policy-title">Panic Mode</div><div class="policy-sub">API instability safety pause (operators stay connected).</div></div>
+            <form method="post" action="/dashboard">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="action" value="toggle_panic">
+              <input type="hidden" name="enabled" value="<?= !empty($settings['panicMode']) ? '0' : '1' ?>">
+              <button class="btn btn-sm btn-danger" type="submit"><?= !empty($settings['panicMode']) ? 'Disable Panic' : 'Activate Panic' ?></button>
+            </form>
+          </div>
+
+          <div class="policy-row">
+            <div><div class="policy-title">Lockdown Mode</div><div class="policy-sub">Breach response: freezes ALL scopes &amp; halts sync.</div></div>
+            <form method="post" action="/dashboard" class="flex items-center gap-1">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="action" value="toggle_lockdown">
+              <input type="hidden" name="enabled" value="<?= !empty($settings['lockdownMode']) ? '0' : '1' ?>">
+              <?php if (!empty($settings['lockdownMode'])): ?><input type="password" name="confirm_password" placeholder="API Password" required style="width:130px"><?php endif; ?>
+              <button class="btn btn-sm btn-danger" type="submit"><?= !empty($settings['lockdownMode']) ? 'Lift Lockdown' : 'Activate Lockdown' ?></button>
+            </form>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="card">
+            <div class="card-header"><div class="card-title-wrap"><?= ico('snow') ?><h2 class="card-title">Global Freezes</h2></div></div>
+            <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): $fr = !empty($freezes[$sc]); ?>
+              <div class="policy-row">
+                <div class="flex items-center gap-2"><strong><?= $sc ?></strong><span class="small muted"><span class="status-dot <?= $fr ? 'dot-red' : 'dot-green' ?>"></span> <?= $fr ? 'Frozen' : 'Active' ?></span></div>
+                <form method="post" action="/dashboard">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                  <input type="hidden" name="return_tab" value="database">
+                  <input type="hidden" name="action" value="toggle_freeze">
+                  <input type="hidden" name="scope" value="<?= $sc ?>">
+                  <input type="hidden" name="frozen" value="<?= $fr ? '0' : '1' ?>">
+                  <button class="btn btn-sm btn-danger" type="submit"><?= ico('snow') ?> <?= $fr ? 'Unfreeze' : 'Freeze' ?></button>
+                </form>
               </div>
             <?php endforeach; ?>
           </div>
-          <div class="divider"></div>
-          <h3>Refactor IDs</h3>
-          <div class="inline-actions">
-            <?php foreach (['PDS', 'PCD', 'PPI', 'SPI'] as $sc): ?>
-              <form method="post" action="/dashboard?tab=db"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="db_refactor"><input type="hidden" name="scope" value="<?= h($sc) ?>"><button type="submit" title="Regenerate opaque UUIDs for all <?= h($sc) ?> records (unfreeze first)" class="btn">Refactor <?= h($sc) ?></button></form>
-            <?php endforeach; ?>
-          </div>
-        </div>
-      </div>
-      <div class="panel">
-        <h3>Reset / Wipe Data (Requires API Password)</h3>
-        <form method="post" action="/dashboard?tab=db" class="inline-actions">
-          <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="db_reset">
-          <select name="reset_action" style="max-width:280px" required><option value="pds">Wipe PDS Snapshots</option><option value="pcd">Wipe PCDs &amp; Entries</option><option value="ppi">Wipe PPIs</option><option value="spi">Wipe SPI Servers</option><option value="factory">Factory Reset DB (IRREVERSIBLE)</option></select>
-          <input type="password" class="input" style="max-width:240px" name="confirm_password" required placeholder="Re-enter API Password">
-          <button type="submit" class="btn btn-danger">Execute Reset</button>
-        </form>
-      </div>
 
-    <?php elseif ($tab === 'spi'): ?>
-      <div class="panel">
-        <div class="inline-actions" style="justify-content:space-between">
-          <div>
-            <strong>Home-Only Direct Join Lock</strong><br>
-            <span class="muted">When ON (default), non-operators trying to manually join a non-home server without a portal/CTP transfer are kicked back to the Home Server.</span>
-          </div>
-          <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_home_join_only"><input type="hidden" name="enabled" value="<?= $homeJoinOnlyOn ? '0' : '1' ?>"><button type="submit" title="Require players to enter through the Home Server (prevents positional cheating)" class="btn <?= $homeJoinOnlyOn ? 'btn-ok' : 'btn-danger' ?>"><?= $homeJoinOnlyOn ? 'ON — Turn Off' : 'OFF — Turn On' ?></button></form>
-        </div>
-      </div>
-      <div class="panel">
-        <h2>Enrolled &amp; Pending Servers</h2>
-        <table>
-          <thead><tr><th>Server</th><th>Status</th><th>Provider / MC</th><th>Endpoint</th><th>Actions</th></tr></thead>
-          <tbody>
-            <?php foreach ($servers as $srv): $sid = (string)$srv['serverId']; $st = (string)($srv['status'] ?? 'offline'); ?>
-            <tr>
-              <td><strong><?= h($srv['serverName'] ?? $sid) ?></strong><?= !empty($srv['isHomeServer']) ? ' <span class="stat-chip" style="color:#b8ffe0;padding:2px 6px">HOME</span>' : '' ?><br><code><?= h($sid) ?></code></td>
-              <td><span class="dot <?= h($st) ?>"></span> <?= h(ucfirst(str_replace('_', ' ', $st))) ?></td>
-              <td>
-                <form method="post" action="/dashboard?tab=spi" class="inline-actions">
-                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="set_meta">
-                  <input class="input" style="width:110px;padding:5px 7px" name="server_provider" value="<?= h($srv['serverProvider'] ?? '') ?>" placeholder="Provider">
-                  <input class="input" style="width:85px;padding:5px 7px" name="mc_version" value="<?= h($srv['mcVersion'] ?? '') ?>" placeholder="MC ver">
-                  <button type="submit" class="btn" style="padding:5px 9px">Save</button>
+          <div class="card">
+            <div class="card-header"><div class="card-title-wrap"><?= ico('code') ?><h2 class="card-title">Refactor IDs</h2></div></div>
+            <div class="flex wrap gap-1">
+              <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): ?>
+                <form method="post" action="/dashboard" data-confirm="Refactor all <?= $sc ?> IDs? Connected players may need to rejoin.">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                  <input type="hidden" name="return_tab" value="database">
+                  <input type="hidden" name="action" value="refactor_scope">
+                  <input type="hidden" name="scope" value="<?= $sc ?>">
+                  <button class="btn btn-sm" type="submit"><?= ico('refresh') ?> Refactor <?= $sc ?></button>
                 </form>
-              </td>
-              <td>
-                <form method="post" action="/dashboard?tab=spi" class="inline-actions">
-                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="set_endpoint">
-                  <input class="input" style="width:120px;padding:5px 7px" name="transfer_host" value="<?= h($srv['transferHost'] ?? '') ?>" placeholder="host">
-                  <input class="input" style="width:68px;padding:5px 7px" type="number" name="transfer_port" value="<?= h($srv['transferPort'] ?? 19132) ?>">
-                  <button type="submit" class="btn" style="padding:5px 9px">Save</button>
-                </form>
-              </td>
-              <td>
-                <div class="inline-actions">
-                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="wake"><button type="submit" title="Mark server starting and trigger wake webhook if configured" class="btn btn-ok" style="padding:5px 9px">Wake</button></form>
-                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="sleep"><button type="submit" title="Set server offline (simulated sleep or power hook)" class="btn" style="padding:5px 9px">Sleep</button></form>
-                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="<?= !empty($srv['isHomeServer']) ? 'unset_home' : 'set_home' ?>"><button type="submit" title="<?= !empty($srv['isHomeServer']) ? 'Unset as the Home Server' : 'Set as the single Home Server (death respawn target)' ?>" class="btn <?= !empty($srv['isHomeServer']) ? 'btn-ok' : '' ?>" style="padding:5px 9px"><?= !empty($srv['isHomeServer']) ? 'Unset Home' : 'Set Home' ?></button></form>
-                  <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_action"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><input type="hidden" name="spi_op" value="revoke"><button type="submit" title="Revoke API token — forces re-setup and rejoins all online players" class="btn btn-danger" style="padding:5px 9px">Revoke</button></form>
-                </div>
-              </td>
-            </tr>
-            <?php endforeach; ?>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="grid-2">
-        <div class="panel">
-          <h3>Manually Create SPI (Operator Approval Required)</h3>
-          <p class="muted">Creates a <code>pending_approval</code> entry and outputs a one-time code the operator confirms in-game via <code>/futurebridge:setup</code>.</p>
-          <form method="post" action="/dashboard?tab=spi" class="form-stack">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_create">
-            <input class="input" name="server_id" required placeholder="Server ID (e.g. SkySMP)">
-            <input class="input" name="display_name" required placeholder="Display Name">
-            <div class="inline-actions">
-              <input class="input" name="server_provider" placeholder="Provider (exaroton, pterodactyl, self-hosted)">
-              <input class="input" name="mc_version" placeholder="MC Version (e.g. 1.26.71.1)">
+              <?php endforeach; ?>
             </div>
-            <div class="inline-actions">
-              <input class="input" name="transfer_host" placeholder="Transfer Host (optional)">
-              <input class="input" type="number" name="transfer_port" placeholder="Port (19132)">
-            </div>
-            <button type="submit" class="btn btn-ok">Create Pending SPI</button>
-          </form>
-        </div>
-
-        <div class="panel">
-          <h3>Allowlist &amp; Blocklist</h3>
-          <div class="inline-actions" style="justify-content:space-between;margin-bottom:10px">
-            <span><strong>Allowlist Mode:</strong> <?= $allowlistOn ? 'ENABLED' : 'Disabled' ?></span>
-            <form method="post" action="/dashboard?tab=spi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="toggle_allowlist_mode"><input type="hidden" name="enabled" value="<?= $allowlistOn ? '0' : '1' ?>"><button type="submit" class="btn"><?= $allowlistOn ? 'Disable Allowlist' : 'Enable Allowlist' ?></button></form>
           </div>
-          <p class="muted">Mutually exclusive: blocking a server removes it from the allowlist and revokes any active access; allowing removes it from the blocklist.</p>
-          <form method="post" action="/dashboard?tab=spi" class="inline-actions" style="margin-bottom:10px">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_list">
-            <input class="input" style="max-width:200px" name="server_id" required placeholder="Server ID">
-            <button type="submit" name="list_op" value="allow_add" class="btn btn-ok">+ Allow</button>
-            <button type="submit" name="list_op" value="block_add" class="btn btn-danger">+ Block</button>
-          </form>
-          <p class="muted"><strong>Allowed:</strong> <?php if (!$lists['allowlist']): ?>none<?php else: foreach ($lists['allowlist'] as $s): ?>
-            <form method="post" action="/dashboard?tab=spi" style="display:inline"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_list"><input type="hidden" name="list_op" value="allow_remove"><input type="hidden" name="server_id" value="<?= h($s) ?>"><button class="stat-chip" style="cursor:pointer;color:#b8ffe0"><?= h($s) ?> &times;</button></form>
-          <?php endforeach; endif; ?></p>
-          <p class="muted"><strong>Blocked:</strong> <?php if (!$lists['blocklist']): ?>none<?php else: foreach ($lists['blocklist'] as $s): ?>
-            <form method="post" action="/dashboard?tab=spi" style="display:inline"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_list"><input type="hidden" name="list_op" value="block_remove"><input type="hidden" name="server_id" value="<?= h($s) ?>"><button class="stat-chip" style="cursor:pointer;color:#ffb4b4"><?= h($s) ?> &times;</button></form>
-          <?php endforeach; endif; ?></p>
+
+          <div class="card">
+            <div class="card-header"><div class="card-title-wrap"><?= ico('db') ?><h2 class="card-title">Reset / Wipe Data</h2></div><span class="badge"><?= ico('lock') ?> Requires API Password</span></div>
+            <form method="post" action="/dashboard" data-confirm="This reset operation is irreversible. Continue?">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="action" value="reset_db">
+              <div class="field"><select name="target">
+                <option value="pds">Wipe PDS Snapshots</option>
+                <option value="pcd">Wipe PCDs &amp; Entries</option>
+                <option value="ppi">Wipe PPIs</option>
+                <option value="spi">Wipe SPIs</option>
+                <option value="factory">Factory Reset Entire DB</option>
+              </select></div>
+              <div class="flex gap-1">
+                <input type="password" name="confirm_password" placeholder="Re-enter API Password" required>
+                <button class="btn btn-danger" type="submit"><?= ico('trash') ?> Execute Reset</button>
+              </div>
+            </form>
+          </div>
         </div>
       </div>
 
-    <?php elseif ($tab === 'portals'):
-      $pOn = ($portalData['portalsEnabled'] ?? true) !== false;
-      $pairs = $portalData['pairs'] ?? [];
-      $portals = $portalData['portals'] ?? [];
+    <?php
+    // ==================== TAB 3: SPI ====================
+    elseif ($tab === 'spi'):
+      $sub = $sub ?: 'servers';
     ?>
-      <div class="panel">
-        <div class="inline-actions" style="justify-content:space-between">
-          <div>
-            <h2 style="margin:0">Portals Network &amp; Flow Control</h2>
-            <span class="muted">Manage portal links, pause server-to-server traffic, or revoke connections (Web dashboard exclusive).</span>
-          </div>
-          <form method="post" action="/dashboard?tab=portals">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action">
-            <input type="hidden" name="portal_op" value="toggle_global"><input type="hidden" name="enabled" value="<?= $pOn ? '0' : '1' ?>">
-            <button type="submit" class="btn <?= $pOn ? 'btn-ok' : 'btn-danger' ?>" title="Global kill-switch for all portal travel"><?= $pOn ? 'Network ON — Pause All' : 'Network PAUSED — Resume' ?></button>
-          </form>
-        </div>
-      </div>
-      <div class="panel">
-        <h3>Connection Pairs (Network Flow)</h3>
-        <table>
-          <thead><tr><th>Pair</th><th>Portals</th><th>Color</th><th>Flow Status</th><th>Actions</th></tr></thead>
-          <tbody>
-            <?php if (!$pairs): ?><tr><td colspan="5" class="muted">No portal pairs registered yet.</td></tr>
-            <?php else: foreach ($pairs as $pr): ?>
-              <tr>
-                <td><code><?= h($pr['pairKey']) ?></code></td>
-                <td><?= (int)$pr['activeCount'] ?> / <?= (int)$pr['count'] ?> active</td>
-                <td><?= h($pr['colorKey']) ?></td>
-                <td><?= !empty($pr['blocked']) ? '<strong style="color:#ff9b9b">BLOCKED</strong>' : '<strong style="color:#b8ffe0">Allowing</strong>' ?></td>
-                <td>
-                  <div class="inline-actions">
-                    <form method="post" action="/dashboard?tab=portals"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_pair_block"><input type="hidden" name="pair_key" value="<?= h($pr['pairKey']) ?>"><button class="btn" style="padding:4px 9px" title="Block or allow player travel between these two servers"><?= !empty($pr['blocked']) ? 'Allow Flow' : 'Block Flow' ?></button></form>
-                    <form method="post" action="/dashboard?tab=portals" onsubmit="return confirm('Revoke and delete all portals in pair <?= h(addslashes($pr['pairKey'])) ?>?');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="revoke_pair"><input type="hidden" name="pair_key" value="<?= h($pr['pairKey']) ?>"><button class="btn btn-danger" style="padding:4px 9px" title="Revoke and remove both sides of this portal link">Revoke Pair</button></form>
-                  </div>
-                </td>
-              </tr>
-            <?php endforeach; endif; ?>
-          </tbody>
-        </table>
-      </div>
-      <div class="panel">
-        <h3>Registered Portals (<?= count($portals) ?>)</h3>
-        <table>
-          <thead><tr><th>Server &rarr; Target</th><th>Coords / Axis</th><th>State</th><th>Actions</th></tr></thead>
-          <tbody>
-            <?php if (!$portals): ?><tr><td colspan="4" class="muted">No portals created yet.</td></tr>
-            <?php else: foreach ($portals as $po): ?>
-              <tr>
-                <td><strong><?= h($po['serverId']) ?></strong> &rarr; <strong><?= h($po['targetServerId'] ?? '—') ?></strong><br><span class="muted"><?= h($po['dimensionId']) ?></span></td>
-                <td><code><?= (int)$po['originX'] ?>, <?= (int)$po['originY'] ?>, <?= (int)$po['originZ'] ?></code> (<?= h($po['axis']) ?>)</td>
-                <td><?= !empty($po['active']) ? (!empty($po['flowBlocked']) ? '<span style="color:#ffcf66">Paused by Flow</span>' : '<strong style="color:#b8ffe0">Active</strong>') : '<span class="muted">Inactive</span>' ?></td>
-                <td>
-                  <div class="inline-actions">
-                    <form method="post" action="/dashboard?tab=portals"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_active"><input type="hidden" name="portal_id" value="<?= h($po['portalId']) ?>"><button class="btn" style="padding:4px 9px"><?= !empty($po['active']) ? 'Disable' : 'Enable' ?></button></form>
-                    <form method="post" action="/dashboard?tab=portals" onsubmit="return confirm('Delete this portal record?');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="delete"><input type="hidden" name="portal_id" value="<?= h($po['portalId']) ?>"><button class="btn btn-danger" style="padding:4px 9px">Delete</button></form>
-                  </div>
-                </td>
-              </tr>
-            <?php endforeach; endif; ?>
-          </tbody>
-        </table>
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('server','ico ico-lg') ?></div><div><div class="kpi-label">Servers</div><div class="kpi-value"><?= count($servers) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('code','ico ico-lg') ?></div><div><div class="kpi-label">Pending SPI</div><div class="kpi-value"><?= count(array_filter($servers, fn($s)=>($s['status']??'')==='pending_approval')) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('shield','ico ico-lg') ?></div><div><div class="kpi-label">Allowlist</div><div class="kpi-value"><?= count($lists['allowlist'] ?? []) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('lock','ico ico-lg') ?></div><div><div class="kpi-label">Blocklist</div><div class="kpi-value"><?= count($lists['blocklist'] ?? []) ?></div></div></div>
       </div>
 
-    <?php elseif ($tab === 'messages'): ?>
-      <div class="grid-2">
-        <div class="panel">
-          <h3>Message Board (Web Exclusive)</h3>
-          <p class="muted">Send a <strong>Global</strong> broadcast to all servers, a <strong>Local</strong> announcement to one server, or a <strong>Private</strong> message to one player.</p>
-          <form method="post" action="/dashboard?tab=messages" class="form-stack">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="send_board_message">
-            <label>Scope
-              <select name="scope" id="msgScope" onchange="document.getElementById('srvRow').style.display=this.value==='local'?'block':'none';document.getElementById('plrRow').style.display=this.value==='private'?'block':'none';">
-                <option value="global">Global (All Registered Servers)</option>
-                <option value="local">Local (Single Server)</option>
-                <option value="private">Private (Specific Player)</option>
-              </select>
-            </label>
-            <div id="srvRow" style="display:none">
-              <label>Target Server
-                <select name="target_server_id">
-                  <?php foreach ($servers as $srv): ?>
-                    <option value="<?= h($srv['serverId']) ?>"><?= h($srv['serverName'] ?? $srv['serverId']) ?> (<?= h($srv['serverId']) ?>)</option>
+      <div class="subtabs">
+        <a class="subtab<?= $sub === 'servers' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=servers">Servers</a>
+        <a class="subtab<?= $sub === 'lists' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=lists">Allowlist &amp; Blocklist</a>
+        <a class="subtab<?= $sub === 'worldsync' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=worldsync">World Sync</a>
+      </div>
+
+      <div class="grid-main-side">
+        <div class="stack">
+          <?php if ($sub === 'lists'): ?>
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">Allowlist &amp; Blocklist</h2>
+                <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="toggle_allowlist"><input type="hidden" name="enabled" value="<?= !empty($settings['allowlistEnabled']) ? '0' : '1' ?>"><button class="toggle-btn<?= !empty($settings['allowlistEnabled']) ? ' on' : '' ?>"></button></form>
+              </div>
+              <div class="grid-2">
+                <div>
+                  <h3 class="small muted mt-0">ALLOWLIST</h3>
+                  <?php foreach (($lists['allowlist'] ?? []) as $sid): ?>
+                    <div class="policy-row"><span class="mono"><?= h($sid) ?></span><form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="list_mutate"><input type="hidden" name="list" value="allowlist"><input type="hidden" name="op" value="remove"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><button class="btn btn-sm btn-danger">Remove</button></form></div>
                   <?php endforeach; ?>
-                </select>
-              </label>
+                  <form method="post" action="/dashboard" class="flex gap-1 mt-2"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="list_mutate"><input type="hidden" name="list" value="allowlist"><input type="hidden" name="op" value="add"><input type="text" name="server_id" placeholder="server_id" required><button class="btn btn-sm btn-primary">Add</button></form>
+                </div>
+                <div>
+                  <h3 class="small muted mt-0">BLOCKLIST</h3>
+                  <?php foreach (($lists['blocklist'] ?? []) as $sid): ?>
+                    <div class="policy-row"><span class="mono"><?= h($sid) ?></span><form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="list_mutate"><input type="hidden" name="list" value="blocklist"><input type="hidden" name="op" value="remove"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><button class="btn btn-sm">Unblock</button></form></div>
+                  <?php endforeach; ?>
+                  <form method="post" action="/dashboard" class="flex gap-1 mt-2"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="list_mutate"><input type="hidden" name="list" value="blocklist"><input type="hidden" name="op" value="add"><input type="text" name="server_id" placeholder="server_id" required><button class="btn btn-sm btn-danger">Block</button></form>
+                </div>
+              </div>
             </div>
-            <div id="plrRow" style="display:none">
-              <label>Target Player (FB Username or Player ID UUID)
-                <input class="input" name="target_player" placeholder="SlimeDonut or UUID">
-              </label>
-            </div>
-            <input class="input" name="title" placeholder="Optional prefix/title (e.g. Maintenance)">
-            <textarea class="input" name="message" rows="3" required maxlength="280" placeholder="Type your message (max 280 chars)..."></textarea>
-            <button type="submit" class="btn btn-ok" title="Send message via FutureBridge chat relay">Send Message</button>
-          </form>
-        </div>
-        <div class="panel">
-          <h3>Recent Messages Sent</h3>
-          <?php if (!$msgHistory): ?><p class="muted">No messages sent from this session yet.</p>
-          <?php else: foreach ($msgHistory as $mh): ?>
-            <div style="padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.08)">
-              <strong>[<?= h(strtoupper((string)($mh['scope'] ?? 'global'))) ?>]</strong>
-              <?php if (!empty($mh['title'])): ?><span><?= h($mh['title']) ?> &mdash; </span><?php endif; ?>
-              <span class="muted"><?= h($mh['targetServerId'] === '*' ? 'All servers' : (string)$mh['targetServerId']) ?></span><br>
-              <?= h($mh['message'] ?? '') ?>
-            </div>
-          <?php endforeach; endif; ?>
-        </div>
-      </div>
-
-    <?php elseif ($tab === 'ppi'): ?>
-      <div class="panel">
-        <div class="inline-actions" style="justify-content:space-between;margin-bottom:12px">
-          <div>
-            <h2 style="margin:0">Opted-In Player Profiles (PPI)</h2>
-            <span class="muted">Shows only players who enabled <strong>Allow Operator Management</strong> in <code>My Profile</code>.</span>
-          </div>
-          <form method="get" action="/dashboard" class="inline-actions">
-            <input type="hidden" name="tab" value="ppi">
-            <input class="input" style="width:240px" name="q" value="<?= h($q) ?>" placeholder="Search FB username or UUID">
-            <button type="submit" class="btn">Search</button>
-          </form>
-        </div>
-        <table>
-          <thead><tr><th>FB Username</th><th>Player ID</th><th>Status</th><th>Auto Sync</th><th>Export</th><th>Actions</th></tr></thead>
-          <tbody>
-            <?php if (!$ppiList): ?><tr><td colspan="6" class="muted">No opted-in profiles match your search.</td></tr>
-            <?php else: foreach ($ppiList as $u): $pid = (string)$u['playerId']; ?>
-              <tr>
-                <td><strong><?= h($u['fbUsername'] ?? 'Unset') ?></strong></td>
-                <td><code><?= h($pid) ?></code></td>
-                <td><?= h($u['status'] ?? '') ?> <?= !empty($u['frozen']) ? '&bull; <strong style="color:#ffcf66">FROZEN</strong>' : '' ?></td>
-                <td><?= !empty($u['autoIfSync']) ? 'On' : 'Off' ?></td>
-                <td><?= !empty($u['hasActiveExport']) ? '<strong style="color:#b8ffe0">Active</strong>' : '<span class="muted">None</span>' ?></td>
-                <td>
-                  <div class="inline-actions">
-                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="toggle_freeze"><button class="btn" style="padding:4px 9px" title="Freeze or unfreeze this player profile"><?= !empty($u['frozen']) ? 'Unfreeze' : 'Freeze' ?></button></form>
-                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="refactor_id"><button class="btn" style="padding:4px 9px" title="Regenerate this player's opaque UUID (forces single-player rejoin)">Refactor ID</button></form>
-                    <form method="post" action="/dashboard?tab=ppi" onsubmit="return confirm('Delete all privacy exports for <?= h(addslashes((string)($u['fbUsername'] ?? $pid))) ?>? Active export links will stop working immediately.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_export"><button class="btn" style="padding:4px 9px" title="Delete active privacy export link(s) for this player">Delete Export</button></form>
-                    <form method="post" action="/dashboard?tab=ppi"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_grace"><button class="btn" style="padding:4px 9px" title="Schedule account deletion with a 24-hour cancellation window">Delete (24h)</button></form>
-                    <form method="post" action="/dashboard?tab=ppi" onsubmit="return confirm('WARNING: Immediately and permanently delete this PPI profile (<?= h(addslashes((string)($u['fbUsername'] ?? $pid))) ?>)? This bypasses the 24h grace period and cannot be undone.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_now"><button class="btn btn-danger" style="padding:4px 9px" title="PERMANENTLY delete this player profile immediately (no 24h grace period)">Immediate Deletion</button></form>
+          <?php elseif ($sub === 'worldsync'):
+            $gr = $worldSync['gamerules'] ?? [];
+          ?>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">World Sync (Gamerules, Weather &amp; Time)</h2></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="spi">
+                <input type="hidden" name="return_sub" value="worldsync">
+                <input type="hidden" name="action" value="update_world_sync">
+                <div class="policy-row">
+                  <div><div class="policy-title">Enable World Sync</div><div class="policy-sub">Synchronizes rules, weather, and time across all enrolled servers on heartbeat.</div></div>
+                  <select name="enabled" style="width:120px"><option value="0"<?= empty($worldSync['enabled']) ? ' selected' : '' ?>>OFF</option><option value="1"<?= !empty($worldSync['enabled']) ? ' selected' : '' ?>>ON</option></select>
+                </div>
+                <div class="grid-2 mt-2">
+                  <div class="field"><label>Synced Weather</label>
+                    <select name="weather"><?php foreach (['clear','rain','thunder'] as $w): ?><option value="<?= $w ?>"<?= ($worldSync['weather'] ?? 'clear') === $w ? ' selected' : '' ?>><?= ucfirst($w) ?></option><?php endforeach; ?></select>
                   </div>
-                </td>
-              </tr>
-            <?php endforeach; endif; ?>
-          </tbody>
-        </table>
-      </div>
-
-    <?php elseif ($tab === 'pcd'): $pcdPack = $_SESSION['inspected_pcd'] ?? null; ?>
-      <div class="panel">
-        <div class="inline-actions" style="justify-content:space-between;margin-bottom:12px">
-          <div>
-            <h2 style="margin:0">Opted-In Player Clouds (PCD)</h2>
-            <span class="muted">Shows only clouds whose owners enabled <strong>Operator Management</strong> in <code>My Cloud</code>.</span>
-          </div>
-          <form method="get" action="/dashboard" class="inline-actions">
-            <input type="hidden" name="tab" value="pcd">
-            <input class="input" style="width:240px" name="q" value="<?= h($q) ?>" placeholder="Search Cloud name, owner, or UUID">
-            <button type="submit" class="btn">Search</button>
-          </form>
+                  <div class="field"><label>Time of Day (0–24000)</label><input type="number" name="time_of_day" min="0" max="24000" value="<?= (int)($worldSync['timeOfDay'] ?? 1000) ?>"></div>
+                </div>
+                <div class="grid-2 mt-1">
+                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_keepinventory"<?= !empty($gr['keepinventory']) ? ' checked' : '' ?> style="width:auto"> keepInventory</label>
+                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_pvp"<?= ($gr['pvp'] ?? true) ? ' checked' : '' ?> style="width:auto"> pvp</label>
+                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_dodaylightcycle"<?= ($gr['dodaylightcycle'] ?? true) ? ' checked' : '' ?> style="width:auto"> doDaylightCycle</label>
+                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_mobgriefing"<?= ($gr['mobgriefing'] ?? true) ? ' checked' : '' ?> style="width:auto"> mobGriefing</label>
+                </div>
+                <button class="btn btn-primary mt-2" type="submit">Save World Sync Settings</button>
+              </form>
+            </div>
+          <?php else: ?>
+            <div class="card">
+              <div class="card-header"><div class="card-title-wrap"><?= ico('server') ?><h2 class="card-title">Enrolled &amp; Pending Servers</h2></div></div>
+              <div class="table-wrap">
+                <table class="fb-table">
+                  <thead><tr><th>Server</th><th>Status</th><th>Provider / MC</th><th>Endpoint</th><th>Actions</th></tr></thead>
+                  <tbody>
+                  <?php foreach ($servers as $srv): $online = ($srv['status'] ?? '') === 'online'; ?>
+                    <tr>
+                      <td>
+                        <div style="font-weight:650"><?= h($srv['serverName'] ?: $srv['serverId']) ?></div>
+                        <div class="flex items-center gap-1 mt-1">
+                          <?php if (!empty($srv['isHomeServer'])): ?><span class="badge badge-home">HOME</span><?php endif; ?>
+                          <span class="dim small mono"><?= h($srv['serverId']) ?></span>
+                        </div>
+                      </td>
+                      <td><span class="flex items-center gap-1 small"><span class="status-dot <?= $online ? 'dot-green' : 'dot-gray' ?>"></span><?= h(ucfirst((string)$srv['status'])) ?></span></td>
+                      <td><div><?= h($srv['serverProvider'] ?: 'Self-hosted') ?></div><div class="dim small">MC <?= h($srv['mcVersion'] ?: '—') ?></div></td>
+                      <td class="mono small"><?= h($srv['transferHost'] ?: '—') ?>:<?= h((string)($srv['transferPort'] ?: '—')) ?></td>
+                      <td>
+                        <div class="flex gap-1 wrap">
+                          <?php if (empty($srv['isHomeServer'])): ?>
+                            <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="action" value="spi_set_home"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm" title="Set as single Home Server">Home</button></form>
+                          <?php endif; ?>
+                          <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="action" value="spi_wake"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm" title="Wake server">▷</button></form>
+                          <form method="post" action="/dashboard" data-confirm="Revoke API access for <?= h($srv['serverId']) ?>? Players will need to rejoin."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="action" value="spi_revoke"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm btn-danger" title="Revoke server access">Revoke</button></form>
+                        </div>
+                      </td>
+                    </tr>
+                  <?php endforeach; ?>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          <?php endif; ?>
         </div>
-        <table>
-          <thead><tr><th>Cloud Name</th><th>Owner (FB)</th><th>PCD ID</th><th>Entries / Members</th><th>Actions</th></tr></thead>
-          <tbody>
-            <?php if (!$pcdList): ?><tr><td colspan="5" class="muted">No opted-in clouds match your search.</td></tr>
-            <?php else: foreach ($pcdList as $c): $cid = (string)$c['pcdId']; ?>
-              <tr>
-                <td><strong><?= h($c['pcdName'] ?? 'Unnamed') ?></strong> <?= !empty($c['frozen']) ? '<span style="color:#ffcf66">(FROZEN)</span>' : '' ?></td>
-                <td><?= h($c['ownerFbUsername'] ?? 'Unset') ?></td>
-                <td><code><?= h($cid) ?></code></td>
-                <td><?= (int)($c['entryCount'] ?? 0) ?> entries / <?= (int)($c['memberCount'] ?? 1) ?> member(s)</td>
-                <td>
-                  <div class="inline-actions">
-                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_inspect_direct"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="host_fb_username" value="<?= h($c['ownerFbUsername'] ?? '') ?>"><button class="btn" style="padding:4px 9px" title="Open this Cloud to inspect PCDC entries, members, and blocklist">Manage</button></form>
-                    <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn" style="padding:4px 9px" title="Immediately clear this Cloud's 4-digit PIN (notify owner afterwards)">Reset PIN</button></form>
-                    <form method="post" action="/dashboard?tab=pcd" onsubmit="return confirm('WARNING: Immediately and permanently delete Cloud &quot;<?= h(addslashes((string)($c['pcdName'] ?? $cid))) ?>&quot; and ALL stored PCDC entries? Secondary members will return to their own Clouds. This cannot be undone.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($cid) ?>"><input type="hidden" name="pcd_op" value="delete_now"><button class="btn btn-danger" style="padding:4px 9px" title="PERMANENTLY delete this Cloud and all its PCDC entries immediately">Immediate Deletion</button></form>
-                  </div>
-                </td>
-              </tr>
-            <?php endforeach; endif; ?>
-          </tbody>
-        </table>
-      </div>
 
-      <div class="panel">
-        <h3>Request PCD Management Access</h3>
-        <p class="muted">Ask a Cloud owner to enable Operator Management on their Cloud (they receive an Approve/Decline prompt inside <code>My Cloud</code>).</p>
-        <form method="post" action="/dashboard?tab=pcd" class="inline-actions">
-          <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_request_mgmt">
-          <input class="input" style="max-width:220px" name="owner_fb_username" required placeholder="Owner FB Username">
-          <input class="input" style="max-width:220px" name="pcd_name" required placeholder="Cloud Name">
-          <button type="submit" class="btn btn-ok" title="Send a management access request to this Cloud's primary owner">Send Request</button>
-        </form>
-      </div>
-
-      <?php if ($pcdPack): $p = $pcdPack['pcd'] ?? []; $entries = $pcdPack['entries'] ?? []; $blocked = $pcdPack['blocked'] ?? []; $members = $pcdPack['members'] ?? []; ?>
-        <div class="panel">
-          <h3>Managing Cloud: <?= h($p['pcdName'] ?? 'Unnamed') ?> (<code><?= h($p['pcdId'] ?? '') ?></code>)</h3>
-          <div class="inline-actions" style="margin-bottom:12px">
-            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="toggle_freeze"><button class="btn" title="Freeze or unfreeze all item actions on this Cloud"><?= !empty($p['frozen']) ? 'Unfreeze PCD' : 'Freeze PCD' ?></button></form>
-            <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn" title="Clear this Cloud's PIN immediately; owner sets a new PIN on next access">Reset PIN</button></form>
-            <form method="post" action="/dashboard?tab=pcd" onsubmit="return confirm('WARNING: Immediately and permanently delete Cloud &quot;<?= h(addslashes((string)($p['pcdName'] ?? ($p['pcdId'] ?? '')))) ?>&quot; and ALL stored PCDC entries? Secondary members will return to their own Clouds. This cannot be undone.');"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="pcd_op" value="delete_now"><button class="btn btn-danger" title="PERMANENTLY delete this Cloud and all its PCDC entries immediately">Immediate Deletion</button></form>
+        <div class="stack">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title-wrap"><?= ico('lock') ?><h2 class="card-title">Home-Only Direct Join Lock</h2></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="spi">
+                <input type="hidden" name="action" value="toggle_home_join_only">
+                <input type="hidden" name="enabled" value="<?= ($settings['homeJoinOnly'] ?? true) !== false ? '0' : '1' ?>">
+                <button class="toggle-btn<?= ($settings['homeJoinOnly'] ?? true) !== false ? ' on' : '' ?>" type="submit"></button>
+              </form>
+            </div>
+            <p class="muted small mt-0">When ON, non-operators who try to manually join a non-home server without a portal or /ctp transfer are kicked back to the Home Server.</p>
           </div>
-          <h4>PCDC Entries (<?= count($entries) ?>)</h4>
-          <table>
-            <thead><tr><th>Item</th><th>Qty</th><th>Kind / Slot</th><th>Status</th><th>Actions</th></tr></thead>
-            <tbody>
-              <?php if (!$entries): ?><tr><td colspan="5" class="muted">No stored entries in this Cloud.</td></tr>
-              <?php else: foreach ($entries as $en):
-                $typeId = (string)($en['typeId'] ?? 'unknown');
-                $iconSrc = mc_icon_src($typeId, $iconMap);
-                $label = !empty($en['nameTag']) ? (string)$en['nameTag'] : preg_replace('/^minecraft:/i', '', $typeId);
-                $shortInit = strtoupper(substr(preg_replace('/[^a-zA-Z0-9]/', '', (string)$label) ?: '?', 0, 2));
-              ?>
+
+          <div class="card">
+            <div class="card-header"><div class="card-title-wrap"><?= ico('plus') ?><h2 class="card-title">Manually Create SPI</h2></div></div>
+            <p class="muted small mt-0">Creates a pending_approval entry and outputs a one-time approval code.</p>
+            <form method="post" action="/dashboard">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <input type="hidden" name="return_tab" value="spi">
+              <input type="hidden" name="action" value="spi_create">
+              <div class="field"><input type="text" name="server_id" required placeholder="Server ID (e.g. SkySMP)"></div>
+              <div class="field"><input type="text" name="display_name" required placeholder="Display Name"></div>
+              <div class="field"><input type="text" name="server_provider" placeholder="Provider (exaroton, pterodactyl, self-hosted)"></div>
+              <div class="field"><input type="text" name="mc_version" placeholder="MC Version (e.g. 1.26.71.1)"></div>
+              <div class="field"><input type="text" name="transfer_host" placeholder="Transfer Host (optional)"></div>
+              <div class="field"><input type="number" name="transfer_port" value="19132" placeholder="Port (19132)"></div>
+              <button class="btn btn-primary w-full" type="submit">Create Pending SPI</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+    <?php
+    // ==================== TAB 4: PORTALS ====================
+    elseif ($tab === 'portals'):
+      $allPortals = $portalsData['portals'] ?? [];
+      $pairs = $portalsData['pairs'] ?? [];
+      $pEnabled = ($portalsData['portalsEnabled'] ?? true) !== false;
+      $activePortalCnt = count(array_filter($allPortals, fn($p)=>!empty($p['active'])));
+    ?>
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('portals','ico ico-lg') ?></div><div><div class="kpi-label">Registered Portals</div><div class="kpi-value"><?= count($allPortals) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('spi','ico ico-lg') ?></div><div><div class="kpi-label">Connection Pairs</div><div class="kpi-value"><?= count($pairs) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('refresh','ico ico-lg') ?></div><div><div class="kpi-label">Active Portals</div><div class="kpi-value"><?= $activePortalCnt ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('bolt','ico ico-lg') ?></div><div><div class="kpi-label">Network Flow</div><div class="kpi-value sm <?= $pEnabled ? 'ok' : '' ?>">● <?= $pEnabled ? 'Enabled' : 'Paused' ?></div></div></div>
+      </div>
+
+      <div class="grid-main-side">
+        <div class="stack">
+          <div class="card">
+            <div class="card-header">
+              <div><h2 class="card-title">Portals Network &amp; Flow Control</h2><p class="card-desc">Manage portal links, pause server-to-server traffic, or revoke connections.</p></div>
+              <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_global"><input type="hidden" name="enabled" value="<?= $pEnabled ? '0' : '1' ?>"><button class="btn <?= $pEnabled ? 'btn-primary' : 'btn-danger' ?>" type="submit"><?= $pEnabled ? '▷ Network ON — Pause All' : '⏸ Network PAUSED — Resume' ?></button></form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Connection Pairs (Network Flow)</h2></div>
+            <div class="table-wrap"><table class="fb-table">
+              <thead><tr><th>Pair</th><th>Portals</th><th>Color</th><th>Flow Status</th><th>Actions</th></tr></thead>
+              <tbody>
+              <?php if (empty($pairs)): ?><tr><td colspan="5" class="muted">No portal pairs yet.</td></tr><?php endif; ?>
+              <?php foreach ($pairs as $pair): $blocked = !empty($pair['flowBlocked']); ?>
                 <tr>
+                  <td class="mono small"><?= h($pair['patternKey']) ?></td>
+                  <td><?= (int)$pair['activeCount'] ?> / <?= (int)$pair['count'] ?> active</td>
+                  <td><span class="color-swatch sw-<?= h($pair['colorKey'] ?? 'cyan') ?>"></span><?= h($pair['colorKey'] ?? 'cyan') ?></td>
+                  <td><span class="small"><span class="status-dot <?= $blocked ? 'dot-red' : 'dot-green' ?>"></span> <?= $blocked ? 'Blocked' : 'Allowing' ?></span></td>
                   <td>
-                    <div class="item-cell">
-                      <?php if ($iconSrc): ?>
-                        <img class="mc-icon" src="<?= h($iconSrc) ?>" alt="<?= h($typeId) ?>" title="<?= h($typeId) ?>">
-                      <?php else: ?>
-                        <span class="mc-icon-fallback" title="<?= h($typeId) ?>"><?= h($shortInit) ?></span>
-                      <?php endif; ?>
-                      <div><strong><?= h($label) ?></strong><br><span class="muted"><?= h($typeId) ?></span></div>
-                    </div>
-                  </td>
-                  <td><strong>&times;<?= (int)($en['amount'] ?? 1) ?></strong></td>
-                  <td><?= h($en['kind'] ?? '') ?><?= isset($en['slot']) && $en['slot'] !== null ? ' &bull; slot ' . (int)$en['slot'] : '' ?></td>
-                  <td><?= !empty($en['frozen']) ? '<strong style="color:#ffcf66">FROZEN</strong>' : 'Active' ?></td>
-                  <td>
-                    <div class="inline-actions">
-                      <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="entry_id" value="<?= h($en['entryId'] ?? '') ?>"><button type="submit" name="pcd_op" value="toggle_entry_freeze" class="btn" style="padding:4px 9px" title="Prevent or allow this item stack from being restored"><?= !empty($en['frozen']) ? 'Unfreeze' : 'Freeze' ?></button></form>
-                      <form method="post" action="/dashboard?tab=pcd"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>"><input type="hidden" name="entry_id" value="<?= h($en['entryId'] ?? '') ?>"><button type="submit" name="pcd_op" value="remove_entry" class="btn btn-danger" style="padding:4px 9px" title="Permanently delete this entry from the Cloud">Remove</button></form>
+                    <div class="flex gap-1">
+                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_pair_block"><input type="hidden" name="pattern_key" value="<?= h($pair['patternKey']) ?>"><input type="hidden" name="enabled" value="<?= $blocked ? '0' : '1' ?>"><button class="btn btn-sm" type="submit"><?= $blocked ? 'Allow Flow' : 'Block Flow' ?></button></form>
+                      <form method="post" action="/dashboard" data-confirm="Revoke this portal pair?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="revoke_pair"><input type="hidden" name="pattern_key" value="<?= h($pair['patternKey']) ?>"><button class="btn btn-sm btn-danger" type="submit">Revoke Pair</button></form>
                     </div>
                   </td>
                 </tr>
-              <?php endforeach; endif; ?>
-            </tbody>
-          </table>
-          <div class="divider"></div>
-          <form method="post" action="/dashboard?tab=pcd" class="inline-actions">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($p['pcdId'] ?? '') ?>">
-            <input class="input" style="max-width:260px" name="target_player_id" placeholder="Target Player UUID" required>
-            <button type="submit" name="pcd_op" value="block_player" class="btn" title="Block this player UUID from joining this Cloud">Block</button>
-            <button type="submit" name="pcd_op" value="unblock_player" class="btn" title="Remove this player UUID from the blocklist">Unblock</button>
-            <button type="submit" name="pcd_op" value="add_member" class="btn" title="Add this player UUID as a secondary member (puts their own Cloud dormant)">Add Member</button>
-            <button type="submit" name="pcd_op" value="kick_member" class="btn btn-danger" title="Remove this secondary member from the Cloud">Kick</button>
-          </form>
-          <p class="muted" style="margin-top:10px">Members: <?= count($members) ?> | Blocked: <?= count($blocked) ?></p>
-        </div>
-      <?php endif; ?>
+              <?php endforeach; ?>
+              </tbody>
+            </table></div>
+          </div>
 
-    <?php elseif ($tab === 'account'): ?>
-      <div class="grid-2">
-        <div class="panel">
-          <h3>API Account Credentials</h3>
-          <p class="muted">Current Operator: <strong><?= h($sum['username'] ?? '') ?></strong> <?= !empty($sum['apiKeyPrefix']) ? '(' . h($sum['apiKeyPrefix']) . ')' : '' ?></p>
-          <form method="post" action="/dashboard?tab=account" class="form-stack" autocomplete="off">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="account_update">
-            <label>Current API Password (required)</label>
-            <input type="password" class="input" name="current_password" required>
-            <label>New API Username</label>
-            <input type="text" class="input" name="new_username" value="<?= h($sum['username'] ?? '') ?>" minlength="3" maxlength="64" pattern="[a-zA-Z0-9_.\-]+">
-            <label>New API Password (leave blank to keep current)</label>
-            <input type="password" class="input" name="new_password" minlength="8" maxlength="128" placeholder="Min 8 characters">
-            <label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" name="rotate_api_key" value="1"> Also rotate API Key (shown once)</label>
-            <button type="submit" class="btn btn-ok">Save Credentials</button>
-          </form>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Registered Portals (<?= count($allPortals) ?>)</h2></div>
+            <div class="table-wrap"><table class="fb-table">
+              <thead><tr><th>Server → Target</th><th>Coords / Axis</th><th>State</th><th>Actions</th></tr></thead>
+              <tbody>
+              <?php foreach ($allPortals as $pt): ?>
+                <tr>
+                  <td><strong><?= h($pt['serverId']) ?> → <?= h($pt['targetServerId']) ?></strong><div class="dim small mono"><?= h($pt['dimensionId']) ?></div></td>
+                  <td class="mono small"><?= (int)$pt['originX'] ?>, <?= (int)$pt['originY'] ?>, <?= (int)$pt['originZ'] ?> (<?= h($pt['axis']) ?>)</td>
+                  <td><span class="small"><span class="status-dot <?= !empty($pt['active']) ? 'dot-green' : 'dot-gray' ?>"></span> <?= !empty($pt['active']) ? 'Active' : 'Disabled' ?></span></td>
+                  <td>
+                    <div class="flex gap-1">
+                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_active"><input type="hidden" name="portal_id" value="<?= h($pt['portalId']) ?>"><button class="btn btn-sm" type="submit"><?= !empty($pt['active']) ? 'Disable' : 'Enable' ?></button></form>
+                      <form method="post" action="/dashboard" data-confirm="Delete this portal entry?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="delete"><input type="hidden" name="portal_id" value="<?= h($pt['portalId']) ?>"><button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
+                    </div>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+              </tbody>
+            </table></div>
+          </div>
         </div>
-        <div class="panel">
-          <h3>Session</h3>
-          <p class="muted">Sessions expire after 30 minutes of inactivity. Cookies use <code>HttpOnly</code> &amp; <code>SameSite=Lax</code>, and all actions require CSRF validation.</p>
-          <form method="post" action="/logout"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><button type="submit" class="btn btn-danger">Log Out</button></form>
+
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Portal Summary</h2></div>
+          <div class="policy-row"><span class="muted">Total Portals</span><strong><?= count($allPortals) ?></strong></div>
+          <div class="policy-row"><span class="muted">Active</span><strong style="color:#4ade80">● <?= $activePortalCnt ?></strong></div>
+          <div class="policy-row"><span class="muted">Disabled</span><strong><?= count($allPortals) - $activePortalCnt ?></strong></div>
+          <div class="policy-row"><span class="muted">Connection Pairs</span><strong><?= count($pairs) ?></strong></div>
+          <div class="policy-row"><span class="muted">Network Status</span><strong style="color:<?= $pEnabled ? '#4ade80' : '#fca5a5' ?>">● <?= $pEnabled ? 'Enabled' : 'Paused' ?></strong></div>
+          <p class="dim small mt-2">Portals are ignited in-game by operators using Flint &amp; Steel on a 4×5 quartz frame.</p>
         </div>
       </div>
+
+    <?php
+    // ==================== TAB 5: MESSAGES ====================
+    elseif ($tab === 'messages'):
+    ?>
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('send','ico ico-lg') ?></div><div><div class="kpi-label">Messages Sent</div><div class="kpi-value"><?= count($messagesHistory) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('server','ico ico-lg') ?></div><div><div class="kpi-label">Targeted Servers</div><div class="kpi-value"><?= count($servers) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('ppi','ico ico-lg') ?></div><div><div class="kpi-label">Registered Players</div><div class="kpi-value"><?= (int)$stats['ppi'] ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('messages','ico ico-lg') ?></div><div><div class="kpi-label">Last Broadcast</div><div class="kpi-value sm"><?= !empty($messagesHistory[0]['createdAtMs']) ? h(date('H:i', (int)($messagesHistory[0]['createdAtMs']/1000))) : '—' ?></div></div></div>
+      </div>
+
+      <div class="grid-main-side-eq">
+        <div class="card">
+          <div class="card-header"><div class="card-title-wrap"><?= ico('send') ?><div><h2 class="card-title">Send Message</h2><p class="card-desc">Send a global broadcast, a server announcement, or a private message.</p></div></div></div>
+          <form method="post" action="/dashboard">
+            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+            <input type="hidden" name="return_tab" value="messages">
+            <input type="hidden" name="action" value="send_message">
+            <div class="field"><label>Scope</label><select name="scope"><option value="global">Global (All Registered Servers)</option><option value="local">Local (Single Server)</option><option value="private">Private (Specific Player)</option></select></div>
+            <div class="field"><label>Target Server (for Local)</label><select name="target_server_id"><option value="">Select a server...</option><?php foreach ($servers as $srv): ?><option value="<?= h($srv['serverId']) ?>"><?= h($srv['serverName'] ?: $srv['serverId']) ?></option><?php endforeach; ?></select></div>
+            <div class="field"><label>Target Player (for Private)</label><input type="text" name="target_player" placeholder="FB Username or UUID..."></div>
+            <div class="field"><label>Prefix (optional)</label><input id="fb-msg-title" type="text" name="title" placeholder="Maintenance"></div>
+            <div class="field"><label>Message</label><textarea id="fb-msg-body" name="message" required maxlength="280" placeholder="Type your message..."></textarea><div class="dim small" style="text-align:right" id="fb-msg-count">0 / 280</div></div>
+            <button class="btn btn-primary w-full" type="submit"><?= ico('send') ?> Send Message</button>
+          </form>
+        </div>
+
+        <div class="stack">
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Recent Messages</h2></div>
+            <?php if (empty($messagesHistory)): ?>
+              <div class="muted small">No messages sent from the dashboard yet.</div>
+            <?php else: foreach (array_slice($messagesHistory, 0, 8) as $m): ?>
+              <div class="activity-row">
+                <div><strong><?= h($m['title'] ?: ucfirst((string)($m['scope'] ?? 'global'))) ?></strong><div class="muted small"><?= h($m['message']) ?></div></div>
+                <span class="badge"><?= h(strtoupper((string)($m['scope'] ?? 'global'))) ?></span>
+              </div>
+            <?php endforeach; endif; ?>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Message Templates</h2></div>
+            <div class="stack" style="gap:8px">
+              <div class="template-item"><div><strong>Maintenance</strong><div class="dim small">Notify about scheduled maintenance or updates.</div></div><button type="button" class="btn btn-sm" data-template-title="Maintenance" data-template-body="Scheduled maintenance will begin shortly. Your items are safely synced.">▷</button></div>
+              <div class="template-item"><div><strong>Announcement</strong><div class="dim small">General community information.</div></div><button type="button" class="btn btn-sm" data-template-title="Announcement" data-template-body="Hello everyone! We have deployed a new FutureBridge update.">▷</button></div>
+              <div class="template-item"><div><strong>Welcome</strong><div class="dim small">Welcome message for players.</div></div><button type="button" class="btn btn-sm" data-template-title="Welcome" data-template-body="Welcome to the FutureBridge network! Use /pen to manage your Profile &amp; Cloud.">▷</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    <?php
+    // ==================== TAB 6: PPI ====================
+    elseif ($tab === 'ppi'):
+    ?>
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('ppi','ico ico-lg') ?></div><div><div class="kpi-label">Opted-In Players</div><div class="kpi-value"><?= count($ppiList) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('refresh','ico ico-lg') ?></div><div><div class="kpi-label">Auto Sync</div><div class="kpi-value sm ok">● <?= ($settings['forceAutoIfSync'] ?? true) ? 'Enabled' : 'Optional' ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('pcd','ico ico-lg') ?></div><div><div class="kpi-label">Exported Profiles</div><div class="kpi-value"><?= count(array_filter($ppiList, fn($p)=>!empty($p['hasActiveExport']))) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('trash','ico ico-lg') ?></div><div><div class="kpi-label">Pending Deletions</div><div class="kpi-value"><?= count(array_filter($ppiList, fn($p)=>($p['status']??'')==='pending_delete')) ?></div></div></div>
+      </div>
+
+      <div class="grid-main-side">
+        <div class="card">
+          <div class="card-header"><div><h2 class="card-title">Opted-In Player Profiles</h2><p class="card-desc">Players who have accepted Operator Management in My Profile.</p></div></div>
+          <div class="table-wrap"><table class="fb-table">
+            <thead><tr><th>Player</th><th>Status</th><th>Frozen</th><th>Actions</th></tr></thead>
+            <tbody>
+            <?php if (empty($ppiList)): ?><tr><td colspan="4" class="muted">No opted-in player profiles found.</td></tr><?php endif; ?>
+            <?php foreach ($ppiList as $p): $sel = $selectedPpi && $selectedPpi['playerId'] === $p['playerId']; ?>
+              <tr class="<?= $sel ? 'selected' : '' ?>">
+                <td><a href="/dashboard?tab=ppi&player_id=<?= h($p['playerId']) ?>"><strong><?= h($p['fbUsername'] ?: 'Unassigned') ?></strong></a><div class="dim mono small"><?= h(substr($p['playerId'],0,13)) ?>…</div></td>
+                <td><span class="badge <?= ($p['status']??'')==='active' ? 'badge-green' : 'badge-yellow' ?>"><?= h($p['status'] ?? 'active') ?></span></td>
+                <td><?= !empty($p['frozen']) ? '<span class="badge badge-red">Frozen</span>' : '<span class="dim small">No</span>' ?></td>
+                <td><a class="btn btn-sm" href="/dashboard?tab=ppi&player_id=<?= h($p['playerId']) ?>">Inspect</a></td>
+              </tr>
+            <?php endforeach; ?>
+            </tbody>
+          </table></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Player Profile</h2></div>
+          <?php if (!$selectedPpi): ?>
+            <p class="muted small">Select a player to view details and manage their profile.</p>
+          <?php else: $pid = $selectedPpi['playerId']; ?>
+            <div class="policy-row"><span class="muted">FB Username</span><strong><?= h($selectedPpi['fbUsername'] ?: '—') ?></strong></div>
+            <div class="policy-row"><span class="muted">PPI ID</span><span class="mono small"><?= h(substr($pid,0,18)) ?>…</span></div>
+            <div class="policy-row"><span class="muted">Status</span><span class="badge badge-green"><?= h($selectedPpi['status'] ?? 'active') ?></span></div>
+            <div class="policy-row"><span class="muted">Frozen</span><strong><?= !empty($selectedPpi['frozen']) ? 'Yes (Visitor Mode)' : 'No' ?></strong></div>
+            <div class="stack mt-2" style="gap:8px">
+              <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="toggle_freeze"><button class="btn w-full" type="submit"><?= ico('snow') ?> <?= !empty($selectedPpi['frozen']) ? 'Unfreeze Profile' : 'Freeze Profile (Visitor Mode)' ?></button></form>
+              <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_export"><button class="btn w-full" type="submit">Delete Privacy Export</button></form>
+              <form method="post" action="/dashboard" data-confirm="Refactor this player's PPI ID? They will need to rejoin."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="refactor_id"><button class="btn w-full" type="submit"><?= ico('refresh') ?> Refactor ID</button></form>
+              <form method="post" action="/dashboard" data-confirm="Queue 24h deletion grace period for this profile?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_grace"><button class="btn btn-danger w-full" type="submit">Request 24h Deletion</button></form>
+              <form method="post" action="/dashboard" data-confirm="IMMEDIATELY DELETE this player's PPI, PCD, and data? This cannot be undone!"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_now"><button class="btn btn-danger w-full" type="submit"><?= ico('trash') ?> Immediate Deletion</button></form>
+            </div>
+          <?php endif; ?>
+        </div>
+      </div>
+
+    <?php
+    // ==================== TAB 7: PCD (EXTENDED!) ====================
+    elseif ($tab === 'pcd'):
+      $sub = $sub ?: 'clouds';
+      $totalEntriesPcd = array_sum(array_map(fn($c)=>(int)($c['entryCount']??0), $pcdList));
+      $totalMembersPcd = array_sum(array_map(fn($c)=>(int)($c['memberCount']??0), $pcdList));
+      $corruptCount = ($selectedPcdRaw && empty($selectedPcdRaw['integrity']['healthy'])) ? 1 : 0;
+    ?>
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('pcd','ico ico-lg') ?></div><div><div class="kpi-label">Clouds</div><div class="kpi-value"><?= count($pcdList) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('ppi','ico ico-lg') ?></div><div><div class="kpi-label">Total Members</div><div class="kpi-value"><?= $totalMembersPcd ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('db','ico ico-lg') ?></div><div><div class="kpi-label">Stored Entries</div><div class="kpi-value"><?= $totalEntriesPcd ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('shield','ico ico-lg') ?></div><div><div class="kpi-label">Corrupted PCDs</div><div class="kpi-value <?= $corruptCount === 0 ? 'ok' : '' ?>"><?= $corruptCount ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('server','ico ico-lg') ?></div><div><div class="kpi-label">Active Clouds</div><div class="kpi-value ok">● <?= count(array_filter($pcdList, fn($c)=>($c['status']??'')==='active')) ?></div></div></div>
+      </div>
+
+      <div class="subtabs">
+        <a class="subtab<?= $sub === 'clouds' ? ' active' : '' ?>" href="/dashboard?tab=pcd&sub=clouds">Clouds</a>
+        <a class="subtab<?= $sub === 'import' ? ' active' : '' ?>" href="/dashboard?tab=pcd&sub=import">Import / Export</a>
+        <a class="subtab<?= $sub === 'raw' ? ' active' : '' ?>" href="/dashboard?tab=pcd&sub=raw<?= $selectedPcd ? '&pcd_id=' . h($selectedPcd['pcdId']) : '' ?>">Raw Editor</a>
+      </div>
+
+      <div class="grid-main-side">
+        <div class="stack">
+          <?php if ($sub === 'import'): ?>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Import PCD (.json) — Corruption Checked</h2></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="pcd">
+                <input type="hidden" name="return_sub" value="import">
+                <input type="hidden" name="action" value="pcd_import">
+                <div class="field"><label>Load .json file</label><input type="file" accept=".json,application/json" data-json-file-target="pcd-import-json"></div>
+                <div class="field"><label>Or paste PCD JSON payload</label><textarea id="pcd-import-json" name="json_payload" class="code-editor" required placeholder='{"format":"futurebridge-pcd-v1","pcd":{"pcdName":"ImportedVault"},"entries":[]}'></textarea></div>
+                <div class="field"><label>Target PCD ID (optional — blank creates new unowned PCD)</label><input type="text" name="target_pcd_id" placeholder="Leave blank for new unowned PCD"></div>
+                <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="replace_entries" style="width:auto"> Replace existing entries if importing into an existing PCD</label>
+                <button class="btn btn-primary" type="submit"><?= ico('upload') ?> Validate &amp; Import PCD</button>
+              </form>
+            </div>
+            <?php if ($selectedPcd): ?>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Import Chest Entries into <?= h($selectedPcd['pcdName']) ?></h2></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="pcd">
+                <input type="hidden" name="return_sub" value="import">
+                <input type="hidden" name="action" value="pcd_entries_import">
+                <input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>">
+                <div class="field"><label>Load entries .json file</label><input type="file" accept=".json,application/json" data-json-file-target="entries-import-json"></div>
+                <div class="field"><label>Entries JSON payload</label><textarea id="entries-import-json" name="json_payload" class="code-editor" style="min-height:180px" required placeholder='{"entries":[{"kind":"inventory","record":{"typeId":"minecraft:diamond","amount":4,"slot":0}}]}'></textarea></div>
+                <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="replace_existing" style="width:auto"> Replace existing entries</label>
+                <button class="btn btn-primary" type="submit"><?= ico('upload') ?> Validate &amp; Import Entries</button>
+              </form>
+            </div>
+            <?php endif; ?>
+          <?php elseif ($sub === 'raw' && $selectedPcd): ?>
+            <div class="card">
+              <div class="card-header"><div><h2 class="card-title">Raw JSON Maintenance Editor — <?= h($selectedPcd['pcdName']) ?></h2><p class="card-desc">Directly inspect &amp; repair corrupted entries. Strict schema validation runs on save.</p></div></div>
+              <?php if ($selectedPcdRaw && empty($selectedPcdRaw['integrity']['healthy'])): ?>
+                <div class="flash flash-err">Issues: <?= h(implode(' | ', $selectedPcdRaw['integrity']['issues'] ?? [])) ?></div>
+              <?php endif; ?>
+              <form method="post" action="/dashboard" data-confirm="Overwrite this PCD with edited JSON?">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="pcd">
+                <input type="hidden" name="return_sub" value="raw">
+                <input type="hidden" name="return_query" value="&pcd_id=<?= h($selectedPcd['pcdId']) ?>">
+                <input type="hidden" name="action" value="pcd_raw_save">
+                <input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>">
+                <textarea name="raw_json" class="code-editor" style="min-height:380px"><?= h(json_encode(['pcd'=>$selectedPcdRaw['pcd']??[],'entries'=>$selectedPcdRaw['entries']??[]], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)) ?></textarea>
+                <div class="flex gap-1 mt-2">
+                  <button class="btn btn-primary" type="submit">Validate &amp; Save Raw JSON</button>
+                  <a class="btn" href="/dashboard?tab=pcd&sub=clouds&pcd_id=<?= h($selectedPcd['pcdId']) ?>">Back to Clouds</a>
+                </div>
+              </form>
+            </div>
+          <?php else: ?>
+            <div class="card">
+              <div class="card-header">
+                <div><h2 class="card-title">Opted-In Player Clouds (PCD)</h2><p class="card-desc">Clouds whose owners enabled Operator Management (plus unowned empty PCDs).</p></div>
+                <form method="post" action="/dashboard" class="flex gap-1">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                  <input type="hidden" name="return_tab" value="pcd">
+                  <input type="hidden" name="action" value="pcd_create_empty">
+                  <input type="text" name="pcd_name" placeholder="Name (optional)" style="width:140px">
+                  <button class="btn btn-primary btn-sm" type="submit"><?= ico('plus') ?> Create PCD</button>
+                </form>
+              </div>
+              <div class="table-wrap"><table class="fb-table">
+                <thead><tr><th>Cloud Name</th><th>Owner (PPI)</th><th>Entries</th><th>Status</th><th>Integrity</th><th>Actions</th></tr></thead>
+                <tbody>
+                <?php if (empty($pcdList)): ?><tr><td colspan="6" class="muted">No PCDs found.</td></tr><?php endif; ?>
+                <?php foreach ($pcdList as $c): $sel = $selectedPcd && $selectedPcd['pcdId'] === $c['pcdId']; ?>
+                  <tr class="<?= $sel ? 'selected' : '' ?>">
+                    <td><a href="/dashboard?tab=pcd&pcd_id=<?= h($c['pcdId']) ?>"><strong><?= h($c['pcdName']) ?></strong></a></td>
+                    <td><?= !empty($c['ownerFbUsername']) ? h($c['ownerFbUsername']) : '<span class="badge badge-yellow">Unowned</span>' ?></td>
+                    <td><?= (int)$c['entryCount'] ?></td>
+                    <td><span class="badge <?= !empty($c['frozen']) ? 'badge-red' : 'badge-green' ?>"><?= !empty($c['frozen']) ? 'Frozen' : h($c['status']) ?></span></td>
+                    <td><span class="badge badge-green">✓ Healthy</span></td>
+                    <td><a class="btn btn-sm" href="/dashboard?tab=pcd&pcd_id=<?= h($c['pcdId']) ?>">Open</a></td>
+                  </tr>
+                <?php endforeach; ?>
+                </tbody>
+              </table></div>
+            </div>
+            <?php if ($selectedPcdDetail && !empty($selectedPcdDetail['entries'])): ?>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Chest Entries — <?= h($selectedPcd['pcdName'] ?? '') ?> (<?= count($selectedPcdDetail['entries']) ?>)</h2></div>
+                <div class="grid-2" style="gap:8px">
+                  <?php foreach (array_slice($selectedPcdDetail['entries'], 0, 24) as $ent):
+                    $src = mc_icon_src((string)($ent['typeId'] ?? ''), $iconMap);
+                  ?>
+                    <div class="entry-chip">
+                      <div class="flex items-center gap-2">
+                        <?php if ($src): ?><img class="mc-icon" src="<?= h($src) ?>" alt=""><?php endif; ?>
+                        <div><div style="font-weight:600;font-size:12.5px"><?= h($ent['nameTag'] ?: preg_replace('/^minecraft:/', '', (string)$ent['typeId'])) ?> ×<?= (int)$ent['amount'] ?></div><div class="dim small"><?= h($ent['kind']) ?> · <?= h($ent['sourceServer']) ?></div></div>
+                      </div>
+                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="remove_entry"><input type="hidden" name="entry_id" value="<?= h($ent['entryId']) ?>"><button class="btn btn-sm btn-danger" type="submit">×</button></form>
+                    </div>
+                  <?php endforeach; ?>
+                </div>
+              </div>
+            <?php endif; ?>
+          <?php endif; ?>
+        </div>
+
+        <div class="stack">
+          <?php if ($selectedPcd): $healthy = !$selectedPcdRaw || !empty($selectedPcdRaw['integrity']['healthy']); ?>
+            <div class="card">
+              <div class="card-header">
+                <div><h2 class="card-title"><?= h($selectedPcd['pcdName']) ?></h2><div class="dim small">Owner: <?= h($selectedPcd['ownerFbUsername'] ?: 'Unowned (48h policy)') ?> · <span class="mono"><?= h(substr($selectedPcd['pcdId'],0,12)) ?>…</span></div></div>
+                <span class="badge <?= !empty($selectedPcd['frozen']) ? 'badge-red' : 'badge-green' ?>"><?= !empty($selectedPcd['frozen']) ? 'Frozen' : 'Active' ?></span>
+              </div>
+              <div class="integrity-grid mb-2">
+                <div class="integrity-item<?= $healthy ? '' : ' bad' ?>">Structure<strong><?= $healthy ? 'Valid' : 'Issue' ?></strong></div>
+                <div class="integrity-item<?= $healthy ? '' : ' bad' ?>">Entries<strong><?= (int)$selectedPcd['entryCount'] ?></strong></div>
+                <div class="integrity-item">Checksums<strong>SHA-256</strong></div>
+                <div class="integrity-item">Refs<strong><?= h($selectedPcd['ownerFbUsername'] ? 'Linked' : 'None') ?></strong></div>
+              </div>
+              <div class="flex wrap gap-1">
+                <a class="btn btn-sm" href="/dashboard?tab=pcd&download=pcd&pcd_id=<?= h($selectedPcd['pcdId']) ?>"><?= ico('download') ?> Export PCD (.json)</a>
+                <a class="btn btn-sm" href="/dashboard?tab=pcd&download=entries&pcd_id=<?= h($selectedPcd['pcdId']) ?>"><?= ico('download') ?> Export Entries (.json)</a>
+                <a class="btn btn-sm" href="/dashboard?tab=pcd&sub=import&pcd_id=<?= h($selectedPcd['pcdId']) ?>"><?= ico('upload') ?> Import</a>
+                <a class="btn btn-sm" href="/dashboard?tab=pcd&sub=raw&pcd_id=<?= h($selectedPcd['pcdId']) ?>"><?= ico('code') ?> Raw Editor</a>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Cloud Maintenance</h2></div>
+              <div class="stack" style="gap:8px">
+                <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="toggle_freeze"><button class="btn w-full" type="submit"><?= ico('snow') ?> <?= !empty($selectedPcd['frozen']) ? 'Unfreeze PCD' : 'Freeze PCD (Visitor Mode)' ?></button></form>
+                <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn w-full" type="submit"><?= ico('key') ?> Reset PIN</button></form>
+                <form method="post" action="/dashboard" data-confirm="IMMEDIATELY DELETE this PCD and all its entries?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="delete_now"><button class="btn btn-danger w-full" type="submit"><?= ico('trash') ?> Immediate Deletion</button></form>
+              </div>
+            </div>
+          <?php else: ?>
+            <div class="card"><p class="muted small">Create or select a PCD to inspect, export, import, or repair it.</p></div>
+          <?php endif; ?>
+        </div>
+      </div>
+
+    <?php
+    // ==================== TAB 8: API ACCOUNT ====================
+    elseif ($tab === 'account'):
+      $sub = $sub ?: 'profile';
+      $prefs = $adminProfile['prefs'] ?? ['sessionNotifications'=>true,'showAdvancedTools'=>false];
+    ?>
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('ppi','ico ico-lg') ?></div><div><div class="kpi-label">Account Type</div><div class="kpi-value sm"><?= h($adminProfile['role'] ?? 'Operator') ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('shield','ico ico-lg') ?></div><div><div class="kpi-label">Access Level</div><div class="kpi-value sm">Admin</div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('key','ico ico-lg') ?></div><div><div class="kpi-label">Active Sessions</div><div class="kpi-value"><?= (int)($sum['activeSessions'] ?? 1) ?></div></div></div>
+        <div class="kpi-card"><div class="kpi-icon"><?= ico('user','ico ico-lg') ?></div><div><div class="kpi-label">Last Access</div><div class="kpi-value sm"><?= h(fmt_date($adminProfile['lastLoginAt'] ?? null)) ?></div></div></div>
+      </div>
+
+      <div class="subtabs">
+        <a class="subtab<?= $sub === 'profile' ? ' active' : '' ?>" href="/dashboard?tab=account&sub=profile">Profile</a>
+        <a class="subtab<?= $sub === 'access' ? ' active' : '' ?>" href="/dashboard?tab=account&sub=access">Access &amp; Requests<?= $pendingOpCount > 0 ? " ({$pendingOpCount})" : '' ?></a>
+        <a class="subtab<?= $sub === 'creds' ? ' active' : '' ?>" href="/dashboard?tab=account&sub=creds">Credentials</a>
+      </div>
+
+      <?php if ($sub === 'access'): ?>
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">Operator Account Requests</h2><span class="badge"><?= count($opRequests) ?> total</span></div>
+          <div class="table-wrap"><table class="fb-table">
+            <thead><tr><th>Desired Username</th><th>Email</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+            <?php if (empty($opRequests)): ?><tr><td colspan="5" class="muted">No operator account requests submitted yet.</td></tr><?php endif; ?>
+            <?php foreach ($opRequests as $reqRow): ?>
+              <tr>
+                <td><strong><?= h($reqRow['desiredUsername']) ?></strong></td>
+                <td class="small"><?= h($reqRow['email']) ?></td>
+                <td class="small muted"><?= h($reqRow['reason']) ?></td>
+                <td><span class="badge <?= $reqRow['status']==='approved' ? 'badge-green' : ($reqRow['status']==='denied' ? 'badge-red' : 'badge-yellow') ?>"><?= h($reqRow['status']) ?></span></td>
+                <td>
+                  <?php if ($reqRow['status'] === 'pending'): ?>
+                    <div class="flex gap-1">
+                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="account"><input type="hidden" name="return_sub" value="access"><input type="hidden" name="action" value="op_request_decide"><input type="hidden" name="request_id" value="<?= h($reqRow['requestId']) ?>"><input type="hidden" name="decision" value="approve"><button class="btn btn-sm btn-primary" type="submit">Approve</button></form>
+                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="account"><input type="hidden" name="return_sub" value="access"><input type="hidden" name="action" value="op_request_decide"><input type="hidden" name="request_id" value="<?= h($reqRow['requestId']) ?>"><input type="hidden" name="decision" value="deny"><button class="btn btn-sm btn-danger" type="submit">Deny</button></form>
+                    </div>
+                  <?php else: ?><span class="dim small">By <?= h($reqRow['reviewedBy'] ?? 'admin') ?></span><?php endif; ?>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+            </tbody>
+          </table></div>
+        </div>
+      <?php elseif ($sub === 'creds'): ?>
+        <div class="card" style="max-width:560px">
+          <div class="card-header"><h2 class="card-title">Change API Username &amp; Password</h2></div>
+          <form method="post" action="/dashboard">
+            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+            <input type="hidden" name="return_tab" value="account">
+            <input type="hidden" name="return_sub" value="creds">
+            <input type="hidden" name="action" value="change_credentials">
+            <div class="field"><label>Current Password</label><input type="password" name="current_password" required></div>
+            <div class="field"><label>New Username (optional)</label><input type="text" name="new_username" value="<?= h($adminProfile['username'] ?? '') ?>"></div>
+            <div class="field"><label>New Password (optional, 8+ chars)</label><input type="password" name="new_password" minlength="8"></div>
+            <button class="btn btn-primary" type="submit">Update Credentials</button>
+          </form>
+        </div>
+      <?php else: ?>
+        <div class="grid-main-side-eq">
+          <div class="stack">
+            <div class="card">
+              <div class="card-header"><div class="card-title-wrap"><?= ico('user') ?><div><h2 class="card-title">Account Profile</h2><p class="card-desc">Your operator account for the FutureBridge API.</p></div></div></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="account">
+                <input type="hidden" name="action" value="account_profile_save">
+                <div class="field"><label>Username</label><input type="text" value="<?= h($adminProfile['username'] ?? ($sum['username'] ?? '')) ?>" readonly></div>
+                <div class="field"><label>Display Name</label><input type="text" name="display_name" value="<?= h($adminProfile['displayName'] ?? '') ?>"></div>
+                <div class="field"><label>Email</label><input type="email" name="email" value="<?= h($adminProfile['email'] ?? '') ?>"></div>
+                <div class="field"><label>Role</label><div><span class="badge"><?= h($adminProfile['role'] ?? 'Operator') ?></span></div></div>
+                <div class="field"><label>Account ID</label><div class="flex gap-1"><input type="text" class="mono" value="<?= h($adminProfile['accountId'] ?? '—') ?>" readonly><button type="button" class="btn btn-sm" data-copy="<?= h($adminProfile['accountId'] ?? '') ?>"><?= ico('copy') ?></button></div></div>
+                <div class="policy-row"><div><div class="policy-title">Enable session notifications</div><div class="policy-sub">Notify when a new session accesses your account.</div></div><input type="checkbox" name="pref_session_notifs"<?= !empty($prefs['sessionNotifications']) ? ' checked' : '' ?> style="width:auto"></div>
+                <div class="policy-row"><div><div class="policy-title">Show advanced tools</div><div class="policy-sub">Display experimental or developer options.</div></div><input type="checkbox" name="pref_adv_tools"<?= !empty($prefs['showAdvancedTools']) ? ' checked' : '' ?> style="width:auto"></div>
+                <div class="flex gap-1 mt-2" style="justify-content:flex-end">
+                  <button class="btn btn-primary" type="submit">✓ Save Changes</button>
+                </div>
+              </form>
+            </div>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Account Information</h2></div>
+              <div class="grid-4">
+                <div><div class="dim small">Created</div><div class="small" style="font-weight:600"><?= h(fmt_date($adminProfile['createdAt'] ?? null)) ?></div></div>
+                <div><div class="dim small">Updated</div><div class="small" style="font-weight:600"><?= h(fmt_date($adminProfile['updatedAt'] ?? null)) ?></div></div>
+                <div><div class="dim small">Login IP (Last)</div><div class="mono small"><?= h($adminProfile['lastLoginIp'] ?? '—') ?></div></div>
+                <div><div class="dim small">Sessions</div><div class="small" style="font-weight:600"><?= (int)($sum['activeSessions'] ?? 1) ?> active</div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <div class="card-header"><div class="card-title-wrap"><?= ico('shield') ?><div><h2 class="card-title">API Access</h2><p class="card-desc">Connection details and identifiers for this account.</p></div></div></div>
+              <div class="field"><label>API Endpoint</label><div class="flex gap-1"><input type="text" class="mono" value="<?= h(api_base_url()) ?>" readonly><button type="button" class="btn btn-sm" data-copy="<?= h(api_base_url()) ?>"><?= ico('copy') ?></button></div></div>
+              <div class="field"><label>API Key Prefix</label><input type="text" class="mono" value="<?= h($sum['apiKeyPrefix'] ?? 'fbk_...') ?>" readonly></div>
+              <div class="policy-row"><span class="muted">Account Status</span><span class="small" style="color:#4ade80"><span class="status-dot dot-green"></span> Active</span></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Security</h2></div>
+              <p class="muted small mt-0">Need to rotate your operator username or password? Open the Credentials tab.</p>
+              <a class="btn btn-danger" href="/dashboard?tab=account&sub=creds"><?= ico('key') ?> Rotate Credentials</a>
+            </div>
+          </div>
+        </div>
+      <?php endif; ?>
     <?php endif; ?>
-  </div>
-</body>
-</html>
+  </main>
+</div>
+<?php render_foot(); ?>

@@ -203,6 +203,122 @@ function generateFbUsername(withSuffix = false) {
   return `${w1}${w2}${num}`.slice(0, 32);
 }
 
+const PCD_ADJECTIVES = [
+  'Solar', 'Lunar', 'Quartz', 'Mossy', 'Cobalt', 'Amber', 'Velvet', 'Silver',
+  'Cloud', 'Frost', 'Crimson', 'Emerald', 'Starlight', 'Azure', 'Echo', 'Nova',
+  'Golden', 'Cedar', 'Coral', 'Misty', 'Breezy', 'Copper', 'Pearl', 'Bright'
+];
+const PCD_NOUNS = [
+  'Vault', 'Cloud', 'Archive', 'Cache', 'Crate', 'Satchel', 'Chest', 'Locker',
+  'Harbor', 'Keep', 'Sanctum', 'Pocket', 'Coffer', 'Depot', 'Stash', 'Haven'
+];
+
+function generatePcdName() {
+  const bytes = randomBytes(4);
+  const adj = PCD_ADJECTIVES[bytes[0] % PCD_ADJECTIVES.length];
+  const noun = PCD_NOUNS[bytes[1] % PCD_NOUNS.length];
+  const num = 10 + (((bytes[2] << 8) | bytes[3]) % 90);
+  return `${adj}${noun}${num}`.slice(0, 40);
+}
+
+function validateItemRecordForImport(rec, idx = 0, depth = 0) {
+  if (depth > 4) return { ok: false, error: `Entry #${idx}: container nesting exceeds max depth (4)` };
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+    return { ok: false, error: `Entry #${idx}: item record must be an object` };
+  }
+  if (typeof rec.typeId !== 'string' || !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/i.test(rec.typeId)) {
+    return { ok: false, error: `Entry #${idx}: invalid or missing typeId` };
+  }
+  if (!Number.isInteger(rec.amount) || rec.amount < 1 || rec.amount > 64) {
+    return { ok: false, error: `Entry #${idx}: amount must be an integer 1..64` };
+  }
+  if (rec.slot !== undefined && rec.slot !== null) {
+    const validNum = Number.isInteger(rec.slot) && rec.slot >= 0 && rec.slot <= 53;
+    const validEquip = typeof rec.slot === 'string' && ['Head', 'Chest', 'Legs', 'Feet', 'Offhand'].includes(rec.slot);
+    if (!validNum && !validEquip) {
+      return { ok: false, error: `Entry #${idx}: invalid slot reference` };
+    }
+  }
+  if (rec.state !== undefined) {
+    if (!rec.state || typeof rec.state !== 'object' || Array.isArray(rec.state)) {
+      return { ok: false, error: `Entry #${idx}: state must be an object` };
+    }
+    if (rec.state.container && Array.isArray(rec.state.container.items)) {
+      for (let i = 0; i < rec.state.container.items.length; i++) {
+        const sub = validateItemRecordForImport(rec.state.container.items[i], `${idx}.${i}`, depth + 1);
+        if (!sub.ok) return sub;
+      }
+    }
+    if (rec.state.enchantments !== undefined && !Array.isArray(rec.state.enchantments)) {
+      return { ok: false, error: `Entry #${idx}: enchantments must be an array` };
+    }
+  }
+  return { ok: true };
+}
+
+function validateEntriesImportPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'Root JSON must be an object' };
+  }
+  const entries = Array.isArray(payload.entries) ? payload.entries : (Array.isArray(payload) ? payload : null);
+  if (!entries) return { ok: false, error: 'Expected an "entries" array' };
+  if (entries.length > 500) return { ok: false, error: 'Too many entries (max 500 per import)' };
+  if (payload.checksum && typeof payload.checksum === 'string') {
+    const computed = sha256(JSON.stringify(entries));
+    if (!safeTokenEqual(payload.checksum, computed)) {
+      return { ok: false, error: 'Checksum mismatch — file appears corrupted or modified' };
+    }
+  }
+  const normalized = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (!e || typeof e !== 'object') return { ok: false, error: `Entry #${i}: must be an object` };
+    const kind = e.kind === 'equipment' || e.item_kind === 'equipment' ? 'equipment' : 'inventory';
+    const rec = e.record && typeof e.record === 'object' ? e.record : (e.itemRecord && typeof e.itemRecord === 'object' ? e.itemRecord : e);
+    const v = validateItemRecordForImport(rec, i);
+    if (!v.ok) return v;
+    normalized.push({
+      kind,
+      sourceServer: typeof e.sourceServer === 'string' && e.sourceServer.trim() ? e.sourceServer.trim().slice(0, 80) : 'import',
+      record: stripRawPlayerName(rec)
+    });
+  }
+  return { ok: true, entries: normalized };
+}
+
+function validatePcdImportPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'Root JSON must be an object' };
+  }
+  if (!payload.pcd || typeof payload.pcd !== 'object') {
+    return { ok: false, error: 'Missing "pcd" metadata object' };
+  }
+  if (payload.format && payload.format !== 'futurebridge-pcd-v1') {
+    return { ok: false, error: `Unsupported format "${String(payload.format)}" (expected futurebridge-pcd-v1)` };
+  }
+  if (payload.checksum && typeof payload.checksum === 'string') {
+    const computed = sha256(JSON.stringify({ pcd: payload.pcd, entries: payload.entries || [] }));
+    if (!safeTokenEqual(payload.checksum, computed)) {
+      return { ok: false, error: 'Checksum mismatch — PCD backup appears corrupted or tampered with' };
+    }
+  }
+  const entriesCheck = validateEntriesImportPayload({ entries: payload.entries || [] });
+  if (!entriesCheck.ok) return entriesCheck;
+  const rawName = typeof payload.pcd.pcdName === 'string' ? payload.pcd.pcdName.trim() : '';
+  const pcdName = validPcdName(rawName) ? rawName : generatePcdName();
+  return {
+    ok: true,
+    pcd: {
+      pcdName,
+      sharingEnabled: !!payload.pcd.sharingEnabled,
+      allowOpManagement: payload.pcd.allowOpManagement !== false,
+      frozen: !!payload.pcd.frozen,
+      revision: Number.isInteger(payload.pcd.revision) && payload.pcd.revision >= 0 ? payload.pcd.revision : 0
+    },
+    entries: entriesCheck.entries
+  };
+}
+
 const PORTAL_COLORS = ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure'];
 function portalColorKey(patternKey) {
   const hash = createHash('sha256').update(String(patternKey).trim().toLowerCase(), 'utf8').digest();
@@ -220,6 +336,10 @@ module.exports = {
   validPcdName,
   validFbUsername,
   generateFbUsername,
+  generatePcdName,
+  validateItemRecordForImport,
+  validateEntriesImportPayload,
+  validatePcdImportPayload,
   hashPin,
   verifyPin,
   normalizeRecoveryCode,

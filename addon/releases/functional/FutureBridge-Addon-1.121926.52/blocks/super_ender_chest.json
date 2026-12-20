@@ -1,0 +1,31 @@
+{
+  "format_version": "1.21.40",
+  "minecraft:block": {
+    "description": {
+      "identifier": "futurebridge:super_ender_chest",
+      "menu_category": {
+        "category": "items",
+        "group": "minecraft:itemGroup.name.chest"
+      }
+    },
+    "components": {
+      "minecraft:collision_box": true,
+      "minecraft:selection_box": true,
+      "minecraft:light_emission": 10,
+      "minecraft:destructible_by_mining": {
+        "seconds_to_destroy": 8.0
+      },
+      "minecraft:destructible_by_explosion": {
+        "explosion_resistance": 600.0
+      },
+      "minecraft:geometry": "minecraft:geometry.full_block",
+      "minecraft:material_instances": {
+        "*": {
+          "texture": "fb_super_ender_chest",
+          "render_method": "opaque"
+        }
+      },
+      "minecraft:map_color": "#1E8F6B"
+    }
+  }
+}

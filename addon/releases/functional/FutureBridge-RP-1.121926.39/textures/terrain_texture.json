@@ -1,0 +1,15 @@
+{
+  "resource_pack_name": "FutureBridge",
+  "texture_name": "atlas.terrain",
+  "padding": 8,
+  "num_mip_levels": 4,
+  "texture_data": {
+    "fb_portal_cyan": { "textures": "textures/blocks/fb_portal_cyan" },
+    "fb_portal_emerald": { "textures": "textures/blocks/fb_portal_emerald" },
+    "fb_portal_amber": { "textures": "textures/blocks/fb_portal_amber" },
+    "fb_portal_rose": { "textures": "textures/blocks/fb_portal_rose" },
+    "fb_portal_violet": { "textures": "textures/blocks/fb_portal_violet" },
+    "fb_portal_azure": { "textures": "textures/blocks/fb_portal_azure" },
+    "fb_super_ender_chest": { "textures": "textures/blocks/fb_super_ender_chest" }
+  }
+}
