@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.38');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.39');
 const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.32');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
@@ -16,15 +16,15 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 30]);
+  assert.deepEqual(bp.header.version, [1, 0, 31]);
   assert.deepEqual(rp.header.version, [1, 0, 1]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
   assert.deepEqual(rpDep.version, [1, 0, 1]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.30"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.38"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.31"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.39"/);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
 
   for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
@@ -65,6 +65,10 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'Only operators can initialize a FutureBridge Portal',
     'BlockPermutation.resolve', 'futurebridge:axis', '4x5 quartz portal frame',
     '/v1/portals/arrival', '/v1/portals/arrival/consume', 'consumePortalArrival', 'player.teleport',
+    'Role: Primary User', 'Role: Secondary User', 'Choose Shared PCD Type',
+    'promptSetPinAfterRecover', '/v1/pcd/pin/reset-after-recover', 'confirmHostFbUsername',
+    'minecraft:nausea', 'minecraft:portal_reverse_particle', 'spawnParticle',
+    'crossMessagingState', '/v1/ppi/cross-messaging', '/v1/chat/send', '/v1/chat/poll', 'futurebridge:xchat',
     '/v1/portals/activate', '/v1/portals/lookup', '/v1/portals/unregister',
     '/v1/ppi/op-management', '/v1/pcd/op-management', 'openMyApiMenu', 'options.bearerToken',
     'Disable Operator Management', 'Enable Operator Management',
@@ -81,6 +85,7 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     '/v1/api-admin/ppi/inspect', '/v1/api-admin/ppi/action',
     '/v1/api-admin/pcd/inspect', '/v1/api-admin/pcd/action',
     'My API — First-Time Register',
+    'Manage PCD — Denied',
     'if (pcd.sharingEnabled) form.button("Memberlist")'
   ]) {
     assert.equal(adminUi.includes(token), true, `Expected ${token} in api-admin-ui.js`);

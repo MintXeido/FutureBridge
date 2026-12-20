@@ -8,8 +8,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.8.4` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.4.zip`](releases/FutureBridge-API-0.8.4.zip)) |
-| **Behavior Pack** | `1.121926.38` | Manifest `1.0.30`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.38/`](addon/releases/functional/FutureBridge-Addon-1.121926.38/)) |
+| **API** | `0.8.5` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.5.zip`](releases/FutureBridge-API-0.8.5.zip)) |
+| **Behavior Pack** | `1.121926.39` | Manifest `1.0.31`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.39/`](addon/releases/functional/FutureBridge-Addon-1.121926.39/)) |
 | **Resource Pack** | `1.121926.32` | Manifest `1.0.1`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + 6 animated textures |
 
 ---
@@ -31,13 +31,13 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 ### Dashboards
 - **`/futurebridge:pendashboard` (Players):**
-  - **My PPI:** View summary, set/change FB username, request 12h data export link, request/cancel 24h deletion (unowned shared PCDs get a 48h grace period), toggle Auto IF-Sync, and toggle opt-in **Operator Management** (default disabled). Sensitive actions require Minecraft username confirmation.
-  - **My PCD:** Quick Setup (PCD name + 4-digit PIN, leading zeroes allowed; outputs one-time recovery code in chat), change name, two-step change PIN (verifies current PIN first), regenerate recovery code, enable/disable Shared PCD (disabling kicks shared members), toggle opt-in **Operator Management**, and manage shared/blocked members. Sensitive actions require 4-digit PIN + host Minecraft username.
+  - **My PPI:** View summary, set/change FB username, request 12h data export link, request/cancel 24h deletion (unowned shared PCDs get a 48h grace period), toggle Auto IF-Sync, toggle **Cross-Messaging** (relays chat across portal-linked servers; ephemeral 2-minute buffer), and toggle opt-in **Operator Management** (default disabled). Sensitive actions require Minecraft username confirmation.
+  - **My PCD:** Shows **Primary User** or **Secondary User** role and total member count **including the primary owner**. Primary owners manage Quick Setup, rename, two-step PIN change, **Regenerate Recovery Code** (confirm Host FB username only), enable/disable Shared PCD (**Pool** vs **Contributive**), toggle opt-in **Operator Management**, and manage shared/blocked members (cannot leave own PCD). Secondary users see a read-only summary and **Leave Shared PCD** only.
   - **Join PCD:** Requires host username, PCD name, and 4-digit PIN. When the joining player has an active own PCD, offers three modes:
     1. **Dormant My PCD** — freezes own PCD and disables sharing until leaving (restored on leave).
     2. **Merge My PCD** — extra warning confirmation; permanently moves entries into the host PCD.
     3. **Join as Contributor** — tags moved and newly stored/synced entries with `contributed_by_player_id` so leaving (or being kicked/blocked) returns that player's items cleanly.
-  - **Recover:** Accepts `Recovery Code`, `FB Username`, and `PCD Name` (no PIN required). Restores ownership to the recoverer and kicks any previous owner out of that PCD.
+  - **Recover:** Accepts `Recovery Code`, `FB Username`, and `PCD Name` (no PIN required). Restores ownership to the recoverer, kicks any previous owner, clears the old PIN, and prompts to set a new 4-digit PIN.
   - **Display NameTag:** Players appear as their PCD host's FutureBridge username (`displayHostUsername`), or their Minecraft username if not in/owning a configured PCD.
 - **`/futurebridge:stendashboard` (Operators):**
   - SPI summary of enrolled servers (`online`/`offline` via 90s heartbeat timeout), transfer host/port setup, enrollment verification/heartbeat, and **My API**.
@@ -49,7 +49,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 - Built as a **4×5** frame of quartz blocks (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow **2×3** interior (**no item frames required**).
 - **Operators only** may initialize a portal: right-clicking the frame with **Flint & Steel** (`world.beforeEvents.playerInteractWithBlock`) opens a **Link FutureBridge Portal** form listing all other registered servers (`GET /v1/portals/targets`).
 - Once a target server is selected, the portal waits in `pending_pair` state until the partner server builds a 4×5 portal targeting this server back. Once paired, both portals fill with flat 2px-thick animated portal planes (`geometry.fb_portal_plane`, rotated via `futurebridge:axis`) in a shared deterministic color (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). A 10-second `syncPortalStates()` loop lights waiting portals automatically and extinguishes them if the partner breaks its portal.
-- Standing inside an active portal shows a **5-second hotbar countdown** (step out to cancel). Newly spawned players have a **10-second arrival grace** and must exit the portal once before re-arming to prevent teleport loops.
+- Standing inside an active portal shows a **5-second hotbar countdown** with Nether-portal wobble (`nausea`, cleared on exit/arrival) and swirling particles (step out to cancel). Nearby active portals emit ambient portal particles. Newly spawned players have a **10-second arrival grace** and must exit the portal once before re-arming to prevent teleport loops.
+- **Cross-Server Messaging:** Players with **Cross-Messaging** enabled in **My PPI** have messages relayed across all servers connected via active portals (`beforeEvents.chatSend` when exposed, plus `/futurebridge:xchat` command fallback). Messages are ephemeral (purged after 2 minutes) and stored with the player's FB username or `"Player"`.
 - Before transferring via `@minecraft/server-admin` `transferPlayer(player, { hostname, port })`, FutureBridge performs a locked, verified `syncOrigin: "fsync"` upload (canceling the transfer on failure and skipping duplicate leave F-Sync) and queues `POST /v1/portals/arrival` so the receiving server teleports the player dead-center inside its destination 4×5 portal (`POST /v1/portals/arrival/consume`).
 
 ---
@@ -59,7 +60,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.38) + RP 1.121926.32
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.39) + RP 1.121926.32
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/
@@ -137,6 +138,6 @@ FB_INTEGRATION_TEST=1 node --test tests/api-integration.test.js
 
 ## Database Tables (`fb_` prefix)
 
-`fb_ppi`, `fb_identities`, `fb_sten_servers`, `fb_pcds`, `fb_pcd_chest`, `fb_pcd_members`, `fb_pcd_ops`, `fb_pcd_cooldowns`, `fb_consent_docs`, `fb_consents`, `fb_onboarding`, `fb_presence`, `fb_deletion_requests`, `fb_export_tokens`, `fb_rate_limits`, `fb_state_snapshots`, `fb_server_state`, `fb_audit_log`, `fb_portals`, `fb_portal_arrivals`, `fb_api_admin`, `fb_api_sessions`, `fb_freeze_state`, `fb_migrations`.
+`fb_ppi`, `fb_identities`, `fb_sten_servers`, `fb_pcds`, `fb_pcd_chest`, `fb_pcd_members`, `fb_pcd_ops`, `fb_pcd_cooldowns`, `fb_consent_docs`, `fb_consents`, `fb_onboarding`, `fb_presence`, `fb_deletion_requests`, `fb_export_tokens`, `fb_rate_limits`, `fb_state_snapshots`, `fb_server_state`, `fb_audit_log`, `fb_portals`, `fb_portal_arrivals`, `fb_cross_chat`, `fb_api_admin`, `fb_api_sessions`, `fb_freeze_state`, `fb_migrations`.
 
 For the exhaustive player-state field registry, Bedrock Script API capability matrix, and snapshot/transfer protocol design, see [docs/Player-State-Sync-Architecture.md](docs/Player-State-Sync-Architecture.md).

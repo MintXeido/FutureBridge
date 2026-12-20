@@ -450,16 +450,20 @@ function createAdminOps({
         return true;
       }
       const [rows] = await pool.execute(
-        'SELECT p.pcd_id AS pcdId, p.player_id AS ownerPlayerId, p.pcd_name AS pcdName, p.sharing_enabled AS sharingEnabled, p.frozen, p.allow_op_management AS allowOp, p.status, p.revision, pr.fb_username AS ownerFbUsername FROM fb_pcds p JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_id=? LIMIT 1',
+        'SELECT p.pcd_id AS pcdId, p.player_id AS ownerPlayerId, p.pcd_name AS pcdName, p.sharing_enabled AS sharingEnabled, p.shared_mode AS sharedMode, p.frozen, p.allow_op_management AS allowOp, p.status, p.revision, pr.fb_username AS ownerFbUsername FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_id=? LIMIT 1',
         [b.pcdId]
       );
-      if (!rows.length) { sendJson(res, 404, { error: 'pcd_not_found' }); return true; }
+      if (!rows.length) { sendJson(res, 404, { error: 'pcd_not_found', message: 'No PCD found with that UUID.' }); return true; }
       const pcd = rows[0];
-      if (!pcd.ownerFbUsername || pcd.ownerFbUsername.toLowerCase() !== b.hostFbUsername.trim().toLowerCase()) {
-        sendJson(res, 403, { error: 'host_username_mismatch', message: 'Host FutureBridge username did not match PCD owner.' });
+      if (!pcd.ownerFbUsername) {
+        sendJson(res, 403, { error: 'host_fb_username_unset', message: 'The PCD owner has not set a FutureBridge username in My PPI yet.' });
         return true;
       }
-      if (!pcd.allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'This PCD has disabled Allow Operator Management.' }); return true; }
+      if (pcd.ownerFbUsername.toLowerCase() !== b.hostFbUsername.trim().toLowerCase()) {
+        sendJson(res, 403, { error: 'host_username_mismatch', message: 'Host FutureBridge username did not match PCD owner (note: use the FB username, not PCD name).' });
+        return true;
+      }
+      if (!pcd.allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'Operator Management is disabled on this PCD. The owner must enable it in /pendashboard -> My PCD.' }); return true; }
       const [entries] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcd.pcdId]);
       const [members] = await pool.execute('SELECT m.player_id AS playerId, m.status, pr.fb_username AS fbUsername, pr.status AS profileStatus FROM fb_pcd_members m LEFT JOIN fb_ppi pr ON pr.player_id=m.player_id WHERE m.pcd_id=? ORDER BY m.created_at', [pcd.pcdId]);
       sendJson(res, 200, {

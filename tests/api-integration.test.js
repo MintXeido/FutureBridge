@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, recover redesign, join modes, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.8.5 roles, pool/contributive PCD, recover PIN reset, cross-chat, portals, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,15 +54,16 @@ test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, rec
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.8.4.
+    // 1. Health check reports 0.8.5.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.8.4');
+    assert.equal(health.json.version, '0.8.5');
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
     for (const t of tables) assert.equal(t.startsWith('fb_'), true, `Table ${t} must have fb_ prefix`);
     assert.equal(tables.includes('fb_portal_arrivals'), true);
+    assert.equal(tables.includes('fb_cross_chat'), true);
     assert.equal(tables.includes('fb_api_admin'), true);
     assert.equal(tables.includes('fb_api_sessions'), true);
     assert.equal(tables.includes('fb_freeze_state'), true);
@@ -73,6 +74,7 @@ test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, rec
     assert.equal(migs.includes('pcd-join-modes-and-recover-v2'), true);
     assert.equal(migs.includes('portal-server-pair-v2'), true);
     assert.equal(migs.includes('portal-arrival-teleport-v1'), true);
+    assert.equal(migs.includes('pcd-shared-mode-and-cross-chat-v1'), true);
     assert.equal(migs.includes('snapshots-json-to-mariadb-v1'), false);
 
     // 3. Enroll 3 test servers & configure endpoints.
@@ -108,10 +110,12 @@ test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, rec
     assert.equal((await req('/v1/ppi/username', 'POST', { sessionId: sid, serverId: sA, fbUsername: hostFb, confirmUsername: hostRaw }, tA)).status, 200);
     assert.equal((await req('/v1/ppi/username', 'POST', { sessionId: memSid, serverId: sA, fbUsername: memFb, confirmUsername: memRaw }, tA)).status, 200);
     assert.equal((await req('/v1/pcd/setup', 'POST', { playerId: hostId, pcdName, pin: '0123' }, tA)).status, 201);
-    const hostSetupInfo = await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: hostId, currentPin: '0123', confirmHostUsername: hostRaw }, tA);
+    // Regenerate recovery code now ONLY requires primary owner + confirmHostFbUsername!
+    assert.equal((await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: hostId, confirmHostFbUsername: 'WrongFb' }, tA)).status, 403);
+    const hostSetupInfo = await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: hostId, confirmHostFbUsername: hostFb }, tA);
     assert.equal(hostSetupInfo.status, 200);
     const hostRecCode = hostSetupInfo.json.recoveryCode;
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, sharedMode: 'pool', currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
 
     // 6. Auto IF-Sync deduplication: repeated syncOrigin:'fsync' replaces prior fsync entries, preserves manual entries.
     const manualMerge = await req(`/v1/chests/${hostId}/merge`, 'POST', {
@@ -288,13 +292,25 @@ test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, rec
     assert.equal(qArr.json.arrival.originY, 64);
     assert.equal(qArr.json.arrival.originZ, 10);
     assert.equal(qArr.json.arrival.axis, 'z');
-    // Wrong server cannot consume.
     assert.equal((await req('/v1/portals/arrival/consume', 'POST', { serverId: sC, playerId: hostId }, tC)).json.arrival, null);
-    // Correct server consumes atomically once.
     const cArr1 = await req('/v1/portals/arrival/consume', 'POST', { serverId: sB, playerId: hostId }, tB);
     assert.equal(cArr1.json.arrival.originX, 10);
     assert.equal(cArr1.json.arrival.axis, 'z');
     assert.equal((await req('/v1/portals/arrival/consume', 'POST', { serverId: sB, playerId: hostId }, tB)).json.arrival, null);
+
+    // 11c. Cross-Server Messaging (relays only across portal-linked servers, respects toggle!).
+    const pollInit = await req(`/v1/chat/poll?serverId=${sB}&afterId=0`, 'GET', undefined, tB);
+    const startCursor = pollInit.json.lastId;
+    assert.equal((await req('/v1/ppi/cross-messaging', 'POST', { sessionId: sid, serverId: sA, enabled: false }, tA)).json.crossMessaging, false);
+    assert.equal((await req('/v1/chat/send', 'POST', { serverId: sA, playerId: hostId, message: 'ShouldStayLocal' }, tA)).json.status, 'local_only');
+    assert.equal((await req('/v1/ppi/cross-messaging', 'POST', { sessionId: sid, serverId: sA, enabled: true }, tA)).json.crossMessaging, true);
+    const sentX = await req('/v1/chat/send', 'POST', { serverId: sA, playerId: hostId, message: 'HelloGildma' }, tA);
+    assert.equal(sentX.status, 201);
+    assert.deepEqual(sentX.json.deliveredServers, [sB]);
+    const polledB = await req(`/v1/chat/poll?serverId=${sB}&afterId=${startCursor}`, 'GET', undefined, tB);
+    assert.equal(polledB.json.messages.length, 1);
+    assert.equal(polledB.json.messages[0].message, 'HelloGildma');
+    assert.equal(polledB.json.messages[0].senderDisplay, hostFb);
 
     // Unregistering B drops A back to pending_pair (active=false) while preserving targetServerId.
     await req('/v1/portals/unregister', 'POST', { serverId: sB, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10 }, tB);
@@ -315,6 +331,10 @@ test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, rec
     assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '0');
     const memSumIn = await req(`/v1/pendashboard/summary?sessionId=${memSid}&serverId=${sA}`, 'GET', undefined, tA);
     assert.equal(memSumIn.json.displayHostUsername, hostFb);
+    assert.equal(memSumIn.json.activePcdRole, 'secondary');
+    assert.equal(memSumIn.json.sharedMembership.memberCount, 2, 'Primary + 1 secondary = 2');
+    // Secondary user CANNOT regenerate host recovery code!
+    assert.equal((await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: memId, confirmHostFbUsername: hostFb }, tA)).status, 403);
 
     // Leave returns contributed entry AND restores own sharing_enabled=1!
     const lCont = await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA);
@@ -339,18 +359,26 @@ test('live API + MariaDB 0.8.4 portal arrival teleport, server-pair portals, rec
     const hostChestAfterMerge = await req(`/v1/chests/${hostId}`, 'GET', undefined, tA);
     assert.equal(hostChestAfterMerge.json.entries.some(e => e.record.typeId === 'minecraft:gold_ingot' && e.contributedByPlayerId === null), true);
 
-    // 12d. Recover redesigned: recoveryCode + fbUsername + pcdName reclaims ownership & kicks previous owner!
+    // Primary user CANNOT leave their own PCD!
+    assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: hostId }, tA)).status, 400);
+
+    // 12d. Recover redesigned: recoveryCode + fbUsername + pcdName reclaims ownership, kicks previous owner, & clears PIN!
     assert.equal((await req('/v1/pcd/recover', 'POST', { sessionId: memSid, serverId: sA, recoveryCode: 'FB-XXXX-XXXX-XXXX', fbUsername: hostFb, pcdName }, tA)).status, 401);
     const rec = await req('/v1/pcd/recover', 'POST', { sessionId: memSid, serverId: sA, recoveryCode: hostRecCode, fbUsername: hostFb, pcdName }, tA);
     assert.equal(rec.status, 200);
     assert.equal(rec.json.kickedPreviousOwner, true);
+    assert.equal(rec.json.requiresNewPin, true);
     assert.equal(rec.json.playerId, memId);
     assert.equal(sql(`SELECT player_id FROM fb_pcds WHERE pcd_id='${hostPcdId}'`), memId);
+    assert.equal(sql(`SELECT pin_hash IS NULL FROM fb_pcds WHERE pcd_id='${hostPcdId}'`), '1');
+    // Set new PIN after recover succeeds once, then rejects second attempt (409 pin_already_set).
+    assert.equal((await req('/v1/pcd/pin/reset-after-recover', 'POST', { sessionId: memSid, serverId: sA, newPin: '0987' }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/pin/reset-after-recover', 'POST', { sessionId: memSid, serverId: sA, newPin: '0000' }, tA)).status, 409);
     // Track replacement PCDs created during recovery for clean teardown.
     const extraPcds = sql(`SELECT pcd_id FROM fb_pcds WHERE player_id IN ('${hostId}','${memId}')`).split('\n').filter(Boolean);
     for (const pid of extraPcds) if (!createdPcdIds.includes(pid)) createdPcdIds.push(pid);
   } finally {
-    sql(`DELETE FROM fb_portals WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_portal_arrivals WHERE target_server_id IN ('${sA}','${sB}','${sC}');`);
+    sql(`DELETE FROM fb_portals WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_portal_arrivals WHERE target_server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_cross_chat WHERE source_server_id IN ('${sA}','${sB}','${sC}') OR target_server_id IN ('${sA}','${sB}','${sC}');`);
     for (const id of createdPlayerIds) {
       sql(`DELETE FROM fb_export_tokens WHERE player_id='${id}'; DELETE FROM fb_deletion_requests WHERE player_id='${id}'; DELETE FROM fb_state_snapshots WHERE player_id='${id}'; DELETE FROM fb_server_state WHERE player_id='${id}'; DELETE FROM fb_pcd_members WHERE player_id='${id}'; DELETE FROM fb_pcd_chest WHERE player_id='${id}'; DELETE FROM fb_pcd_ops WHERE player_id='${id}'; DELETE FROM fb_pcd_cooldowns WHERE player_id='${id}'; DELETE FROM fb_presence WHERE player_id='${id}'; DELETE FROM fb_consents WHERE provider='futurebridge-player' AND subject='${id}'; DELETE FROM fb_identities WHERE player_id='${id}'; DELETE FROM fb_rate_limits WHERE scope_key LIKE '%${id}%'; DELETE FROM fb_audit_log WHERE player_id='${id}';`);
     }
