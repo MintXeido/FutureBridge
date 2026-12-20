@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.39');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.40');
 const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.32');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
@@ -16,15 +16,15 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 31]);
+  assert.deepEqual(bp.header.version, [1, 0, 32]);
   assert.deepEqual(rp.header.version, [1, 0, 1]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
   assert.deepEqual(rpDep.version, [1, 0, 1]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.31"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.39"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.32"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.40"/);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
 
   for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
@@ -73,7 +73,9 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     '/v1/ppi/op-management', '/v1/pcd/op-management', 'openMyApiMenu', 'options.bearerToken',
     'Disable Operator Management', 'Enable Operator Management',
     'GameMode', 'player.setGameMode', 'restoreExtendedPlayerState',
-    'syncPlayerNameTag', 'Join PCD — Choose Mode', 'Join as Contributor', 'Recover PCD Ownership'
+    'syncPlayerNameTag', '/v1/pcd/join/preview', '/v1/pcd/merge-own',
+    'Confirm Join Shared PCD', 'Join & Keep Own PCD Dormant', 'Join & Merge Own PCD',
+    'Merge My Dormant PCD', 'Recover PCD Ownership'
   ]) {
     assert.equal(script.includes(token), true, `Expected ${token} in main.js`);
   }

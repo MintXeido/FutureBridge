@@ -1,20 +1,27 @@
-FutureBridge API 0.8.5
+FutureBridge API 0.8.6
 
-Key changes in 0.8.5
+Key changes in 0.8.6
 --------------------
-- Shared PCD roles & types:
-  - fb_pcds.shared_mode ENUM('pool','contributive') NOT NULL DEFAULT 'pool'.
-  - GET /v1/pendashboard/summary returns activePcdRole, ownPcd.memberCount (includes primary),
-    ownPcd.pinRequired, ownPcd.sharedMode, sharedMembership (role, sharedMode, memberCount incl. primary),
-    and crossMessaging.
-  - POST /v1/pcd/leave rejects primary owners with 400 primary_cannot_leave.
-  - POST /v1/pcd/recovery/regenerate requires primary owner + confirmHostFbUsername only (no PIN).
-  - POST /v1/pcd/recover clears pin_hash=NULL and returns requiresNewPin:true.
-  - New POST /v1/pcd/pin/reset-after-recover sets a new 4-digit PIN when pin_hash IS NULL.
-  - Admin /v1/api-admin/pcd/inspect uses LEFT JOIN + explicit errors (host_fb_username_unset,
-    host_username_mismatch, operator_management_disabled).
-- Cross-Server Messaging (only across active portal-connected servers):
-  - fb_ppi.cross_messaging TINYINT(1) NOT NULL DEFAULT 1; POST /v1/ppi/cross-messaging.
-  - fb_cross_chat ephemeral table (auto-purged after 2 minutes).
-  - POST /v1/chat/send & GET /v1/chat/poll?serverId=...&afterId=...
-- Migration key: pcd-shared-mode-and-cross-chat-v1.
+- Clarified Pool vs Contributive shared PCD semantics:
+  - Pool PCD (shared_mode='pool'): chest entries carry NO player representation
+    (contributed_by_player_id=NULL). Switching a shared PCD to 'pool' clears existing
+    contributed_by_player_id tags; leaving gives no fair-share return.
+  - Contributive PCD (shared_mode='contributive'): chest entries carry player
+    representation (contributed_by_player_id=playerId). Leaving, being kicked, or
+    being blocked returns the departing member's fair-share entries to their own PCD.
+- New POST /v1/pcd/join/preview:
+  - Validates host username, PCD name, 4-digit PIN, and blocklist (rate-limited).
+  - Returns sharedMode, memberCount (incl. primary), ownPcdStatus, ownEntryCount,
+    alreadyInSharedPcd, currentHostPcdName, and currentHostSharedMode.
+- New POST /v1/pcd/merge-own:
+  - Merges a secondary member's dormant own PCD entries into their active shared PCD,
+    tagging contributed_by_player_id strictly if host shared_mode='contributive'.
+- Updated POST /v1/pcd/join:
+  - Supports joinMode 'dormant' | 'merge'.
+  - Cleanly leaves any prior different shared PCD first via restoreDepartingMemberPcd,
+    returning leftPreviousHost and returnedFromPrevious.
+- Updated GET /v1/pendashboard/summary:
+  - Adds ownPcd.entryCount.
+- Updated POST /v1/chests/:playerId/merge:
+  - Tags contributed_by_player_id strictly when effective.isSharedMember &&
+    effective.sharedMode === 'contributive'.

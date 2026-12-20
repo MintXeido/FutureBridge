@@ -8,8 +8,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.8.5` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.5.zip`](releases/FutureBridge-API-0.8.5.zip)) |
-| **Behavior Pack** | `1.121926.39` | Manifest `1.0.31`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.39/`](addon/releases/functional/FutureBridge-Addon-1.121926.39/)) |
+| **API** | `0.8.6` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.6.zip`](releases/FutureBridge-API-0.8.6.zip)) |
+| **Behavior Pack** | `1.121926.40` | Manifest `1.0.32`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.40/`](addon/releases/functional/FutureBridge-Addon-1.121926.40/)) |
 | **Resource Pack** | `1.121926.32` | Manifest `1.0.1`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + 6 animated textures |
 
 ---
@@ -32,11 +32,10 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ### Dashboards
 - **`/futurebridge:pendashboard` (Players):**
   - **My PPI:** View summary, set/change FB username, request 12h data export link, request/cancel 24h deletion (unowned shared PCDs get a 48h grace period), toggle Auto IF-Sync, toggle **Cross-Messaging** (relays chat across portal-linked servers; ephemeral 2-minute buffer), and toggle opt-in **Operator Management** (default disabled). Sensitive actions require Minecraft username confirmation.
-  - **My PCD:** Shows **Primary User** or **Secondary User** role and total member count **including the primary owner**. Primary owners manage Quick Setup, rename, two-step PIN change, **Regenerate Recovery Code** (confirm Host FB username only), enable/disable Shared PCD (**Pool** vs **Contributive**), toggle opt-in **Operator Management**, and manage shared/blocked members (cannot leave own PCD). Secondary users see a read-only summary and **Leave Shared PCD** only.
-  - **Join PCD:** Requires host username, PCD name, and 4-digit PIN. When the joining player has an active own PCD, offers three modes:
-    1. **Dormant My PCD** — freezes own PCD and disables sharing until leaving (restored on leave).
-    2. **Merge My PCD** — extra warning confirmation; permanently moves entries into the host PCD.
-    3. **Join as Contributor** — tags moved and newly stored/synced entries with `contributed_by_player_id` so leaving (or being kicked/blocked) returns that player's items cleanly.
+  - **My PCD:** Shows **Primary User** or **Secondary User** role and total member count **including the primary owner**. Primary owners manage Quick Setup, rename, two-step PIN change, **Regenerate Recovery Code** (confirm Host FB username only), enable/disable Shared PCD (**Pool**: no player representation / no fair-share on leave, or **Contributive**: entries tagged per player / fair-share returned on leave), toggle opt-in **Operator Management**, and manage shared/blocked members (cannot leave own PCD). Secondary users see a read-only summary, **Own Dormant Entries**, an optional **Merge My Dormant PCD** action (when dormant entries > 0), and **Leave Shared PCD**.
+  - **Join PCD:** Prompts for host username, PCD name, and 4-digit PIN, then previews the target via `POST /v1/pcd/join/preview` and displays a **Confirm Join Shared PCD** dialog explaining whether the target is **Pool** or **Contributive** and its exact consequences (plus a warning if the player is already in another shared PCD that they will leave first). Offers two options:
+    1. **Join & Keep Own PCD Dormant** — freezes own PCD and disables sharing until leaving (restored on leave; merging remains available later in **My PCD** via `POST /v1/pcd/merge-own`).
+    2. **Join & Merge Own PCD** — extra warning confirmation reflecting Pool (no player representation / non-separable) vs Contributive (tagged with Player ID / returned on leave).
   - **Recover:** Accepts `Recovery Code`, `FB Username`, and `PCD Name` (no PIN required). Restores ownership to the recoverer, kicks any previous owner, clears the old PIN, and prompts to set a new 4-digit PIN.
   - **Display NameTag:** Players appear as their PCD host's FutureBridge username (`displayHostUsername`), or their Minecraft username if not in/owning a configured PCD.
 - **`/futurebridge:stendashboard` (Operators):**
@@ -60,7 +59,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.39) + RP 1.121926.32
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.40) + RP 1.121926.32
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/
