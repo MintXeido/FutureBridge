@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.9.0 lists, SPI revoke/lists/approval/meta, Panic/Lockdown, Shared PCD, Reset PIN, and portals suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.9.1 Hetzner optimizations, ring-buffer chat, batch presence, lists, SPI, Panic/Lockdown suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,10 +54,11 @@ test('live API + MariaDB 0.9.0 lists, SPI revoke/lists/approval/meta, Panic/Lock
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.9.0, deprecated contributive columns dropped, fb_settings defaults true, beta consent active.
+    // 1. Health check reports 0.9.1, deprecated columns & fb_cross_chat table dropped, fb_settings defaults true, beta consent active.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.9.0');
+    assert.equal(health.json.version, '0.9.1');
+    assert.equal(sql("SHOW TABLES LIKE 'fb_cross_chat'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_chest LIKE 'contributed_by_player_id'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
@@ -69,7 +70,7 @@ test('live API + MariaDB 0.9.0 lists, SPI revoke/lists/approval/meta, Panic/Lock
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
     for (const t of tables) assert.equal(t.startsWith('fb_'), true, `Table ${t} must have fb_ prefix`);
     assert.equal(tables.includes('fb_portal_arrivals'), true);
-    assert.equal(tables.includes('fb_cross_chat'), true);
+    assert.equal(tables.includes('fb_cross_chat'), false);
     assert.equal(tables.includes('fb_api_admin'), true);
     assert.equal(tables.includes('fb_api_sessions'), true);
     assert.equal(tables.includes('fb_freeze_state'), true);
@@ -312,7 +313,12 @@ test('live API + MariaDB 0.9.0 lists, SPI revoke/lists/approval/meta, Panic/Lock
     assert.equal(cArr1.json.arrival.axis, 'z');
     assert.equal((await req('/v1/portals/arrival/consume', 'POST', { serverId: sB, playerId: hostId }, tB)).json.arrival, null);
 
-    // 11c. Cross-Server Messaging (relays only across portal-linked servers, respects toggle!).
+    // 11c. Cross-Server Messaging (in-memory ring buffer) & batched presence heartbeat.
+    assert.equal((await req('/v1/presence/batch', 'POST', { serverId: sA, playerIds: [hostId] }, tA)).json.count, 1);
+    const hbCombined = await req(`/v1/spi/servers/${sA}/heartbeat`, 'POST', {}, tA);
+    assert.equal(typeof hbCombined.json.lastChatId, 'number');
+    assert.equal(typeof hbCombined.json.portalVersion, 'number');
+    assert.equal(hbCombined.json.forceAutoIfSync, true);
     const pollInit = await req(`/v1/chat/poll?serverId=${sB}&afterId=0`, 'GET', undefined, tB);
     const startCursor = pollInit.json.lastId;
     assert.equal((await req('/v1/ppi/cross-messaging', 'POST', { sessionId: sid, serverId: sA, enabled: false }, tA)).json.crossMessaging, false);
@@ -491,7 +497,7 @@ test('live API + MariaDB 0.9.0 lists, SPI revoke/lists/approval/meta, Panic/Lock
     const extraPcds = sql(`SELECT pcd_id FROM fb_pcds WHERE player_id IN ('${hostId}','${memId}')`).split('\n').filter(Boolean);
     for (const pid of extraPcds) if (!createdPcdIds.includes(pid)) createdPcdIds.push(pid);
   } finally {
-    sql(`DELETE FROM fb_portals WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_portal_arrivals WHERE target_server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_cross_chat WHERE source_server_id IN ('${sA}','${sB}','${sC}') OR target_server_id IN ('${sA}','${sB}','${sC}');`);
+    sql(`DELETE FROM fb_portals WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_portal_arrivals WHERE target_server_id IN ('${sA}','${sB}','${sC}');`);
     for (const id of createdPlayerIds) {
       sql(`DELETE FROM fb_export_tokens WHERE player_id='${id}'; DELETE FROM fb_deletion_requests WHERE player_id='${id}'; DELETE FROM fb_state_snapshots WHERE player_id='${id}'; DELETE FROM fb_server_state WHERE player_id='${id}'; DELETE FROM fb_pcd_members WHERE player_id='${id}'; DELETE FROM fb_pcd_chest WHERE player_id='${id}'; DELETE FROM fb_pcd_ops WHERE player_id='${id}'; DELETE FROM fb_pcd_cooldowns WHERE player_id='${id}'; DELETE FROM fb_presence WHERE player_id='${id}'; DELETE FROM fb_consents WHERE provider='futurebridge-player' AND subject='${id}'; DELETE FROM fb_identities WHERE player_id='${id}'; DELETE FROM fb_rate_limits WHERE scope_key LIKE '%${id}%'; DELETE FROM fb_audit_log WHERE player_id='${id}';`);
     }

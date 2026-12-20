@@ -1,0 +1,2677 @@
+import { world, system, ItemStack, EnchantmentTypes, EquipmentSlot, EntityComponentTypes, BlockPermutation, CommandPermissionLevel, CustomCommandStatus, GameMode } from "@minecraft/server";
+import { ActionFormData, ModalFormData } from "@minecraft/server-ui";
+import { http, HttpRequest, HttpRequestMethod, HttpHeader } from "@minecraft/server-net";
+import { transferPlayer } from "@minecraft/server-admin";
+import { openMyApiMenu } from "./api-admin-ui.js";
+
+const CONFIG_KEYS = {
+  apiUrl: "futurebridge:api_url",
+  serverId: "futurebridge:server_id",
+  serverName: "futurebridge:server_name",
+  serverToken: "futurebridge:server_token"
+};
+let bridgeConfig;
+let enrollmentVerified = false;
+let enrollmentCheckAttempted = false;
+let enrollmentAuthRejected = false;
+let verificationInProgress = false;
+const COMMAND_COOLDOWN_MS = 10000;
+const MAX_CONTAINER_DEPTH = 8;
+const PORTAL_COLORS = new Set(["cyan", "emerald", "amber", "rose", "violet", "azure"]);
+const portalCooldowns = new Map();
+const portalCountdowns = new Map();
+const portalArrivalGrace = new Map();
+const portalMustExit = new Set();
+const portalTransferring = new Set();
+let cachedPortals = [];
+const PORTAL_COUNTDOWN_MS = 5000;
+const PORTAL_ARRIVAL_GRACE_MS = 10000;
+const autoIfSyncState = new Map();
+let forceAutoIfSyncCached = true;
+let sharedPcdEnabledCached = true;
+let panicModeCached = false;
+let lockdownModeCached = false;
+let lastKnownPortalVersion = 0;
+let lastChatActivityMs = 0;
+const activeSyncCount = new Map();
+
+function setSyncIndicator(player, active) {
+  if (!isPlayerValid(player)) return;
+  try {
+    const prev = activeSyncCount.get(player.id) || 0;
+    const next = Math.max(0, prev + (active ? 1 : -1));
+    if (next === 0) activeSyncCount.delete(player.id);
+    else activeSyncCount.set(player.id, next);
+    if (next > 0 && prev === 0) {
+      player.onScreenDisplay.setTitle("fb_sync_active", { fadeInDuration: 0, stayDuration: 600, fadeOutDuration: 0 });
+    } else if (next === 0 && prev > 0) {
+      player.onScreenDisplay.setTitle("", { fadeInDuration: 0, stayDuration: 1, fadeOutDuration: 0 });
+    }
+  } catch {}
+}
+const crossMessagingState = new Map();
+let chatCursor = 0;
+let chatCursorInitialized = false;
+const onboarding = new Map();
+const onboardingInFlight = new Map();
+const activeConsentPrompts = new Set();
+const localOperations = new Set();
+const ADDON_VERSION = "1.121926.45";
+const MANIFEST_VERSION = "1.0.37";
+function syncPlayerNameTag(player, summary) {
+  if (!isPlayerValid(player)) return;
+  try {
+    const desired = (summary && typeof summary.displayHostUsername === "string" && summary.displayHostUsername.trim())
+      ? summary.displayHostUsername.trim()
+      : player.name;
+    if (player.nameTag !== desired) player.nameTag = desired;
+  } catch {}
+}
+const PREFIX = "§b[FutureBridge]§r ";
+const CLAIM_LEASE_MS = 120000;
+const quickSetupPrompted = new Set();
+
+function isOperator(player) {
+  try { return player.playerPermissionLevel >= 2; } catch { return false; }
+}
+function kickPlayer(player, reason) {
+  if (!isPlayerValid(player)) return;
+  try {
+    player.dimension.runCommand(`kick "${player.name.replace(/"/g, "")}" ${reason}`);
+  } catch (error) {
+    console.warn(`[FutureBridge Security] Could not kick player: ${error}`);
+  }
+}
+function kickAllOnlinePlayers(reason) {
+  for (const p of world.getAllPlayers()) kickPlayer(p, reason);
+}
+function kickIfApiDown(player) {
+  if (!isPlayerValid(player)) return;
+  if (!bridgeConfig?.apiUrl || !bridgeConfig?.serverId || !bridgeConfig?.serverToken) return;
+  if (enrollmentVerified || !enrollmentCheckAttempted || enrollmentAuthRejected) return;
+  if (isOperator(player)) {
+    tell(player, "§eFutureBridge API is currently unavailable. As an operator, you remain connected; non-operators are blocked to protect PCD data.");
+    return;
+  }
+  const reason = "FutureBridge API is currently unavailable. To protect your Player Cloud Data, access is temporarily paused. Please try again later.";
+  try {
+    player.dimension.runCommand(`kick "${player.name.replace(/"/g, "")}" ${reason}`);
+  } catch (error) {
+    console.warn(`[FutureBridge Security] Could not kick non-operator on API outage: ${error}`);
+  }
+}
+const ARMOR_AND_OFFHAND_SLOTS = [
+  ["Head", EquipmentSlot?.Head ?? "Head"],
+  ["Chest", EquipmentSlot?.Chest ?? "Chest"],
+  ["Legs", EquipmentSlot?.Legs ?? "Legs"],
+  ["Feet", EquipmentSlot?.Feet ?? "Feet"],
+  ["Offhand", EquipmentSlot?.Offhand ?? "Offhand"]
+];
+
+function isPlayerValid(player) {
+  try { return !!player && player.isValid !== false; } catch { return false; }
+}
+function logPlayerRef(player, session) {
+  if (session?.playerId) return `playerId=${session.playerId}`;
+  return `runtime=${player?.id ?? "unknown"}`;
+}
+function tell(player, message) { if (!isPlayerValid(player)) return; try { player.sendMessage(PREFIX + message); } catch {} }
+function logDiagnostic(message) { console.warn(`[FutureBridge Diagnostic] ${message}`); }
+function invalidateConsent(player) {
+  const existing = onboarding.get(player?.id);
+  if (existing) onboarding.set(player.id, { ...existing, consented: false, optionalPrompted: false });
+  else if (player?.id) onboarding.delete(player.id);
+}
+
+function readBookState(item, record) {
+  const isBookType = item.typeId === "minecraft:written_book" || item.typeId === "minecraft:writable_book";
+  let bookComponent;
+  try { bookComponent = item.getComponent("minecraft:book"); } catch {}
+  if (!bookComponent) {
+    if (isBookType) {
+      record.stateWarnings = [...(record.stateWarnings || []), "book-content-not-serialized; minecraft:book component unavailable in this runtime"];
+    }
+    return;
+  }
+  const pages = [];
+  let pageCount = 0;
+  try { pageCount = Number.isInteger(bookComponent.pageCount) ? Math.max(0, Math.min(bookComponent.pageCount, 50)) : 0; }
+  catch (error) { record.stateWarnings = [...(record.stateWarnings || []), `book-pagecount-read:${error}`]; return; }
+  for (let i = 0; i < pageCount; i++) {
+    let page = undefined;
+    try {
+      if (typeof bookComponent.getRawPageContent === "function") page = bookComponent.getRawPageContent(i);
+      if (page === undefined && typeof bookComponent.getPageContent === "function") page = bookComponent.getPageContent(i);
+    } catch (error) {
+      record.stateWarnings = [...(record.stateWarnings || []), `book-page-${i}-read:${error}`];
+      continue;
+    }
+    if (page === undefined || page === null) pages.push("");
+    else if (typeof page === "string") pages.push(page);
+    else pages.push(JSON.parse(JSON.stringify(page)));
+  }
+  const book = { signed: item.typeId === "minecraft:written_book", pages };
+  try { if (typeof bookComponent.title === "string" && bookComponent.title.length) book.title = bookComponent.title; } catch {}
+  try { if (typeof bookComponent.author === "string" && bookComponent.author.length) book.author = bookComponent.author; } catch {}
+  if (book.title || book.author) book.signed = item.typeId === "minecraft:written_book" || book.signed;
+  record.state.book = book;
+}
+
+function getItemContainer(item) {
+  for (const id of ["minecraft:inventory", "minecraft:container"]) {
+    try {
+      const comp = item.getComponent(id);
+      if (comp?.container) return { componentId: id, container: comp.container };
+    } catch {}
+  }
+  return undefined;
+}
+
+function isBundleLike(typeId) {
+  return typeof typeId === "string" && (typeId === "minecraft:bundle" || typeId.endsWith("_bundle") || typeId.includes("shulker_box"));
+}
+
+function readContainerState(item, record, depth) {
+  const found = getItemContainer(item);
+  if (!found) {
+    if (isBundleLike(item.typeId)) {
+      let available = "unknown";
+      try {
+        if (typeof item.getComponents === "function") available = item.getComponents().map(c => c?.typeId || "unknown").join(",");
+      } catch {}
+      record.stateWarnings = [...(record.stateWarnings || []), `container-component-unavailable; typeId=${item.typeId}; components=${available}`];
+    }
+    return;
+  }
+  const { componentId, container } = found;
+  if (depth >= MAX_CONTAINER_DEPTH) {
+    record.stateWarnings = [...(record.stateWarnings || []), `container-depth-limit-exceeded:${depth}`];
+    return;
+  }
+  const items = [];
+  for (let slot = 0; slot < container.size; slot++) {
+    let nested;
+    try { nested = container.getItem(slot); }
+    catch (error) { record.stateWarnings = [...(record.stateWarnings || []), `container-slot-${slot}-read:${error}`]; continue; }
+    if (!nested) continue;
+    const nestedRecord = itemRecord(nested, slot, depth + 1);
+    if (nestedRecord) items.push(nestedRecord);
+  }
+  if (items.length || isBundleLike(item.typeId)) {
+    record.state.container = { componentId, size: container.size, items };
+  }
+}
+
+function itemRecord(item, slot, depth = 0) {
+  if (!item) return null;
+  const record = { slot, typeId: item.typeId, amount: item.amount, state: {} };
+  try { if (item.nameTag) record.state.nameTag = item.nameTag; } catch {}
+  try {
+    const durability = item.getComponent("minecraft:durability");
+    if (durability) record.state.durability = { damage: durability.damage, maxDurability: durability.maxDurability };
+  } catch (error) { record.stateWarnings = [...(record.stateWarnings || []), `durability-read:${error}`]; }
+  try {
+    const lore = typeof item.getLore === "function" ? item.getLore() : [];
+    if (Array.isArray(lore) && lore.length) record.state.lore = lore;
+  } catch (error) { record.stateWarnings = [...(record.stateWarnings || []), `lore-read:${error}`]; }
+  try {
+    const enchantable = item.getComponent("minecraft:enchantable");
+    if (enchantable && typeof enchantable.getEnchantments === "function") {
+      const enchantments = enchantable.getEnchantments().map(enchantment => ({ typeId: enchantment.type?.id, level: enchantment.level }))
+        .filter(enchantment => typeof enchantment.typeId === "string" && Number.isInteger(enchantment.level));
+      if (enchantments.length) record.state.enchantments = enchantments;
+    }
+  } catch (error) { record.stateWarnings = [...(record.stateWarnings || []), `enchantment-read:${error}`]; }
+  try { if (typeof item.keepOnDeath === "boolean" && item.keepOnDeath) record.state.keepOnDeath = true; } catch {}
+  try { if (typeof item.lockMode === "string" && item.lockMode !== "none") record.state.lockMode = item.lockMode; } catch {}
+  readBookState(item, record);
+  readContainerState(item, record, depth);
+  if (!Object.keys(record.state).length) delete record.state;
+  return record;
+}
+
+function applyBookState(stack, book, label) {
+  if (!book || typeof book !== "object") return;
+  const bookComponent = stack.getComponent("minecraft:book");
+  if (!bookComponent) throw new Error(`${label} has book data but minecraft:book component is unavailable`);
+  const pages = Array.isArray(book.pages) ? book.pages : [];
+  if (pages.length) {
+    if (typeof bookComponent.setContents === "function") {
+      bookComponent.setContents(pages);
+    } else if (typeof bookComponent.setPageContent === "function") {
+      for (let i = 0; i < pages.length; i++) bookComponent.setPageContent(i, pages[i]);
+    } else {
+      throw new Error(`${label} has book pages but no writable book setter is exposed`);
+    }
+  }
+  if (book.signed) {
+    if (typeof bookComponent.signBook !== "function") {
+      throw new Error(`${label} is a signed book but signBook is unavailable in this runtime`);
+    }
+    const title = typeof book.title === "string" ? book.title.slice(0, 16) : "Untitled";
+    const author = typeof book.author === "string" ? book.author : "Unknown";
+    bookComponent.signBook(title, author);
+  }
+}
+
+function applyContainerState(stack, containerState, label, depth) {
+  if (!containerState || typeof containerState !== "object") return;
+  const items = Array.isArray(containerState.items) ? containerState.items : [];
+  if (!items.length) return;
+  if (depth >= MAX_CONTAINER_DEPTH) throw new Error(`${label} exceeds maximum container nesting depth (${MAX_CONTAINER_DEPTH})`);
+  const found = getItemContainer(stack);
+  if (!found) throw new Error(`${label} has nested contents but no item inventory/container component is exposed`);
+  const { container } = found;
+  for (const nestedRecord of items) {
+    const nestedStack = prepareItem(nestedRecord, `${label} -> ${nestedRecord?.typeId || "unknown"}`, depth + 1);
+    const slot = nestedRecord?.slot;
+    let placed = false;
+    if (Number.isInteger(slot) && slot >= 0 && slot < container.size) {
+      try {
+        if (!container.getItem(slot)) {
+          container.setItem(slot, nestedStack);
+          placed = true;
+        }
+      } catch {}
+    }
+    if (!placed) {
+      const leftover = container.addItem(nestedStack);
+      if (leftover) throw new Error(`${label} container could not fit nested item ${nestedRecord?.typeId || "unknown"}`);
+    }
+  }
+}
+
+function applyItemState(stack, state, label, depth = 0) {
+  if (!state || typeof state !== "object") return;
+  if (state.book) applyBookState(stack, state.book, label);
+  if (typeof state.nameTag === "string" && state.nameTag.length) stack.nameTag = state.nameTag;
+  if (Array.isArray(state.lore) && typeof stack.setLore === "function") stack.setLore(state.lore);
+  if (state.durability && Number.isInteger(state.durability.damage)) {
+    const durability = stack.getComponent("minecraft:durability");
+    if (!durability) throw new Error(`${label} has durability data but no durability component`);
+    if (state.durability.damage < 0 || state.durability.damage > durability.maxDurability) throw new Error(`${label} has out-of-range durability damage`);
+    durability.damage = state.durability.damage;
+  }
+  if (Array.isArray(state.enchantments) && state.enchantments.length) {
+    const enchantable = stack.getComponent("minecraft:enchantable");
+    if (!enchantable) throw new Error(`${label} has enchantments but no enchantable component`);
+    for (const saved of state.enchantments) {
+      if (typeof saved.typeId !== "string" || !Number.isInteger(saved.level) || saved.level < 1) throw new Error(`${label} has invalid enchantment data`);
+      const type = EnchantmentTypes.get(saved.typeId);
+      if (!type) throw new Error(`${label} uses unavailable enchantment type ${saved.typeId}`);
+      enchantable.addEnchantment({ type, level: saved.level });
+    }
+  }
+  if (state.container) applyContainerState(stack, state.container, label, depth);
+  try { if (typeof state.keepOnDeath === "boolean") stack.keepOnDeath = state.keepOnDeath; } catch {}
+  try { if (typeof state.lockMode === "string" && state.lockMode !== "none") stack.lockMode = state.lockMode; } catch {}
+}
+
+function collectExtendedPlayerState(player) {
+  const globalState = { schemaVersion: 3, capturedAt: new Date().toISOString() };
+  try { if (Number.isInteger(player.selectedSlotIndex)) globalState.selectedSlotIndex = player.selectedSlotIndex; } catch {}
+  try {
+    const health = player.getComponent("minecraft:health");
+    if (health) globalState.health = { currentValue: health.currentValue, effectiveMax: health.effectiveMax };
+  } catch {}
+  try {
+    const hunger = player.getComponent("minecraft:player.hunger");
+    if (hunger) globalState.hunger = { currentValue: hunger.currentValue, effectiveMax: hunger.effectiveMax };
+  } catch {}
+  try {
+    const saturation = player.getComponent("minecraft:player.saturation");
+    if (saturation) globalState.saturation = { currentValue: saturation.currentValue, effectiveMax: saturation.effectiveMax };
+  } catch {}
+  try {
+    const exhaustion = player.getComponent("minecraft:player.exhaustion");
+    if (exhaustion) globalState.exhaustion = { currentValue: exhaustion.currentValue, effectiveMax: exhaustion.effectiveMax };
+  } catch {}
+  try {
+    globalState.experience = {
+      level: player.level,
+      xpEarnedAtCurrentLevel: player.xpEarnedAtCurrentLevel,
+      totalXpNeededForNextLevel: player.totalXpNeededForNextLevel
+    };
+  } catch {}
+  try {
+    const now = Date.now();
+    const effects = typeof player.getEffects === "function" ? player.getEffects() : [];
+    globalState.effects = effects.map(eff => ({
+      typeId: eff.typeId,
+      amplifier: eff.amplifier,
+      durationTicks: eff.duration,
+      expiresAtMs: now + Math.max(0, Number(eff.duration || 0)) * 50,
+      showParticles: true
+    }));
+  } catch {}
+  try {
+    if (typeof player.getTags === "function") globalState.tags = player.getTags();
+  } catch {}
+  try {
+    const breath = player.getComponent("minecraft:breathable");
+    if (breath && Number.isFinite(breath.totalSupply)) globalState.airSupply = { totalSupply: breath.totalSupply };
+  } catch {}
+  try {
+    const onFire = player.getComponent("minecraft:onfire");
+    if (onFire && Number.isFinite(onFire.onFireTicksRemaining)) globalState.fireTicksRemaining = onFire.onFireTicksRemaining;
+  } catch {}
+  try {
+    if (typeof player.getGameMode === "function") {
+      const gm = player.getGameMode();
+      if (typeof gm === "string" && gm) globalState.gameMode = gm;
+    }
+  } catch {}
+  // Vanilla player Ender Chest is probed defensively; documented unsupported if absent.
+  try {
+    const ender = player.getComponent("minecraft:ender_chest");
+    globalState.enderChestSupported = !!ender?.container;
+  } catch { globalState.enderChestSupported = false; }
+
+  const serverState = { capturedAt: globalState.capturedAt };
+  try { serverState.dimensionId = player.dimension?.id; } catch {}
+  try { serverState.position = { x: player.location.x, y: player.location.y, z: player.location.z }; } catch {}
+  try { if (typeof player.getRotation === "function") serverState.rotation = player.getRotation(); } catch {}
+  try { if (typeof player.getSpawnPoint === "function") serverState.spawnPoint = player.getSpawnPoint() || null; } catch {}
+  try { if (typeof player.getGameMode === "function") serverState.gameMode = player.getGameMode(); } catch {}
+  try { const riding = player.getComponent("minecraft:riding"); serverState.isRiding = !!riding?.entityRidingOn; } catch {}
+  return { globalState, serverState };
+}
+
+function applyExtendedPlayerState(player, globalState) {
+  if (!globalState || typeof globalState !== "object") return 0;
+  let applied = 0;
+  try {
+    if (Number.isInteger(globalState.selectedSlotIndex) && globalState.selectedSlotIndex >= 0 && globalState.selectedSlotIndex <= 8) {
+      player.selectedSlotIndex = globalState.selectedSlotIndex;
+      applied++;
+    }
+  } catch {}
+  try {
+    if (globalState.health && Number.isFinite(globalState.health.currentValue)) {
+      const health = player.getComponent("minecraft:health");
+      if (health) {
+        const clamped = Math.max(1, Math.min(globalState.health.currentValue, health.effectiveMax));
+        health.setCurrentValue(clamped);
+        applied++;
+      }
+    }
+  } catch {}
+  try {
+    if (globalState.hunger && Number.isFinite(globalState.hunger.currentValue)) {
+      const hunger = player.getComponent("minecraft:player.hunger");
+      if (hunger) { hunger.setCurrentValue(Math.max(0, Math.min(globalState.hunger.currentValue, hunger.effectiveMax))); applied++; }
+    }
+  } catch {}
+  try {
+    if (globalState.saturation && Number.isFinite(globalState.saturation.currentValue)) {
+      const saturation = player.getComponent("minecraft:player.saturation");
+      if (saturation) { saturation.setCurrentValue(Math.max(0, Math.min(globalState.saturation.currentValue, saturation.effectiveMax))); applied++; }
+    }
+  } catch {}
+  try {
+    if (globalState.experience && Number.isInteger(globalState.experience.level) && typeof player.resetLevel === "function") {
+      player.resetLevel();
+      if (globalState.experience.level > 0) player.addLevels(globalState.experience.level);
+      if (Number.isInteger(globalState.experience.xpEarnedAtCurrentLevel) && globalState.experience.xpEarnedAtCurrentLevel > 0) {
+        player.addExperience(globalState.experience.xpEarnedAtCurrentLevel);
+      }
+      applied++;
+    }
+  } catch {}
+  try {
+    if (Array.isArray(globalState.effects)) {
+      const now = Date.now();
+      for (const eff of globalState.effects) {
+        if (!eff?.typeId) continue;
+        const remainingMs = Number(eff.expiresAtMs || 0) - now;
+        const ticks = Math.floor(remainingMs / 50);
+        if (ticks < 1) continue;
+        try { player.addEffect(eff.typeId, ticks, { amplifier: Number.isInteger(eff.amplifier) ? eff.amplifier : 0, showParticles: eff.showParticles !== false }); applied++; } catch {}
+      }
+    }
+  } catch {}
+  try {
+    if (Array.isArray(globalState.tags)) {
+      const existing = new Set(typeof player.getTags === "function" ? player.getTags() : []);
+      for (const tag of globalState.tags) {
+        if (typeof tag === "string" && tag && !existing.has(tag)) {
+          try { player.addTag(tag); applied++; } catch {}
+        }
+      }
+    }
+  } catch {}
+  try {
+    if (typeof globalState.gameMode === "string" && typeof player.setGameMode === "function") {
+      const key = globalState.gameMode.trim().toLowerCase();
+      const modeMap = {
+        survival: GameMode?.Survival ?? "Survival",
+        creative: GameMode?.Creative ?? "Creative",
+        adventure: GameMode?.Adventure ?? "Adventure",
+        spectator: GameMode?.Spectator ?? "Spectator"
+      };
+      const targetMode = modeMap[key];
+      const currentMode = typeof player.getGameMode === "function" ? String(player.getGameMode()).trim().toLowerCase() : "";
+      if (targetMode && currentMode !== key) {
+        player.setGameMode(targetMode);
+        applied++;
+      }
+    }
+  } catch (gmErr) {
+    console.warn(`[FutureBridge State] Could not apply gameMode=${globalState.gameMode}: ${gmErr}`);
+  }
+  return applied;
+}
+
+function clearAllLocalItems(player) {
+  let cleared = 0;
+  try {
+    const container = inventoryContainer(player);
+    for (let slot = 0; slot < container.size; slot++) {
+      if (container.getItem(slot)) {
+        container.setItem(slot, undefined);
+        cleared++;
+      }
+    }
+  } catch (error) {
+    console.warn(`[FutureBridge IF-Sync] Error clearing full inventory before Auto I-Sync: ${error}`);
+  }
+  const equipment = getEquippableComponent(player);
+  if (equipment) {
+    for (const [slotName, slotValue] of ARMOR_AND_OFFHAND_SLOTS) {
+      try {
+        if (equipment.getEquipment(slotValue)) {
+          equipment.setEquipment(slotValue, undefined);
+          cleared++;
+        }
+      } catch (error) {
+        console.warn(`[FutureBridge IF-Sync] Error clearing equipment ${slotName} before Auto I-Sync: ${error}`);
+      }
+    }
+  }
+  return cleared;
+}
+
+function clearStoredLocalItems(player, state) {
+  let cleared = 0;
+  try {
+    const container = inventoryContainer(player);
+    for (const rec of state.inventory || []) {
+      if (Number.isInteger(rec.slot) && rec.slot >= 0 && rec.slot < container.size) {
+        container.setItem(rec.slot, undefined);
+        cleared++;
+      }
+    }
+  } catch (error) {
+    console.warn(`[FutureBridge Chest] Error clearing inventory slot after verified store: ${error}`);
+  }
+  const equipment = getEquippableComponent(player);
+  if (equipment) {
+    for (const rec of state.equipment || []) {
+      const slotVal = resolveEquipmentSlot(rec.slot);
+      if (slotVal) {
+        try { equipment.setEquipment(slotVal, undefined); cleared++; }
+        catch (error) { console.warn(`[FutureBridge Chest] Error clearing equipment ${rec.slot} after verified store: ${error}`); }
+      }
+    }
+  }
+  return cleared;
+}
+
+function getEquippableComponent(player) {
+  const candidates = [];
+  if (EntityComponentTypes?.Equippable) candidates.push(EntityComponentTypes.Equippable);
+  candidates.push("minecraft:equippable");
+  for (const id of candidates) {
+    try {
+      const comp = player.getComponent(id);
+      if (comp && typeof comp.getEquipment === "function") return comp;
+    } catch {}
+  }
+  return undefined;
+}
+
+function collectPlayerState(player, session) {
+  const inventory = [];
+  const equipment = [];
+  const slotDiagnostics = [];
+  const inventoryComponent = player.getComponent(EntityComponentTypes?.Inventory ?? "minecraft:inventory");
+  if (!inventoryComponent?.container) throw new Error("Inventory component/container unavailable");
+  const container = inventoryComponent.container;
+  for (let slot = 0; slot < container.size; slot++) {
+    const record = itemRecord(container.getItem(slot), slot, 0);
+    if (record) inventory.push(record);
+  }
+  const equipmentComponent = getEquippableComponent(player);
+  if (equipmentComponent) {
+    for (const [slotName, slotValue] of ARMOR_AND_OFFHAND_SLOTS) {
+      try {
+        const equipped = equipmentComponent.getEquipment(slotValue);
+        const record = itemRecord(equipped, slotName, 0);
+        if (record) {
+          equipment.push(record);
+          slotDiagnostics.push(`${slotName}=${record.typeId}`);
+        } else {
+          slotDiagnostics.push(`${slotName}=empty`);
+        }
+      } catch (error) {
+        slotDiagnostics.push(`${slotName}=ERR:${error}`);
+        console.warn(`[FutureBridge Chest] Could not read equipment slot ${slotName}: ${error}`);
+      }
+    }
+  } else {
+    slotDiagnostics.push("equippable=unavailable");
+  }
+  console.warn(`[FutureBridge Chest] Collected state; ${logPlayerRef(player, session)}; inventoryCount=${inventory.length}; equipmentCount=${equipment.length}; slots=[${slotDiagnostics.join(", ")}]`);
+  return {
+    schemaVersion: 2,
+    sourceServer: session?.serverId || currentServerId(),
+    capturedAt: new Date().toISOString(),
+    inventory,
+    equipment,
+    notes: ["Player Cloud Data chest merge", "Supports names, durability, lore, enchantments, book pages/signing (via minecraft:book), and nested bundle/container items (via minecraft:inventory) where exposed by the runtime"]
+  };
+}
+
+function loadBridgeConfig() {
+  try {
+    const apiUrl = world.getDynamicProperty(CONFIG_KEYS.apiUrl);
+    const serverId = world.getDynamicProperty(CONFIG_KEYS.serverId);
+    const serverName = world.getDynamicProperty(CONFIG_KEYS.serverName);
+    const serverToken = world.getDynamicProperty(CONFIG_KEYS.serverToken);
+    if ([apiUrl, serverId, serverName, serverToken].every(value => typeof value === "string" && value.length > 0)) {
+      return { apiUrl: apiUrl.replace(/\/+$/, ""), serverId, serverName, serverToken };
+    }
+  } catch (error) {
+    console.warn(`[FutureBridge SPI] Could not load saved configuration: ${error}`);
+  }
+  return undefined;
+}
+
+function normalizeApiUrl(value) {
+  const url = String(value || "").trim().replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(url) || /\s/.test(url)) throw new Error("API URL must begin with http:// or https:// and contain no spaces");
+  return url;
+}
+
+function currentServerId() { return bridgeConfig?.serverId || "unconfigured"; }
+function isEnrolled() { return !!(bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken && enrollmentVerified); }
+
+async function apiRequest(path, method, body = undefined, options = {}) {
+  const baseUrl = options.baseUrl || bridgeConfig?.apiUrl;
+  if (!baseUrl) throw new Error("FutureBridge API URL is not configured; an operator must run /futurebridge:setup");
+  const request = new HttpRequest(`${baseUrl.replace(/\/+$/, "")}${path}`);
+  request.method = method;
+  request.headers = [new HttpHeader("Accept", "application/json")];
+  if (options.bearerToken) request.headers.push(new HttpHeader("Authorization", `Bearer ${options.bearerToken}`));
+  else if (options.auth !== false && bridgeConfig?.serverToken) request.headers.push(new HttpHeader("Authorization", `Bearer ${bridgeConfig.serverToken}`));
+  if (body !== undefined) { request.headers.push(new HttpHeader("Content-Type", "application/json")); request.body = JSON.stringify(body); }
+  request.timeout = 8;
+  return await http.request(request);
+}
+
+async function verifyEnrollment() {
+  if (verificationInProgress) return false;
+  if (!bridgeConfig?.apiUrl || !bridgeConfig?.serverId || !bridgeConfig?.serverToken) {
+    enrollmentVerified = false;
+    enrollmentCheckAttempted = false;
+    enrollmentAuthRejected = false;
+    return false;
+  }
+  verificationInProgress = true;
+  try {
+    // Single combined heartbeat call (replaces separate GET profile + POST heartbeat to save Hetzner VPS resources!).
+    const heartbeat = await apiRequest(`/v1/spi/servers/${encodeURIComponent(bridgeConfig.serverId)}/heartbeat`, HttpRequestMethod.Post, {
+      serverProvider: bridgeConfig.serverProvider || null,
+      mcVersion: bridgeConfig.mcVersion || null
+    });
+    enrollmentCheckAttempted = true;
+    if (heartbeat.status === 401 || heartbeat.status === 403 || heartbeat.status === 404) {
+      const wasVerified = enrollmentVerified;
+      enrollmentVerified = false;
+      enrollmentAuthRejected = true;
+      onboarding.clear();
+      // If server access was revoked/blocked, clear saved credentials so setup must be re-run and force rejoin!
+      if (wasVerified) {
+        bridgeConfig = undefined;
+        for (const key of Object.values(CONFIG_KEYS)) {
+          try { world.setDynamicProperty(key, undefined); } catch {}
+        }
+        kickAllOnlinePlayers("FutureBridge server access was revoked. Please rejoin once operators complete setup.");
+      }
+      console.warn(`[FutureBridge SPI] Server credentials rejected (HTTP ${heartbeat.status}); re-run /futurebridge:setup to enroll.`);
+      return false;
+    }
+    if (heartbeat.status < 200 || heartbeat.status >= 300) throw new Error(`SPI heartbeat HTTP ${heartbeat.status}: ${heartbeat.body}`);
+    const profileBody = parseBody(heartbeat, "SPI heartbeat");
+    if (profileBody.serverId && profileBody.serverId !== bridgeConfig.serverId) throw new Error("API returned a profile for a different server ID");
+    enrollmentVerified = true;
+    enrollmentAuthRejected = false;
+    forceAutoIfSyncCached = profileBody.forceAutoIfSync !== false;
+    sharedPcdEnabledCached = profileBody.sharedPcdEnabled !== false;
+    panicModeCached = profileBody.panicMode === true;
+    lockdownModeCached = profileBody.lockdownMode === true;
+    if (typeof profileBody.portalVersion === "number" && profileBody.portalVersion !== lastKnownPortalVersion) {
+      lastKnownPortalVersion = profileBody.portalVersion;
+      if (world.getAllPlayers().length > 0) void syncPortalStates();
+    }
+    if (lockdownModeCached) {
+      for (const p of world.getAllPlayers()) {
+        if (!isOperator(p)) kickPlayer(p, "FutureBridge is in Lockdown Mode for security. Please rejoin later.");
+      }
+    } else if (panicModeCached) {
+      for (const p of world.getAllPlayers()) {
+        if (!isOperator(p)) kickPlayer(p, "FutureBridge is in maintenance (Panic Mode) to protect Cloud data. Please rejoin shortly.");
+      }
+    }
+    console.warn(`[FutureBridge SPI] Enrollment verified; serverId=${bridgeConfig.serverId}; apiUrl=${bridgeConfig.apiUrl}`);
+    return true;
+  } catch (error) {
+    enrollmentCheckAttempted = true;
+    enrollmentVerified = false;
+    onboarding.clear();
+    console.warn(`[FutureBridge SPI] Enrollment verification failed; protected FutureBridge services remain disabled: ${error}`);
+    for (const p of world.getAllPlayers()) kickIfApiDown(p);
+    return false;
+  } finally {
+    verificationInProgress = false;
+  }
+}
+
+async function promptManualSpiApproval(player, apiUrl, info) {
+  const f = await new ModalFormData()
+    .title("Confirm SPI Registration")
+    .textField(
+      `Pre-created server "${info.displayName || info.serverId}"\nProvider: ${info.serverProvider || "unspecified"} | MC: ${info.mcVersion || "unspecified"}\nEnter one-time Approval Code to register:`,
+      "FB-SPI-XXXXXXXXXXXX",
+      { defaultValue: "" }
+    )
+    .show(player);
+  if (f.canceled || !Array.isArray(f.formValues)) return false;
+  const approvalCode = String(f.formValues[0] || "").trim();
+  if (!approvalCode) { tell(player, "Approval cancelled — no approval code entered."); return false; }
+  const appRes = await apiRequest("/v1/spi/approve", HttpRequestMethod.Post, {
+    serverId: info.serverId, approve: true, approvalCode
+  }, { baseUrl: apiUrl, auth: false });
+  const ab = parseBody(appRes, "SPI Approval");
+  if (appRes.status < 200 || appRes.status >= 300 || !ab.serverToken) {
+    tell(player, `SPI approval failed: ${ab.message || ab.error || `HTTP ${appRes.status}`}`);
+    return false;
+  }
+  const nextConfig = { apiUrl, serverId: info.serverId, serverName: info.serverName || info.serverId, serverToken: ab.serverToken, serverProvider: info.serverProvider || "", mcVersion: info.mcVersion || "" };
+  world.setDynamicProperty(CONFIG_KEYS.apiUrl, nextConfig.apiUrl);
+  world.setDynamicProperty(CONFIG_KEYS.serverId, nextConfig.serverId);
+  world.setDynamicProperty(CONFIG_KEYS.serverName, nextConfig.serverName);
+  world.setDynamicProperty(CONFIG_KEYS.serverToken, nextConfig.serverToken);
+  bridgeConfig = nextConfig;
+  enrollmentVerified = false;
+  if (await verifyEnrollment()) {
+    onboarding.clear();
+    tell(player, `§aSPI approved and enrolled for ${info.serverId}. FutureBridge services are now enabled.`);
+    for (const online of world.getAllPlayers()) system.runTimeout(() => { void refreshOnboarding(online, true); }, 2);
+    return true;
+  }
+  return false;
+}
+
+async function setupBridge(player, values) {
+  let apiUrl, serverId, serverName, enrollmentToken, serverProvider, mcVersion;
+  try {
+    apiUrl = normalizeApiUrl(values[0]);
+    serverId = String(values[1] || "").trim();
+    serverName = String(values[2] || "").trim();
+    enrollmentToken = String(values[3] || "").trim();
+    serverProvider = String(values[4] || "").trim().slice(0, 80);
+    mcVersion = String(values[5] || "").trim().slice(0, 40);
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(serverId)) throw new Error("Server ID must use 1–80 letters, numbers, underscores, or hyphens");
+    if (!serverName || serverName.length > 120) throw new Error("Server name must contain 1–120 characters");
+    // Check if this server was pre-created manually in the Web Dashboard (pending_approval).
+    try {
+      const pendRes = await apiRequest(`/v1/spi/servers/${encodeURIComponent(serverId)}/pending-approval`, HttpRequestMethod.Get, undefined, { baseUrl: apiUrl, auth: false });
+      if (pendRes.status >= 200 && pendRes.status < 300) {
+        const pend = parseBody(pendRes, "Pending SPI Check");
+        if (pend.pending) {
+          await promptManualSpiApproval(player, apiUrl, pend);
+          return;
+        }
+      }
+    } catch {}
+    if (!enrollmentToken) throw new Error("SPI enrollment token is required");
+    tell(player, "FutureBridge is registering this server with the configured API...");
+    const response = await apiRequest("/v1/spi/register", HttpRequestMethod.Post, {
+      serverId, serverName, enrollmentToken, serverProvider: serverProvider || null, mcVersion: mcVersion || null
+    }, { baseUrl: apiUrl, auth: false });
+    const result = parseBody(response, "SPI registration");
+    if (response.status < 200 || response.status >= 300 || result.status !== "registered" || typeof result.serverToken !== "string" || !result.serverToken) {
+      throw new Error(result.message || result.error || `SPI registration failed HTTP ${response.status}`);
+    }
+    const nextConfig = { apiUrl, serverId, serverName, serverToken: result.serverToken };
+    // Persist the returned server token and settings in world dynamic properties. The enrollment token is never persisted.
+    world.setDynamicProperty(CONFIG_KEYS.apiUrl, nextConfig.apiUrl);
+    world.setDynamicProperty(CONFIG_KEYS.serverId, nextConfig.serverId);
+    world.setDynamicProperty(CONFIG_KEYS.serverName, nextConfig.serverName);
+    world.setDynamicProperty(CONFIG_KEYS.serverToken, nextConfig.serverToken);
+    bridgeConfig = nextConfig;
+    enrollmentVerified = false;
+    if (!(await verifyEnrollment())) throw new Error("Registration succeeded, but authenticated profile verification failed. Check the API logs and re-run setup only if needed.");
+    onboarding.clear();
+    tell(player, `SPI registration succeeded. Server ${serverId} is authenticated with ${apiUrl}. FutureBridge services are enabled.`);
+    for (const online of world.getAllPlayers()) system.runTimeout(() => { void refreshOnboarding(online, true); }, 2);
+    console.warn(`[FutureBridge SPI] Registered serverId=${serverId}; apiName=${result.apiName || "unknown"}; tokenIssuedOnce=${result.tokenIssuedOnce === true}`);
+  } catch (error) {
+    tell(player, `SPI setup failed: ${String(error?.message || error).slice(0, 180)}`);
+    console.warn(`[FutureBridge SPI] Setup failed: ${error}`);
+  }
+}
+function parseBody(response, label) {
+  try { return JSON.parse(response.body); }
+  catch { throw new Error(`${label} returned invalid JSON: ${response.body}`); }
+}
+function chestPath(session) { if(!session.playerId) throw new Error("FutureBridge player identity is not registered"); return `/v1/chests/${encodeURIComponent(session.playerId)}`; }
+
+async function getOnboardingSession(player) {
+  if (!isEnrolled()) throw new Error("FutureBridge server enrollment has not been verified; an operator must run /futurebridge:setup");
+  const cached=onboarding.get(player.id);
+  if (cached && cached.expiresAt>Date.now()+5000 && cached.serverId===currentServerId()) return cached;
+  let lastError;
+  let observeSent=false;
+  for (let attempt=0; attempt<6; attempt++) {
+    try {
+      const query=`name=${encodeURIComponent(player.name)}&serverId=${encodeURIComponent(currentServerId())}`;
+      const response=await apiRequest(`/v1/onboarding/session?${query}`,HttpRequestMethod.Get);
+      if(response.status>=200&&response.status<300) {
+        const session=parseBody(response,'Onboarding session');
+        if(typeof session.sessionId!=='string'||session.serverId!==currentServerId()) throw new Error('API returned an invalid or mismatched onboarding session');
+        const next={sessionId:session.sessionId,serverId:session.serverId,expiresAt:Number(session.expiresAt),playerId:session.playerId||undefined,consented:false,optionalPrompted:false};
+        onboarding.set(player.id,next);
+        return next;
+      }
+      lastError=new Error(`Onboarding session lookup HTTP ${response.status}: ${response.body}`);
+      if(response.status===401 || response.status===403) {
+        enrollmentVerified=false;
+        enrollmentAuthRejected=true;
+        onboarding.clear();
+      }
+      if(response.status!==404) throw lastError;
+      if(!observeSent) {
+        // The add-on observes the connected player directly; Docker log parsing is not required.
+        const observed=await apiRequest('/v1/onboarding/observe',HttpRequestMethod.Post,{name:player.name,serverId:currentServerId()});
+        if(observed.status<200||observed.status>=300) throw new Error(`Onboarding observe HTTP ${observed.status}: ${observed.body}`);
+        observeSent=true;
+      }
+    } catch(error) {
+      lastError=error;
+      if(!String(error).includes('onboarding_session_not_found')) throw error;
+    }
+    if(attempt<5) await new Promise(resolve=>system.runTimeout(resolve,observeSent?10:30));
+  }
+  throw lastError || new Error('onboarding_session_not_found');
+}
+
+async function sendPresenceHeartbeat(playerId, state) {
+  if (!isEnrolled() || !playerId) return;
+  if (state !== "active" && state !== "inactive") return;
+  try {
+    const response = await apiRequest('/v1/presence/heartbeat', HttpRequestMethod.Post, {
+      playerId,
+      serverId: currentServerId(),
+      state
+    });
+    if (response.status < 200 || response.status >= 300) {
+      console.warn(`[FutureBridge Presence] Heartbeat (${state}) failed for playerId=${playerId}: HTTP ${response.status}`);
+    }
+  } catch (error) {
+    console.warn(`[FutureBridge Presence] Heartbeat (${state}) error for playerId=${playerId}: ${error}`);
+  }
+}
+
+async function getConsentStatus(session) {
+  const response=await apiRequest(`/v1/consent/status?sessionId=${encodeURIComponent(session.sessionId)}&serverId=${encodeURIComponent(currentServerId())}`,HttpRequestMethod.Get);
+  if(response.status<200||response.status>=300) throw new Error(`Consent status HTTP ${response.status}: ${response.body}`);
+  return parseBody(response,'Consent status');
+}
+
+async function showConsent(player, session, document) {
+  if(!isPlayerValid(player)) return false;
+  if(activeConsentPrompts.has(player.id)) return false;
+  activeConsentPrompts.add(player.id);
+  try {
+    const mandatory=!!document.mandatory;
+    const form=new ActionFormData()
+      .title(document.title || (mandatory ? 'FutureBridge Consent' : 'FutureBridge Optional Agreement'))
+      .body(`${document.body || 'FutureBridge uses this agreement to describe data processing for its services.'}\n\nAgreement version: ${document.version}\n\n${mandatory ? 'Accept to enable protected FutureBridge services. Declining leaves you in visitor mode.' : 'This agreement is optional. Declining it does not revoke your mandatory consent or core FutureBridge access.'}`)
+      .button(mandatory ? 'Accept agreement' : 'Accept optional agreement')
+      .button(mandatory ? 'Decline / remain visitor' : 'Decline optional agreement');
+    const result=await form.show(player);
+    if(!isPlayerValid(player)) return false;
+    if(result.canceled) {
+      tell(player,mandatory?'Consent was not accepted. You remain in visitor mode. Use /futurebridge:consent to review the agreement.':'Optional agreement was not accepted; your existing mandatory consent remains active.');
+      return false;
+    }
+    if(result.selection!==0) {
+      tell(player,mandatory?'You declined the agreement. You remain in visitor mode; existing stored data is not deleted.':'You declined the optional agreement. Your mandatory consent remains active.');
+      return false;
+    }
+    const response=await apiRequest('/v1/consent/accept',HttpRequestMethod.Post,{sessionId:session.sessionId,serverId:currentServerId(),documentKey:document.documentKey,version:document.version,accepted:true});
+    if(response.status<200||response.status>=300) throw new Error(`Consent acceptance HTTP ${response.status}: ${response.body}`);
+    const accepted=parseBody(response,'Consent acceptance');
+    if(!accepted.mandatoryConsent||!accepted.identity?.registered||!accepted.identity?.playerId) throw new Error('API did not confirm mandatory consent and PPI identity registration');
+    const previous=onboarding.get(player.id)||session;
+    onboarding.set(player.id,{...previous,...session,consented:true,playerId:accepted.identity.playerId,pcdId:accepted.identity.pcdId||previous.pcdId,optionalPrompted:previous.optionalPrompted||false});
+    void sendPresenceHeartbeat(accepted.identity.playerId,'active');
+    tell(player,mandatory?'Mandatory consent accepted. Your FutureBridge PPI identity is registered and protected services are now available.':'Optional agreement accepted. Your mandatory consent and PPI identity remain active.');
+    if (mandatory && !quickSetupPrompted.has(player.id)) {
+      quickSetupPrompted.add(player.id);
+      try {
+        const sum = await fetchDashboardSummary(session);
+        if (sum.ownPcd && !sum.ownPcd.configured) {
+          system.runTimeout(() => { void openPcdQuickSetup(player, { ...session, playerId: accepted.identity.playerId }); }, 5);
+        }
+      } catch {}
+    }
+    return true;
+  } finally {
+    activeConsentPrompts.delete(player.id);
+  }
+}
+
+async function offerOptionalConsents(player, session, status) {
+  if(!isPlayerValid(player)) return;
+  const cached=onboarding.get(player.id)||session;
+  if(cached.optionalPrompted) return;
+  onboarding.set(player.id,{...cached,consented:true,playerId:status.playerId||cached.playerId,optionalPrompted:true});
+  const optional=(status.documents||[]).filter(document=>!document.mandatory&&!document.accepted);
+  for(const document of optional) {
+    if(!isPlayerValid(player)||!onboarding.get(player.id)?.consented) return;
+    try { await showConsent(player,session,document); }
+    catch(error) { console.warn(`[FutureBridge Consent] Optional agreement failed ${logPlayerRef(player, onboarding.get(player.id)||session)} key=${document.documentKey}: ${error}`); }
+  }
+}
+
+async function consumePortalArrival(player, playerId) {
+  try {
+    const res = await apiRequest('/v1/portals/arrival/consume', HttpRequestMethod.Post, {
+      serverId: currentServerId(),
+      playerId
+    });
+    if (res.status < 200 || res.status >= 300) return false;
+    const { arrival } = parseBody(res, "Portal Arrival");
+    if (!arrival || !Number.isInteger(arrival.originX) || !Number.isInteger(arrival.originY) || !Number.isInteger(arrival.originZ)) return false;
+    const dim = world.getDimension(arrival.dimensionId);
+    // Dead center inside the 4x5 destination portal's 2x3 hollow interior (feet on bottom quartz border).
+    const dest = arrival.axis === "x"
+      ? { x: arrival.originX + 2.0, y: arrival.originY + 1, z: arrival.originZ + 0.5 }
+      : { x: arrival.originX + 0.5, y: arrival.originY + 1, z: arrival.originZ + 2.0 };
+    portalArrivalGrace.set(player.id, Date.now() + PORTAL_ARRIVAL_GRACE_MS);
+    portalMustExit.add(player.id);
+    portalCountdowns.delete(player.id);
+    try { player.removeEffect?.("minecraft:nausea"); } catch {}
+    player.teleport(dest, { dimension: dim });
+    try { player.onScreenDisplay.setActionBar("§aArrived via FutureBridge Portal — step out to continue."); } catch {}
+    console.warn(`[FutureBridge Portal] Teleported playerId=${playerId} to destination portal (${dest.x},${dest.y},${dest.z}) in ${arrival.dimensionId}`);
+    return true;
+  } catch (error) {
+    console.warn(`[FutureBridge Portal] Failed consuming portal arrival for playerId=${playerId}: ${error}`);
+    return false;
+  }
+}
+
+async function runRefreshOnboarding(player, showForm=true) {
+  try {
+    if(!isPlayerValid(player)) return false;
+    const session=await getOnboardingSession(player);
+    const status=await getConsentStatus(session);
+    if(status.mandatoryConsent && status.playerId) {
+      const existing=onboarding.get(player.id)||session;
+      const isInitialJoinVerify = !existing.consented;
+      onboarding.set(player.id,{...existing,...session,consented:true,playerId:status.playerId,optionalPrompted:existing.optionalPrompted||false});
+      void sendPresenceHeartbeat(status.playerId,'active');
+      if (isInitialJoinVerify && !localOperations.has(player.id)) {
+        void (async () => {
+          try {
+            await consumePortalArrival(player, status.playerId);
+            const sum = await fetchDashboardSummary({ ...session, playerId: status.playerId });
+            forceAutoIfSyncCached = sum.forceAutoIfSync !== false;
+            sharedPcdEnabledCached = sum.sharedPcdEnabled !== false;
+            autoIfSyncState.set(player.id, sum.effectiveAutoIfSync !== false);
+            crossMessagingState.set(player.id, sum.crossMessaging !== false);
+            syncPlayerNameTag(player, sum);
+            if (forceAutoIfSyncCached || sum.autoIfSync !== false) {
+              const s = onboarding.get(player.id);
+              if (s?.consented && s?.playerId && !localOperations.has(player.id)) {
+                localOperations.add(player.id);
+                try {
+                  const gated = await beginPcdCommand(player, 'restore');
+                  if (gated) await restoreCloudChest(player, gated, { isAutoIsync: true });
+                } finally {
+                  await finishPcdCommand(s);
+                  localOperations.delete(player.id);
+                }
+              }
+            }
+          } catch {}
+        })();
+      }
+      if(showForm) await offerOptionalConsents(player,session,status);
+      return true;
+    }
+    onboarding.set(player.id,{...session,playerId:status.playerId||session.playerId,consented:false,optionalPrompted:false});
+    if(showForm && !activeConsentPrompts.has(player.id)) {
+      const doc=(status.documents||[]).find(d=>d.mandatory&&!d.accepted);
+      if(doc) {
+        const accepted=await showConsent(player,session,doc);
+        if(accepted) {
+          const refreshed=await getConsentStatus(session);
+          if(refreshed.mandatoryConsent && refreshed.playerId) {
+            const current=onboarding.get(player.id)||session;
+            onboarding.set(player.id,{...current,...session,consented:true,playerId:refreshed.playerId,optionalPrompted:false});
+            await offerOptionalConsents(player,session,refreshed);
+            return true;
+          }
+          invalidateConsent(player);
+        }
+      } else tell(player,'FutureBridge mandatory consent is unavailable. You remain in visitor state.');
+    }
+    return !!onboarding.get(player.id)?.consented;
+  } catch(error) {
+    invalidateConsent(player);
+    tell(player,'FutureBridge could not verify consent with the API. Protected services remain unavailable; reconnect or try /futurebridge:consent later.');
+    console.warn(`[FutureBridge Consent] Onboarding check failed ${logPlayerRef(player, onboarding.get(player.id))}: ${error}`);
+    return false;
+  }
+}
+function refreshOnboarding(player, showForm=true) {
+  if(!isPlayerValid(player)) return Promise.resolve(false);
+  const inFlight=onboardingInFlight.get(player.id);
+  if(inFlight) return inFlight;
+  const promise=runRefreshOnboarding(player,showForm).finally(()=>{ onboardingInFlight.delete(player.id); });
+  onboardingInFlight.set(player.id,promise);
+  return promise;
+}
+async function requireConsentedSession(player) {
+  let session=onboarding.get(player.id);
+  if(!session || !session.consented || !session.playerId) {
+    const ok=await refreshOnboarding(player,false);
+    session=onboarding.get(player.id);
+    if(!ok || !session?.consented || !session?.playerId) { tell(player,'Accept the current mandatory FutureBridge agreement first. Use /futurebridge:consent.'); return undefined; }
+  }
+  return session;
+}
+
+async function beginPcdCommand(player, command) {
+  const session=await requireConsentedSession(player);
+  if(!session) return undefined;
+  const response=await apiRequest('/v1/pcd/command/start',HttpRequestMethod.Post,{playerId:session.playerId,command});
+  if(response.status===428) { invalidateConsent(player); tell(player,'Accept the current mandatory FutureBridge agreement first. Use /futurebridge:consent.'); return undefined; }
+  if(response.status===429) { const b=parseBody(response,'PCD cooldown'); tell(player,`Please wait ${b.retryAfterSeconds||1} second(s) before another store/restore command.`); return undefined; }
+  if(response.status===409) { tell(player,'A store/restore operation is already in progress for your account.'); return undefined; }
+  if(response.status<200||response.status>=300) throw new Error(`PCD command gate HTTP ${response.status}: ${response.body}`);
+  return session;
+}
+async function finishPcdCommand(session) {
+  try { await apiRequest('/v1/pcd/command/finish',HttpRequestMethod.Post,{playerId:session.playerId}); }
+  catch(error) { console.warn(`[FutureBridge PCD] Could not release operation lock for playerId=${session.playerId}: ${error}`); }
+}
+
+async function storePlayerData(player, session, { syncOrigin = "manual" } = {}) {
+  const quietAuto = syncOrigin === "fsync";
+  if (quietAuto) setSyncIndicator(player, true);
+  try {
+    const state = collectPlayerState(player, session);
+    const { globalState, serverState } = collectExtendedPlayerState(player);
+    const prefix = syncOrigin === "fsync" ? "fsync" : "store";
+    const operationId = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const response = await apiRequest(`${chestPath(session)}/merge`, HttpRequestMethod.Post, {
+      operationId, syncOrigin, isOperator: isOperator(player), state
+    });
+    if (response.status === 428) { invalidateConsent(player); tell(player, "Accept the current mandatory FutureBridge agreement first. Use /futurebridge:consent."); return false; }
+    if (response.status === 423) { tell(player, "§eYour PPI or PCD is currently frozen by an administrator. Local items were NOT cleared."); return false; }
+    if (response.status === 403) { const errB = parseBody(response, "Store denied"); tell(player, `§e${errB.message || "Manual /store is disabled by server policy (Force Auto IF-Sync is enabled)."}`); return false; }
+    if (response.status < 200 || response.status >= 300) throw new Error(`Chest merge returned HTTP ${response.status}: ${response.body}`);
+    const merged = parseBody(response, "Chest merge");
+    const chestResponse = await apiRequest(chestPath(session), HttpRequestMethod.Get);
+    if (chestResponse.status === 428) { invalidateConsent(player); tell(player, "Accept the current mandatory FutureBridge agreement first. Use /futurebridge:consent."); return false; }
+    if (chestResponse.status < 200 || chestResponse.status >= 300) throw new Error(`Chest verification returned HTTP ${chestResponse.status}: ${chestResponse.body}`);
+    const chest = parseBody(chestResponse, "Chest verification");
+    const availableIds = new Set((chest.entries || []).map(entry => entry.entryId));
+    const verified = Array.isArray(merged.addedIds) && merged.addedIds.every(id => availableIds.has(id));
+    if (!verified) throw new Error(`Chest merge was accepted but one or more added entries were not visible during verification; operationId=${operationId}`);
+
+    // Persist extended global + per-server player state snapshot alongside the chest merge.
+    try {
+      await apiRequest('/v1/state/save', HttpRequestMethod.Post, {
+        playerId: session.playerId,
+        operationId,
+        sourceServer: session?.serverId || currentServerId(),
+        globalState,
+        serverState
+      });
+    } catch (stateErr) {
+      console.warn(`[FutureBridge State] Could not save extended state snapshot for ${logPlayerRef(player, session)}: ${stateErr}`);
+    }
+
+    // Only clear local inventory & equipment AFTER merge AND read-back verification succeed.
+    const cleared = clearStoredLocalItems(player, state);
+    console.warn(`[FutureBridge Chest] MERGE verified & cleared local; ${logPlayerRef(player, session)}; pcdId=${merged.pcdId || "unknown"}; operationId=${operationId}; added=${merged.addedCount}; cleared=${cleared}; revision=${chest.revision}; available=${chest.availableCount}`);
+    if (!quietAuto) tell(player, `Stored ${merged.addedCount} item stack(s) into your Cloud and cleared ${cleared} local slot(s). Existing cloud contents were preserved.`);
+    return true;
+  } catch (error) {
+    console.warn(`[FutureBridge Chest] STORE failed for ${logPlayerRef(player, session)}: ${error}`);
+    tell(player, "Could not verify Cloud storage. Local items were NOT cleared.");
+    return false;
+  } finally {
+    if (quietAuto) setSyncIndicator(player, false);
+  }
+}
+
+function prepareItem(record, label, depth = 0) {
+  if (Array.isArray(record?.stateWarnings) && record.stateWarnings.length) throw new Error(`${label} has unsupported or unreadable state: ${record.stateWarnings.join("; ")}`);
+  if (!record || typeof record.typeId !== "string" || !record.typeId.includes(":")) throw new Error(`${label} has invalid typeId`);
+  if (!Number.isInteger(record.amount) || record.amount < 1 || record.amount > 64) throw new Error(`${label} has invalid amount ${record.amount}`);
+  // Signed written books must be constructed from writable_book when restoring page contents + signing.
+  const baseTypeId = record.state?.book?.signed ? "minecraft:writable_book" : record.typeId;
+  const stack = new ItemStack(baseTypeId, record.amount);
+  applyItemState(stack, record.state || (typeof record.nameTag === "string" ? { nameTag: record.nameTag } : {}), label, depth);
+  return stack;
+}
+function inventoryContainer(player) {
+  const component = player.getComponent("minecraft:inventory");
+  if (!component?.container) throw new Error("Inventory component/container unavailable");
+  return component.container;
+}
+function findEmptySlot(container) {
+  for (let slot = 0; slot < container.size; slot++) if (!container.getItem(slot)) return slot;
+  return -1;
+}
+function resolveEquipmentSlot(slotName) {
+  const match = ARMOR_AND_OFFHAND_SLOTS.find(([name]) => name === slotName);
+  return match ? match[1] : undefined;
+}
+function isValidEquipmentSlot(slot) { return !!resolveEquipmentSlot(slot); }
+
+function deliverEntry(player, entry) {
+  const record = entry.record;
+  const label = `${entry.kind === "equipment" ? "Equipment" : "Inventory"} item ${record?.typeId || "unknown"}`;
+  const stack = prepareItem(record, label, 0);
+  const container = inventoryContainer(player);
+  const equipment = getEquippableComponent(player);
+  const equipSlotValue = resolveEquipmentSlot(record.slot);
+
+  if (entry.kind === "equipment" && equipSlotValue && equipment && !equipment.getEquipment(equipSlotValue)) {
+    equipment.setEquipment(equipSlotValue, stack);
+    return { destination: `equipment ${record.slot}`, dropped: false };
+  }
+
+  // Preserve the requested inventory slot when it is valid and empty; otherwise use any free slot.
+  if (entry.kind === "inventory" && Number.isInteger(record.slot) && record.slot >= 0 && record.slot < container.size && !container.getItem(record.slot)) {
+    container.setItem(record.slot, stack);
+    return { destination: `inventory slot ${record.slot}`, dropped: false };
+  }
+  const freeSlot = findEmptySlot(container);
+  if (freeSlot >= 0) {
+    container.setItem(freeSlot, stack);
+    return { destination: `inventory slot ${freeSlot}`, dropped: false };
+  }
+
+  // Inventory full: drop at the player's current location. If spawnItem throws or returns no entity,
+  // the caller releases the cloud claim and the item remains in the chest.
+  const droppedEntity = player.dimension.spawnItem(stack, player.location);
+  if (!droppedEntity) throw new Error("Inventory is full and the world refused to spawn the dropped item; item remains in cloud storage");
+  return { destination: "dropped at player's location", dropped: true, entity: droppedEntity };
+}
+
+async function claimEntry(player, session, entryId, { isAutoIsync = false } = {}) {
+  const response = await apiRequest(`${chestPath(session)}/entries/${encodeURIComponent(entryId)}/claim`, HttpRequestMethod.Post, {
+    claimant: session?.serverId || currentServerId(),
+    leaseMs: CLAIM_LEASE_MS,
+    syncOrigin: isAutoIsync ? "isync" : "manual",
+    isOperator: isOperator(player)
+  });
+  if (response.status === 409) return undefined;
+  if (response.status === 403) { const errB = parseBody(response, "Restore denied"); throw new Error(errB.message || "Manual /restore is disabled by server policy (Force Auto IF-Sync is enabled)."); }
+  if (response.status < 200 || response.status >= 300) throw new Error(`Claim failed HTTP ${response.status}: ${response.body}`);
+  return parseBody(response, "Claim response");
+}
+async function completeEntry(player, session, entryId, claimToken) {
+  const response = await apiRequest(`${chestPath(session)}/entries/${encodeURIComponent(entryId)}/complete`, HttpRequestMethod.Post, { claimToken });
+  if (response.status < 200 || response.status >= 300) throw new Error(`Cloud chest removal failed HTTP ${response.status}: ${response.body}`);
+  return parseBody(response, "Complete response");
+}
+async function releaseEntry(player, session, entryId, claimToken) {
+  const response = await apiRequest(`${chestPath(session)}/entries/${encodeURIComponent(entryId)}/release`, HttpRequestMethod.Post, { claimToken });
+  if (response.status < 200 || response.status >= 300) throw new Error(`Claim release failed HTTP ${response.status}: ${response.body}`);
+}
+
+async function restoreExtendedPlayerState(player, session) {
+  try {
+    const stateResp = await apiRequest(`/v1/state/latest?playerId=${encodeURIComponent(session.playerId)}&serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
+    if (stateResp.status >= 200 && stateResp.status < 300) {
+      const stateBody = parseBody(stateResp, "State latest");
+      if (stateBody.snapshot?.state) {
+        const appliedCount = applyExtendedPlayerState(player, stateBody.snapshot.state);
+        if (appliedCount > 0) tell(player, `Synchronized ${appliedCount} player-state field(s) (health/hunger/XP/effects/hotbar/tags/gamemode).`);
+      }
+    }
+  } catch (stateErr) {
+    console.warn(`[FutureBridge State] Could not restore extended player state for ${logPlayerRef(player, session)}: ${stateErr}`);
+  }
+}
+
+async function restoreCloudChest(player, session, { isAutoIsync = false } = {}) {
+  let restored = 0, deferred = 0, skippedClaimed = 0, skippedFrozen = 0, dropped = 0;
+  const failures = [];
+  if (isAutoIsync) setSyncIndicator(player, true);
+  try {
+    const response = await apiRequest(chestPath(session), HttpRequestMethod.Get);
+    if (response.status === 428) { invalidateConsent(player); tell(player, "Accept the current mandatory FutureBridge agreement first. Use /futurebridge:consent."); return; }
+    if (response.status < 200 || response.status >= 300) throw new Error(`Cloud chest GET returned HTTP ${response.status}: ${response.body}`);
+    const chest = parseBody(response, "Cloud chest GET");
+    const allEntries = Array.isArray(chest.entries) ? chest.entries : [];
+    const rawEntries = [];
+    for (const e of allEntries) {
+      if (e?.frozen) { skippedFrozen++; continue; }
+      rawEntries.push(e);
+    }
+    if (isAutoIsync && rawEntries.some(e => e?.syncOrigin === "fsync")) {
+      const clearedLocal = clearAllLocalItems(player);
+      console.warn(`[FutureBridge IF-Sync] Cleared ${clearedLocal} stale local slot(s) before Auto I-Sync restore; ${logPlayerRef(player, session)}; fsyncEntries=${rawEntries.filter(e => e?.syncOrigin === "fsync").length}`);
+    }
+    // Two-pass order: place equipment & items targeting empty original slots first so fallback
+    // items never steal another item's original slot.
+    const containerNow = inventoryContainer(player);
+    const equipNow = getEquippableComponent(player);
+    const entries = [...rawEntries].sort((a, b) => {
+      const score = e => {
+        const rec = e?.record;
+        if (e?.kind === "equipment") {
+          const sv = resolveEquipmentSlot(rec?.slot);
+          return sv && equipNow && !equipNow.getEquipment(sv) ? 0 : 2;
+        }
+        if (Number.isInteger(rec?.slot) && rec.slot >= 0 && rec.slot < containerNow.size && !containerNow.getItem(rec.slot)) return 1;
+        return 2;
+      };
+      return score(a) - score(b);
+    });
+    if (!entries.length) {
+      if (skippedFrozen > 0) {
+        tell(player, `§e${skippedFrozen} cloud item(s) are frozen by an administrator and were skipped.`);
+      } else {
+        tell(player, "Player Cloud Data chest is empty, or its entries are currently being processed by another server.");
+      }
+      console.warn(`[FutureBridge Chest] RESTORE found no available entries; ${logPlayerRef(player, session)}; frozen=${skippedFrozen}; revision=${chest.revision}; available=${chest.availableCount}`);
+      await restoreExtendedPlayerState(player, session);
+      return;
+    }
+    console.warn(`[FutureBridge Chest] RESTORE started; ${logPlayerRef(player, session)}; entries=${entries.length}; frozen=${skippedFrozen}; isAutoIsync=${isAutoIsync}; revision=${chest.revision}`);
+
+    for (const listedEntry of entries) {
+      const entryId = listedEntry?.entryId;
+      if (typeof entryId !== "string") { deferred++; failures.push({ record: listedEntry?.record, reason: "Cloud entry has no valid entry ID" }); continue; }
+      let claim;
+      try { claim = await claimEntry(player, session, entryId, { isAutoIsync }); }
+      catch (error) { deferred++; failures.push({ record: listedEntry.record, reason: `Could not claim cloud entry: ${error.message || error}` }); continue; }
+      if (!claim) { skippedClaimed++; continue; }
+      const entry = claim.entry;
+      const token = claim.claimToken;
+      let delivery;
+      try {
+        delivery = deliverEntry(player, entry);
+      } catch (error) {
+        const reason = String(error?.message || error);
+        try { await releaseEntry(player, session, entryId, token); }
+        catch (releaseError) { console.warn(`[FutureBridge Chest] Could not release failed claim; ${logPlayerRef(player, session)}; entryId=${entryId}; error=${releaseError}`); }
+        deferred++;
+        failures.push({ record: entry.record, reason });
+        console.warn(`[FutureBridge Chest] ITEM deferred; ${logPlayerRef(player, session)}; entryId=${entryId}; typeId=${entry.record?.typeId || "unknown"}; reason=${reason}`);
+        continue;
+      }
+
+      try {
+        await completeEntry(player, session, entryId, token);
+        restored++;
+        if (delivery.dropped) dropped++;
+        console.warn(`[FutureBridge Chest] ITEM delivered and removed from cloud; ${logPlayerRef(player, session)}; entryId=${entryId}; typeId=${entry.record?.typeId}; destination=${delivery.destination}`);
+      } catch (error) {
+        // Do not release the claim: the item has already been delivered. Keep the lease to prevent
+        // immediate re-delivery while the API is unavailable; inspect logs before retrying.
+        deferred++;
+        failures.push({ record: entry.record, reason: "Delivered, but cloud removal could not be confirmed; avoid retrying until checked" });
+        console.warn(`[FutureBridge Chest] CRITICAL: item delivered but cloud removal unconfirmed; ${logPlayerRef(player, session)}; entryId=${entryId}; destination=${delivery.destination}; error=${error}`);
+      }
+    }
+
+    for (const failure of failures.slice(0, 8)) {
+      const itemName = typeof failure.record?.state?.nameTag === "string" && failure.record.state.nameTag.length ? failure.record.state.nameTag : (failure.record?.typeId || "Unknown item");
+      const reason = failure.reason.length > 115 ? `${failure.reason.slice(0, 112)}...` : failure.reason;
+      tell(player, `Could not fully restore ${itemName}: ${reason}. It remains in Player Cloud Data unless logs say delivery occurred.`);
+    }
+    if (failures.length > 8) tell(player, `${failures.length - 8} additional item(s) were deferred; see server logs.`);
+    await restoreExtendedPlayerState(player, session);
+    if (!isAutoIsync || deferred > 0 || failures.length > 0) {
+      tell(player, `Cloud sync: ${restored} delivered, ${deferred} deferred${dropped ? `, ${dropped} dropped into the world` : ""}${skippedFrozen ? `, ${skippedFrozen} frozen` : ""}${skippedClaimed ? `, ${skippedClaimed} already being processed` : ""}.`);
+    }
+    console.warn(`[FutureBridge Chest] RESTORE summary; ${logPlayerRef(player, session)}; restored=${restored}; deferred=${deferred}; dropped=${dropped}; frozen=${skippedFrozen}; skippedClaimed=${skippedClaimed}; failures=${failures.length}`);
+  } catch (error) {
+    tell(player, "Cloud could not be synchronized. Check server logs; cloud contents were not intentionally cleared.");
+    console.warn(`[FutureBridge Chest] RESTORE failed for ${logPlayerRef(player, session)}: ${error}`);
+  } finally {
+    if (isAutoIsync) setSyncIndicator(player, false);
+  }
+}
+
+function getPlayerFromOrigin(origin) {
+  const entity = origin?.sourceEntity;
+  return entity && entity.typeId === "minecraft:player" ? entity : undefined;
+}
+function commandResult(message, success = true) {
+  return { status: success ? CustomCommandStatus.Success : CustomCommandStatus.Failure, message };
+}
+
+function visitorModeApplies(player) {
+  // Unconfigured worlds, worlds before initial SPI verification completes, and worlds whose
+  // SPI credentials were rejected (401/403/404) never impose visitor mode or show the indicator.
+  // Protected FutureBridge services still fail closed via isEnrolled().
+  if (!bridgeConfig?.apiUrl || !bridgeConfig?.serverId || !bridgeConfig?.serverToken) return false;
+  if (!enrollmentCheckAttempted || enrollmentAuthRejected) return false;
+  return !!player && !onboarding.get(player.id)?.consented;
+}
+
+function registerVisitorRestrictions() {
+  // Do not apply visitor restrictions on worlds that have not completed server setup.
+  // Once configuration exists, players without accepted consent remain restricted.
+  const cancelIfVisitor=(event,player)=>{
+    if (visitorModeApplies(player)) event.cancel=true;
+  };
+  const before=world.beforeEvents||{};
+  if(before.playerBreakBlock) before.playerBreakBlock.subscribe(e=>cancelIfVisitor(e,e.player));
+  if(before.playerPlaceBlock) before.playerPlaceBlock.subscribe(e=>cancelIfVisitor(e,e.player));
+  if(before.itemUse) before.itemUse.subscribe(e=>cancelIfVisitor(e,e.source?.typeId==='minecraft:player'?e.source:undefined));
+  if(before.itemUseOn) before.itemUseOn.subscribe(e=>cancelIfVisitor(e,e.source?.typeId==='minecraft:player'?e.source:undefined));
+  if(before.playerInteractWithBlock) before.playerInteractWithBlock.subscribe(e=>cancelIfVisitor(e,e.player));
+  if(before.playerInteractWithEntity) before.playerInteractWithEntity.subscribe(e=>cancelIfVisitor(e,e.player));
+}
+
+world.afterEvents.playerSpawn.subscribe(event=>{
+  if(!event.initialSpawn) return;
+  const player=event.player;
+  // Prevent immediate teleport-loop bounce when arriving inside or next to a destination portal.
+  portalArrivalGrace.set(player.id, Date.now() + PORTAL_ARRIVAL_GRACE_MS);
+  portalMustExit.add(player.id);
+  portalCountdowns.delete(player.id);
+  system.runTimeout(()=>{ void (async()=>{
+    if(!isPlayerValid(player)) return;
+    if (bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken && !enrollmentVerified) await verifyEnrollment();
+    if (!isEnrolled()) {
+      kickIfApiDown(player);
+      return;
+    }
+    await refreshOnboarding(player,true);
+  })(); },40);
+});
+if (world.beforeEvents?.playerLeave) {
+  world.beforeEvents.playerLeave.subscribe(event => {
+    const player = event.player;
+    if (!player) return;
+    const session = onboarding.get(player.id);
+    if (!isEnrolled() || !session?.consented || !session?.playerId) return;
+    if (!forceAutoIfSyncCached && autoIfSyncState.get(player.id) === false) return;
+    // Skip leave F-Sync if a portal transfer or manual store already owns syncing (prevents duplication!).
+    if (portalTransferring.has(player.id) || localOperations.has(player.id)) return;
+    try {
+      // Capture synchronously while the player entity is still valid; transmit asynchronously.
+      const state = collectPlayerState(player, session);
+      const { globalState, serverState } = collectExtendedPlayerState(player);
+      const opId = `fsync-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      system.run(() => {
+        void (async () => {
+          try {
+            if (state.inventory.length || state.equipment.length) {
+              await apiRequest(`${chestPath(session)}/merge`, HttpRequestMethod.Post, { operationId: opId, syncOrigin: "fsync", state });
+            }
+            await apiRequest('/v1/state/save', HttpRequestMethod.Post, {
+              playerId: session.playerId, operationId: opId,
+              sourceServer: currentServerId(), globalState, serverState
+            });
+            console.warn(`[FutureBridge IF-Sync] F-Sync completed on leave for ${logPlayerRef(player, session)}.`);
+          } catch (error) {
+            console.warn(`[FutureBridge IF-Sync] F-Sync failed on leave for ${logPlayerRef(player, session)}: ${error}`);
+          }
+        })();
+      });
+    } catch (error) {
+      console.warn(`[FutureBridge IF-Sync] Could not snapshot player on leave: ${error}`);
+    }
+  });
+}
+world.afterEvents.playerLeave.subscribe(event=>{
+  const departing = onboarding.get(event.playerId);
+  if (departing?.playerId && departing?.consented) {
+    void sendPresenceHeartbeat(departing.playerId, "inactive");
+  }
+  onboarding.delete(event.playerId);
+  autoIfSyncState.delete(event.playerId);
+  crossMessagingState.delete(event.playerId);
+  portalCooldowns.delete(event.playerId);
+  portalCountdowns.delete(event.playerId);
+  portalArrivalGrace.delete(event.playerId);
+  portalMustExit.delete(event.playerId);
+  portalTransferring.delete(event.playerId);
+  onboardingInFlight.delete(event.playerId);
+  activeConsentPrompts.delete(event.playerId);
+  quickSetupPrompted.delete(event.playerId);
+  localOperations.delete(event.playerId);
+});
+
+// =========================================================================
+// /futurebridge:pendashboard UI & PCD Quick Setup
+// =========================================================================
+async function fetchDashboardSummary(session) {
+  const response = await apiRequest(`/v1/pendashboard/summary?sessionId=${encodeURIComponent(session.sessionId)}&serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
+  if (response.status < 200 || response.status >= 300) throw new Error(`Dashboard summary HTTP ${response.status}: ${response.body}`);
+  return parseBody(response, "Dashboard summary");
+}
+
+function formatDeadline(ms) {
+  if (!ms) return "none";
+  const remainingMin = Math.max(0, Math.ceil((Number(ms) - Date.now()) / 60000));
+  const hours = Math.floor(remainingMin / 60);
+  const mins = remainingMin % 60;
+  return `${hours}h ${mins}m remaining`;
+}
+
+async function openPcdQuickSetup(player, session) {
+  if (!isPlayerValid(player) || activeConsentPrompts.has(player.id)) return false;
+  activeConsentPrompts.add(player.id);
+  try {
+    const form = new ModalFormData()
+      .title("PCD Quick Setup")
+      .textField("PCD Name (1-40 characters)", "My Vault", { defaultValue: "" })
+      .textField("4-digit PIN (leading zeroes allowed)", "0123", { defaultValue: "" });
+    const res = await form.show(player);
+    if (res.canceled || !Array.isArray(res.formValues)) return false;
+    const pcdName = String(res.formValues[0] || "").trim();
+    const pin = String(res.formValues[1] || "").trim();
+    if (!pcdName || pcdName.length > 40) { tell(player, "PCD Name must be 1-40 characters."); return false; }
+    if (!/^\d{4}$/.test(pin)) { tell(player, "PIN must be exactly 4 numeric digits."); return false; }
+    const apiRes = await apiRequest('/v1/pcd/setup', HttpRequestMethod.Post, { playerId: session.playerId, pcdName, pin });
+    const body = parseBody(apiRes, "PCD Quick Setup");
+    if (apiRes.status < 200 || apiRes.status >= 300) {
+      tell(player, body.message || body.error || "PCD Quick Setup failed.");
+      return false;
+    }
+    tell(player, `PCD "${body.pcdName}" is configured!`);
+    // Send recovery code privately in chat once; never log it.
+    tell(player, `§eSAVE THIS RECOVERY CODE: §a${body.recoveryCode}§r (shown once — needed with your PIN and PCD Name to recover access).`);
+    return true;
+  } finally {
+    activeConsentPrompts.delete(player.id);
+  }
+}
+
+async function openMyPpiMenu(player, session) {
+  while (isPlayerValid(player)) {
+    const summary = await fetchDashboardSummary(session);
+    forceAutoIfSyncCached = summary.forceAutoIfSync !== false;
+    autoIfSyncState.set(player.id, summary.effectiveAutoIfSync !== false);
+    crossMessagingState.set(player.id, summary.crossMessaging !== false);
+    const delLine = summary.deletionRequest
+      ? `Deletion: PENDING (${formatDeadline(summary.deletionRequest.scheduledForMs)})`
+      : "Deletion: None";
+    const autoSyncLabel = summary.forceAutoIfSync !== false
+      ? "Forced ON (Server Policy)"
+      : (summary.autoIfSync !== false ? "Enabled" : "Disabled");
+    const body = [
+      `FutureBridge Player ID: ${summary.playerId || "Not registered"}`,
+      `FutureBridge Username: ${summary.fbUsername || "Not set"}`,
+      `Auto IF-Sync: ${autoSyncLabel}`,
+      `Cross-Messaging: ${summary.crossMessaging !== false ? "Enabled" : "Disabled"}`,
+      `Allow Operator Management: ${summary.allowOpManagement ? "Enabled" : "Disabled"}`,
+      `Frozen: ${summary.frozen ? "YES" : "No"}`,
+      `Status: ${summary.profileStatus || "Visitor"}`,
+      `Mandatory Consent: ${summary.mandatoryConsent ? "Accepted" : "Pending / Declined"}`,
+      summary.presence ? `Presence: ${summary.presence.state} (${summary.presence.currentServerId || "offline"})` : "Presence: none",
+      delLine
+    ].join("\n");
+    const form = new ActionFormData()
+      .title("My Profile")
+      .body(body)
+      .button("Set / Change FB Username")
+      .button("Request Data (12h link)")
+      .button(summary.deletionRequest ? "Cancel Deletion Request" : "Request Deletion (24h grace)")
+      .button(summary.forceAutoIfSync !== false ? "Auto IF-Sync (Forced ON)" : (summary.autoIfSync !== false ? "Disable Auto IF-Sync" : "Enable Auto IF-Sync"))
+      .button(summary.crossMessaging !== false ? "Disable Cross-Messaging" : "Enable Cross-Messaging")
+      .button(summary.allowOpManagement ? "Disable Allow Operator Mgmt" : "Enable Allow Operator Mgmt")
+      .button("Back");
+    const res = await form.show(player);
+    if (res.canceled || res.selection === 6) return;
+    if (res.selection === 0) {
+      const f = new ModalFormData()
+        .title("FutureBridge Username")
+        .textField("New FB username (3-32: letters, numbers, _, ., -)", "my_name", { defaultValue: summary.fbUsername || "" })
+        .textField("Confirm your Minecraft username", "Exact MC username", { defaultValue: "" });
+      const r = await f.show(player);
+      if (r.canceled || !Array.isArray(r.formValues)) continue;
+      const apiRes = await apiRequest('/v1/ppi/username', HttpRequestMethod.Post, {
+        sessionId: session.sessionId, serverId: currentServerId(),
+        fbUsername: String(r.formValues[0] || "").trim(),
+        confirmUsername: String(r.formValues[1] || "").trim()
+      });
+      const b = parseBody(apiRes, "FB Username");
+      tell(player, apiRes.status < 300 ? `FutureBridge username set to: ${b.fbUsername}` : (b.message || b.error || "Could not update username."));
+    } else if (res.selection === 1) {
+      const f = new ModalFormData()
+        .title("Confirm Data Export")
+        .textField("Confirm your Minecraft username", "Exact MC username", { defaultValue: "" });
+      const r = await f.show(player);
+      if (r.canceled || !Array.isArray(r.formValues)) continue;
+      const apiRes = await apiRequest('/v1/privacy/export/request', HttpRequestMethod.Post, {
+        sessionId: session.sessionId, serverId: currentServerId(),
+        confirmUsername: String(r.formValues[0] || "").trim()
+      });
+      const b = parseBody(apiRes, "Data Export");
+      if (apiRes.status < 300) tell(player, `§eYour private PPI export link (expires in 12 hours): §b${b.exportUrl}§r`);
+      else tell(player, b.message || b.error || "Could not generate export link.");
+    } else if (res.selection === 2) {
+      if (summary.deletionRequest) {
+        const apiRes = await apiRequest('/v1/privacy/deletion/cancel', HttpRequestMethod.Post, { sessionId: session.sessionId, serverId: currentServerId() });
+        const b = parseBody(apiRes, "Cancel Deletion");
+        tell(player, apiRes.status < 300 ? "Your pending deletion request has been cancelled." : (b.message || b.error || "Could not cancel deletion."));
+      } else {
+        const f = new ModalFormData()
+          .title("Confirm Data Deletion")
+          .textField("Confirm your Minecraft username", "Exact MC username", { defaultValue: "" });
+        const r = await f.show(player);
+        if (r.canceled || !Array.isArray(r.formValues)) continue;
+        const apiRes = await apiRequest('/v1/privacy/deletion/request', HttpRequestMethod.Post, {
+          sessionId: session.sessionId, serverId: currentServerId(),
+          confirmUsername: String(r.formValues[0] || "").trim()
+        });
+        const b = parseBody(apiRes, "Deletion Request");
+        tell(player, apiRes.status < 300
+          ? "Deletion scheduled (24-hour grace period). Cancel anytime within 24h. Unowned shared PCDs enter a 48h grace period."
+          : (b.message || b.error || "Could not process deletion request."));
+      }
+    } else if (res.selection === 3) {
+      if (summary.forceAutoIfSync !== false) {
+        tell(player, "§eForce Auto IF-Sync is enabled by the server administrator. Auto IF-Sync cannot be disabled.");
+        continue;
+      }
+      const nextVal = !(summary.autoIfSync !== false);
+      const apiRes = await apiRequest('/v1/ppi/auto-if-sync', HttpRequestMethod.Post, {
+        sessionId: session.sessionId, serverId: currentServerId(), enabled: nextVal
+      });
+      const b = parseBody(apiRes, "Auto IF-Sync");
+      if (apiRes.status < 300) {
+        autoIfSyncState.set(player.id, b.autoIfSync);
+        tell(player, `Automatic IF-Sync ${b.autoIfSync ? "enabled" : "disabled"}.`);
+      } else tell(player, b.message || b.error || "Could not update IF-Sync setting.");
+    } else if (res.selection === 4) {
+      const nextVal = !(summary.crossMessaging !== false);
+      const apiRes = await apiRequest('/v1/ppi/cross-messaging', HttpRequestMethod.Post, {
+        sessionId: session.sessionId, serverId: currentServerId(), enabled: nextVal
+      });
+      const b = parseBody(apiRes, "Cross-Messaging");
+      if (apiRes.status < 300) {
+        crossMessagingState.set(player.id, b.crossMessaging);
+        tell(player, `Cross-Messaging ${b.crossMessaging ? "enabled" : "disabled"}.`);
+      } else tell(player, b.message || b.error || "Could not update Cross-Messaging setting.");
+    } else if (res.selection === 5) {
+      const nextVal = !summary.allowOpManagement;
+      const f = new ModalFormData()
+        .title(nextVal ? "Enable Allow Operator Management" : "Disable Allow Operator Management")
+        .textField("Confirm your Minecraft username", "Exact MC username", { defaultValue: "" });
+      const r = await f.show(player);
+      if (r.canceled || !Array.isArray(r.formValues)) continue;
+      const apiRes = await apiRequest('/v1/ppi/op-management', HttpRequestMethod.Post, {
+        sessionId: session.sessionId, serverId: currentServerId(),
+        enabled: nextVal,
+        confirmUsername: String(r.formValues[0] || "").trim()
+      });
+      const b = parseBody(apiRes, "PPI Op Management");
+      tell(player, apiRes.status < 300
+        ? `Allow Operator Management for My PPI is now ${b.allowOpManagement ? "ENABLED" : "DISABLED"}.`
+        : (b.message || b.error || "Could not update Allow Operator Management."));
+    }
+  }
+}
+
+async function openManageMembersMenu(player, session) {
+  while (isPlayerValid(player)) {
+    const form = new ActionFormData()
+      .title("Manage PCD Members")
+      .body("Review active shared members or blocked players for your PCD.")
+      .button("Shared")
+      .button("Blocked")
+      .button("Back");
+    const res = await form.show(player);
+    if (res.canceled || res.selection === 2) return;
+    const isBlocked = res.selection === 1;
+    while (isPlayerValid(player)) {
+      const listRes = await apiRequest(`/v1/pcd/members?playerId=${encodeURIComponent(session.playerId)}`, HttpRequestMethod.Get);
+      if (listRes.status < 200 || listRes.status >= 300) { tell(player, "Could not load PCD member list."); break; }
+      const data = parseBody(listRes, "PCD Members");
+      const list = isBlocked ? (data.blocked || []) : (data.shared || []);
+      const mForm = new ActionFormData().title(isBlocked ? "Blocked Members" : "Shared Members").body(list.length ? "Select a player to manage:" : "No players in this list.");
+      for (const m of list) mForm.button(`${m.fbUsername || m.memberPlayerId.slice(0, 8)}`);
+      mForm.button("Back");
+      const pick = await mForm.show(player);
+      if (pick.canceled || pick.selection === list.length) break;
+      const target = list[pick.selection];
+      if (isBlocked) {
+        await apiRequest('/v1/pcd/members/unblock', HttpRequestMethod.Post, { playerId: session.playerId, memberPlayerId: target.memberPlayerId });
+        tell(player, "Player unblocked.");
+      } else {
+        const act = await new ActionFormData()
+          .title("Manage Shared Member")
+          .body(`Member: ${target.fbUsername || target.memberPlayerId}`)
+          .button("Kick")
+          .button("Block")
+          .button("Back")
+          .show(player);
+        if (act.canceled || act.selection === 2) continue;
+        const ep = act.selection === 1 ? '/v1/pcd/members/block' : '/v1/pcd/members/kick';
+        await apiRequest(ep, HttpRequestMethod.Post, { playerId: session.playerId, memberPlayerId: target.memberPlayerId });
+        tell(player, act.selection === 1 ? "Member kicked and blocked." : "Member kicked; their own PCD is active again.");
+      }
+    }
+  }
+}
+
+async function promptPcdOwnerConfirmation(player, title) {
+  const r = await new ModalFormData()
+    .title(title)
+    .textField("Current 4-digit PIN", "0123", { defaultValue: "" })
+    .textField("PCD Host's FutureBridge username", "Primary owner FB username", { defaultValue: "" })
+    .show(player);
+  if (r.canceled || !Array.isArray(r.formValues)) return null;
+  const currentPin = String(r.formValues[0] || "").trim();
+  const confirmHostFbUsername = String(r.formValues[1] || "").trim();
+  if (!/^\d{4}$/.test(currentPin) || !confirmHostFbUsername) {
+    tell(player, "Both a 4-digit PIN and the PCD host's FutureBridge username are required.");
+    return null;
+  }
+  return { currentPin, confirmHostFbUsername };
+}
+
+async function promptSetPinAfterRecover(player, session) {
+  while (isPlayerValid(player)) {
+    const f = await new ModalFormData()
+      .title("Set New PCD PIN")
+      .textField("New 4-digit PIN (previous PIN was cleared)", "0123", { defaultValue: "" })
+      .show(player);
+    if (f.canceled || !Array.isArray(f.formValues)) {
+      tell(player, "§ePlease set a new 4-digit PIN in My PCD before using protected PCD settings.");
+      return false;
+    }
+    const newPin = String(f.formValues[0] || "").trim();
+    if (!/^\d{4}$/.test(newPin)) { tell(player, "PIN must be exactly 4 numeric digits."); continue; }
+    const apiRes = await apiRequest('/v1/pcd/pin/reset-after-recover', HttpRequestMethod.Post, {
+      sessionId: session.sessionId, serverId: currentServerId(), newPin
+    });
+    const b = parseBody(apiRes, "Set New PIN");
+    if (apiRes.status < 300) { tell(player, "§aNew PCD PIN saved!"); return true; }
+    tell(player, b.message || b.error || "Could not set new PIN.");
+    return false;
+  }
+  return false;
+}
+
+async function openMyPcdMenu(player, session) {
+  while (isPlayerValid(player)) {
+    const summary = await fetchDashboardSummary(session);
+    const pcd = summary.ownPcd;
+    const mem = summary.sharedMembership;
+    if (!pcd) { tell(player, "No Cloud found yet. Accept mandatory consent first."); return; }
+
+    // Secondary user view: read-only summary + optional Merge My Dormant Cloud + Leave Shared Cloud.
+    if (mem) {
+      const ownEntries = Number(pcd.entryCount || 0);
+      const body = [
+        `Role: Secondary User`,
+        `Joined Host Cloud: ${mem.hostPcdName || mem.hostPcdId}`,
+        `Host Username: ${mem.hostFbUsername || "Unknown"}`,
+        `Type: Shared Pool Cloud (no individual item tracking)`,
+        `Members: ${mem.memberCount || 1} (includes primary owner)`,
+        `Your Own Cloud: ${pcd.status} (frozen while joined)`,
+        `Own Dormant Entries: ${ownEntries}`
+      ].join("\n");
+      const secForm = new ActionFormData()
+        .title("My Cloud — Secondary User")
+        .body(body);
+      if (ownEntries > 0) secForm.button("Merge My Dormant Cloud");
+      secForm.button("Leave Shared Cloud");
+      secForm.button("Back");
+      const secRes = await secForm.show(player);
+      if (secRes.canceled) return;
+      const mergeIdx = ownEntries > 0 ? 0 : -1;
+      const leaveIdx = ownEntries > 0 ? 1 : 0;
+      const backIdx = ownEntries > 0 ? 2 : 1;
+      if (secRes.selection === backIdx) return;
+
+      if (secRes.selection === mergeIdx) {
+        const warnBody = [
+          `Target: "${mem.hostPcdName || mem.hostPcdId}" (Shared Pool PCD)`,
+          `Own Dormant Entries: ${ownEntries} stack(s)`,
+          ``,
+          `§eWARNING: Shared Pool PCDs have NO per-player item tracking.`,
+          `Merged items become part of the shared pool and CANNOT be separated or returned if you leave.`
+        ].join("\n");
+        const warn = await new ActionFormData()
+          .title("Merge My Dormant PCD — Confirm")
+          .body(warnBody)
+          .button("Yes, Merge Entries")
+          .button("Cancel")
+          .show(player);
+        if (warn.canceled || warn.selection !== 0) continue;
+        const mergeRes = await apiRequest('/v1/pcd/merge-own', HttpRequestMethod.Post, { playerId: session.playerId });
+        const mb = parseBody(mergeRes, "Merge Own PCD");
+        if (mergeRes.status < 300) {
+          tell(player, `Merged ${mb.movedEntries || 0} stack(s) into "${mb.hostPcdName}" (shared pool).`);
+        } else {
+          tell(player, mb.message || mb.error || "Could not merge dormant PCD entries.");
+        }
+        continue;
+      }
+
+      if (secRes.selection !== leaveIdx) return;
+      const apiRes = await apiRequest('/v1/pcd/leave', HttpRequestMethod.Post, { playerId: session.playerId });
+      const lb = parseBody(apiRes, "Leave PCD");
+      if (apiRes.status < 300) {
+        tell(player, "Left shared PCD. Your own PCD is active again.");
+        const fresh = await fetchDashboardSummary(session).catch(() => null);
+        if (fresh) syncPlayerNameTag(player, fresh);
+      } else {
+        tell(player, lb.message || lb.error || "Could not leave shared PCD.");
+      }
+      continue;
+    }
+
+    if (!pcd.configured) {
+      const proceed = await new ActionFormData()
+        .title("My PCD — Quick Setup")
+        .body("Your PCD has not been configured yet. Complete Quick Setup (PCD Name + 4-digit PIN) to get your recovery code.")
+        .button("Start Quick Setup")
+        .button("Back")
+        .show(player);
+      if (proceed.canceled || proceed.selection === 1) return;
+      await openPcdQuickSetup(player, session);
+      continue;
+    }
+
+    if (pcd.pinRequired) {
+      await promptSetPinAfterRecover(player, session);
+      continue;
+    }
+
+    const body = [
+      `Role: Primary User`,
+      `Cloud Name: ${pcd.pcdName || "Unnamed"}`,
+      `Cloud ID: ${pcd.pcdId}`,
+      `Revision: ${pcd.revision} | Status: ${pcd.status}`,
+      `Shared Cloud: ${!sharedPcdEnabledCached ? "Disabled by Server" : (pcd.sharingEnabled ? "Enabled (Pool)" : "Disabled")}`,
+      `Operator Management: ${pcd.allowOpManagement ? "Enabled" : "Disabled"}`,
+      `Frozen: ${pcd.frozen ? "YES" : "No"}`,
+      `Members: ${pcd.memberCount ?? (pcd.sharedMemberCount + 1)} (includes primary owner) | Blocked: ${pcd.blockedCount}`,
+      pcd.unownedDeleteAtMs ? `Unowned deletion in: ${formatDeadline(pcd.unownedDeleteAtMs)}` : ""
+    ].filter(Boolean).join("\n");
+    const form = new ActionFormData()
+      .title("My Cloud")
+      .body(body)
+      .button("Change Cloud Name")
+      .button("Change PIN")
+      .button("Regenerate Recovery Code")
+      .button(!sharedPcdEnabledCached ? "Shared Cloud (Disabled)" : (pcd.sharingEnabled ? "Disable Shared Cloud" : "Enable Shared Cloud"))
+      .button(pcd.allowOpManagement ? "Disable Operator Management" : "Enable Operator Management")
+      .button("Manage...")
+      .button("Back");
+    const res = await form.show(player);
+    if (res.canceled || res.selection === 6) return;
+
+    if (res.selection === 0) {
+      const r = await new ModalFormData().title("Change PCD Name")
+        .textField("New PCD Name (1-40 chars)", "My Vault", { defaultValue: pcd.pcdName || "" })
+        .textField("Current 4-digit PIN", "0123", { defaultValue: "" })
+        .textField("PCD Host's FutureBridge username", "Primary owner FB username", { defaultValue: "" })
+        .show(player);
+      if (r.canceled || !Array.isArray(r.formValues)) continue;
+      const apiRes = await apiRequest('/v1/pcd/name', HttpRequestMethod.Post, {
+        playerId: session.playerId,
+        pcdName: String(r.formValues[0] || "").trim(),
+        currentPin: String(r.formValues[1] || "").trim(),
+        confirmHostFbUsername: String(r.formValues[2] || "").trim()
+      });
+      const b = parseBody(apiRes, "PCD Name");
+      tell(player, apiRes.status < 300 ? `PCD renamed to "${b.pcdName}".` : (b.message || b.error || "Failed to rename PCD."));
+    } else if (res.selection === 1) {
+      const creds = await promptPcdOwnerConfirmation(player, "Verify Current PIN");
+      if (!creds) continue;
+      const verifyRes = await apiRequest('/v1/pcd/pin/verify', HttpRequestMethod.Post, { playerId: session.playerId, ...creds });
+      const vb = parseBody(verifyRes, "Verify PIN");
+      if (verifyRes.status < 200 || verifyRes.status >= 300) {
+        tell(player, vb.message || vb.error || "Current PIN verification failed; PIN unchanged.");
+        continue;
+      }
+      const nextForm = await new ModalFormData().title("Create New PIN")
+        .textField("New 4-digit PIN (leading zeroes allowed)", "0456", { defaultValue: "" })
+        .show(player);
+      if (nextForm.canceled || !Array.isArray(nextForm.formValues)) {
+        tell(player, "PIN change cancelled; previous PIN remains unchanged.");
+        continue;
+      }
+      const newPin = String(nextForm.formValues[0] || "").trim();
+      const apiRes = await apiRequest('/v1/pcd/pin', HttpRequestMethod.Post, { playerId: session.playerId, ...creds, newPin });
+      const b = parseBody(apiRes, "PCD PIN");
+      tell(player, apiRes.status < 300 ? "PCD PIN updated." : (b.message || b.error || "Failed to update PIN; previous PIN remains unchanged."));
+    } else if (res.selection === 2) {
+      // Regenerate Recovery Code now ONLY requires confirming Host's FB Username!
+      const rf = await new ModalFormData().title("Regenerate Recovery Code")
+        .textField("Confirm Host's FutureBridge username", "Exact FB username", { defaultValue: "" })
+        .show(player);
+      if (rf.canceled || !Array.isArray(rf.formValues)) continue;
+      const confirmHostFbUsername = String(rf.formValues[0] || "").trim();
+      if (!confirmHostFbUsername) { tell(player, "Host FutureBridge username is required."); continue; }
+      const apiRes = await apiRequest('/v1/pcd/recovery/regenerate', HttpRequestMethod.Post, {
+        playerId: session.playerId, confirmHostFbUsername
+      });
+      const b = parseBody(apiRes, "Recovery Regen");
+      tell(player, apiRes.status < 300 ? `§eNEW RECOVERY CODE (shown once): §a${b.recoveryCode}§r` : (b.message || b.error || "Could not regenerate recovery code."));
+    } else if (res.selection === 3) {
+      if (!sharedPcdEnabledCached && !pcd.sharingEnabled) {
+        tell(player, "§eShared Cloud is currently disabled by the server administrator.");
+        continue;
+      }
+      if (!pcd.sharingEnabled) {
+        const info = await new ActionFormData()
+          .title("Enable Shared Pool Cloud")
+          .body("Enabling sharing turns this into a Shared Pool Cloud.\n\nAll members share the same item pool with NO per-player item tracking. Members who leave do not receive a fair-share return.")
+          .button("Continue")
+          .button("Back")
+          .show(player);
+        if (info.canceled || info.selection === 1) continue;
+      }
+      const creds = await promptPcdOwnerConfirmation(player, pcd.sharingEnabled ? "Disable Shared Cloud" : "Enable Shared Cloud");
+      if (!creds) continue;
+      const apiRes = await apiRequest('/v1/pcd/sharing', HttpRequestMethod.Post, {
+        playerId: session.playerId, enabled: !pcd.sharingEnabled, ...creds
+      });
+      const b = parseBody(apiRes, "PCD Sharing");
+      tell(player, apiRes.status < 300
+        ? (b.sharingEnabled ? "Shared Pool PCD enabled." : `Shared PCD disabled. Kicked ${b.kickedCount || 0} member(s).`)
+        : (b.message || b.error || "Could not toggle sharing."));
+    } else if (res.selection === 4) {
+      const nextVal = !pcd.allowOpManagement;
+      const creds = await promptPcdOwnerConfirmation(player, nextVal ? "Enable Operator Management" : "Disable Operator Management");
+      if (!creds) continue;
+      const apiRes = await apiRequest('/v1/pcd/op-management', HttpRequestMethod.Post, {
+        playerId: session.playerId, enabled: nextVal, ...creds
+      });
+      const b = parseBody(apiRes, "PCD Op Management");
+      tell(player, apiRes.status < 300
+        ? `Operator Management for My PCD is now ${b.allowOpManagement ? "ENABLED" : "DISABLED"}.`
+        : (b.message || b.error || "Could not update Operator Management."));
+    } else if (res.selection === 5) {
+      await openManageMembersMenu(player, session);
+    }
+  }
+}
+
+async function openJoinPcdForm(player, session, summary) {
+  if (summary?.sharedPcdEnabled === false || !sharedPcdEnabledCached) {
+    tell(player, "§eShared Cloud is currently disabled by the server administrator.");
+    return;
+  }
+  const r = await new ModalFormData()
+    .title("Join Shared Cloud")
+    .textField("Host's Username (FB or Minecraft)", "host_name", { defaultValue: "" })
+    .textField("Cloud Name", "Shared Vault", { defaultValue: "" })
+    .textField("4-digit PIN", "0123", { defaultValue: "" })
+    .show(player);
+  if (r.canceled || !Array.isArray(r.formValues)) return;
+  const hostUsername = String(r.formValues[0] || "").trim();
+  const pcdName = String(r.formValues[1] || "").trim();
+  const pin = String(r.formValues[2] || "").trim();
+  if (!hostUsername || !pcdName || !/^\d{4}$/.test(pin)) {
+    tell(player, "Host username, PCD name, and 4-digit PIN are required.");
+    return;
+  }
+
+  // Step 2: Preview target shared PCD (type, member count, prior membership, own dormant entries).
+  const prevRes = await apiRequest('/v1/pcd/join/preview', HttpRequestMethod.Post, {
+    playerId: session.playerId,
+    hostUsername,
+    pcdName,
+    pin
+  });
+  const preview = parseBody(prevRes, "Join PCD Preview");
+  if (prevRes.status >= 300) {
+    tell(player, preview.message || preview.error || "Could not look up that shared PCD.");
+    return;
+  }
+
+  const ownEntries = Number(preview.ownEntryCount ?? summary?.ownPcd?.entryCount ?? 0);
+  const lines = [
+    `Host PCD: ${preview.hostPcdName}`,
+    `Host Username: ${preview.hostFbUsername || hostUsername}`,
+    `Members: ${preview.memberCount || 1} (includes primary owner)`,
+    ``,
+    `Type: Shared Pool PCD`,
+    `All members share a single item pool with NO per-player ownership tracking. Leaving (or being kicked/blocked) does NOT return a fair-share of items.`,
+    ``,
+    `Your Own PCD: ${preview.ownPcdStatus || "active"} (${ownEntries} stack(s))`,
+    `Note: Merging your dormant own PCD remains available later under My PCD.`
+  ];
+  if (preview.alreadyInSharedPcd) {
+    lines.push(
+      ``,
+      `§eWARNING: You are already in "${preview.currentHostPcdName}". Joining "${preview.hostPcdName}" will make you leave "${preview.currentHostPcdName}" first!`
+    );
+  }
+
+  const confirmForm = await new ActionFormData()
+    .title("Confirm Join Shared PCD")
+    .body(lines.join("\n"))
+    .button("Join & Keep Own PCD Dormant")
+    .button("Join & Merge Own PCD")
+    .button("Cancel")
+    .show(player);
+  if (confirmForm.canceled || confirmForm.selection === 2) return;
+
+  const joinMode = confirmForm.selection === 1 ? "merge" : "dormant";
+  if (joinMode === "merge" && ownEntries > 0) {
+    const warn = await new ActionFormData()
+      .title("Merge Own PCD — Confirm")
+      .body(`§eWARNING: Merge ${ownEntries} stack(s) from your own PCD into "${preview.hostPcdName}" (Shared Pool)?\n\nPool PCDs have NO per-player item tracking. Merged entries CANNOT be separated or returned if you leave!`)
+      .button("Yes, Join & Merge")
+      .button("Cancel")
+      .show(player);
+    if (warn.canceled || warn.selection !== 0) return;
+  }
+
+  const apiRes = await apiRequest('/v1/pcd/join', HttpRequestMethod.Post, {
+    playerId: session.playerId,
+    hostUsername,
+    pcdName,
+    pin,
+    joinMode
+  });
+  const b = parseBody(apiRes, "Join PCD");
+  if (apiRes.status < 300) {
+    const parts = [];
+    if (b.leftPreviousHost) parts.push(`Left "${b.leftPreviousHost}".`);
+    if (joinMode === "merge") {
+      parts.push(`Joined "${b.hostPcdName}" (Pool) and merged ${b.movedEntries || 0} stack(s).`);
+    } else {
+      parts.push(`Joined "${b.hostPcdName}" (Pool). Your own PCD is dormant (you can merge it later in My PCD).`);
+    }
+    tell(player, parts.join(" "));
+    const fresh = await fetchDashboardSummary(session).catch(() => null);
+    if (fresh) syncPlayerNameTag(player, fresh);
+  } else {
+    tell(player, b.message || b.error || "Could not join PCD.");
+  }
+}
+
+async function openRecoverForm(player, session) {
+  const r = await new ModalFormData()
+    .title("Recover PCD Ownership")
+    .textField("Recovery Code", "FB-XXXX-XXXX-XXXX", { defaultValue: "" })
+    .textField("FB Username", "host_fb_username", { defaultValue: "" })
+    .textField("PCD Name", "My Vault", { defaultValue: "" })
+    .show(player);
+  if (r.canceled || !Array.isArray(r.formValues)) return;
+  const recoveryCode = String(r.formValues[0] || "").trim();
+  const fbUsername = String(r.formValues[1] || "").trim();
+  const pcdName = String(r.formValues[2] || "").trim();
+  if (!recoveryCode || !fbUsername || !pcdName) {
+    tell(player, "Recovery code, FB username, and PCD name are required.");
+    return;
+  }
+  const apiRes = await apiRequest('/v1/pcd/recover', HttpRequestMethod.Post, {
+    sessionId: session.sessionId,
+    serverId: currentServerId(),
+    recoveryCode,
+    fbUsername,
+    pcdName
+  });
+  const b = parseBody(apiRes, "Recover PCD");
+  if (apiRes.status < 300) {
+    onboarding.delete(player.id);
+    const extra = b.kickedPreviousOwner ? " Previous owner was kicked from this PCD." : "";
+    tell(player, `PCD recovered! Ownership restored to your account.${extra} Your previous PIN was removed — set a new one now.`);
+    await refreshOnboarding(player, false);
+    if (b.requiresNewPin) await promptSetPinAfterRecover(player, session);
+  } else {
+    tell(player, b.message || b.error || "Recovery failed.");
+  }
+}
+
+async function openPenDashboard(player) {
+  try {
+    if (!isEnrolled()) { tell(player, "FutureBridge is not configured on this server."); return; }
+    const session = await getOnboardingSession(player);
+    while (isPlayerValid(player)) {
+      const summary = await fetchDashboardSummary(session);
+      syncPlayerNameTag(player, summary);
+      if (summary.playerId) {
+        const prev = onboarding.get(player.id) || session;
+        onboarding.set(player.id, { ...prev, ...session, playerId: summary.playerId, consented: !!summary.mandatoryConsent });
+        forceAutoIfSyncCached = summary.forceAutoIfSync !== false;
+        sharedPcdEnabledCached = summary.sharedPcdEnabled !== false;
+        autoIfSyncState.set(player.id, summary.effectiveAutoIfSync !== false);
+      }
+      const form = new ActionFormData()
+        .title("FutureBridge Dashboard")
+        .body(`Identity: ${summary.playerId ? summary.playerId.slice(0, 8) + "..." : "Unregistered"}\nConsent: ${summary.mandatoryConsent ? "Active" : "Pending / Declined (Visitor)"}\nCloud: ${summary.ownPcd?.configured ? summary.ownPcd.pcdName : "Not configured"}`)
+        .button("My Profile")
+        .button("My Cloud")
+        .button("Join Cloud")
+        .button("Recover")
+        .button("Consent Status")
+        .button("Close");
+      const res = await form.show(player);
+      if (res.canceled || res.selection === 5) return;
+      if (res.selection === 0) await openMyPpiMenu(player, session);
+      else if (res.selection === 1) {
+        if (!summary.mandatoryConsent || !summary.playerId) { tell(player, "Accept mandatory consent first to manage your Cloud."); continue; }
+        await openMyPcdMenu(player, { ...session, playerId: summary.playerId });
+      } else if (res.selection === 2) {
+        if (!summary.mandatoryConsent || !summary.playerId) { tell(player, "Accept mandatory consent first to join a shared Cloud."); continue; }
+        await openJoinPcdForm(player, { ...session, playerId: summary.playerId }, summary);
+      } else if (res.selection === 3) {
+        await openRecoverForm(player, session);
+      } else if (res.selection === 4) {
+        onboarding.delete(player.id);
+        await refreshOnboarding(player, true);
+      }
+    }
+  } catch (error) {
+    tell(player, "Could not open /pendashboard. Check API availability.");
+    console.warn(`[FutureBridge Dashboard] Failed for ${logPlayerRef(player, onboarding.get(player.id))}: ${error}`);
+  }
+}
+
+// =========================================================================
+// /futurebridge:stendashboard (operator-only SPI summary & endpoint setup)
+// =========================================================================
+async function openStenDashboard(player) {
+  try {
+    if (!bridgeConfig?.apiUrl || !bridgeConfig?.serverId || !bridgeConfig?.serverToken) {
+      tell(player, "FutureBridge is not configured yet. Run /futurebridge:setup first.");
+      return;
+    }
+    while (isPlayerValid(player)) {
+      const resp = await apiRequest(`/v1/stendashboard/summary?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
+      if (resp.status < 200 || resp.status >= 300) {
+        tell(player, `Could not load SPI summary (HTTP ${resp.status}).`);
+        return;
+      }
+      const data = parseBody(resp, "STEN Summary");
+      const self = data.selfServer || {};
+      const lines = [
+        `API: ${data.apiName} v${data.apiVersion} (${bridgeConfig.apiUrl})`,
+        `Server ID: ${bridgeConfig.serverId} (${self.status || "unknown"})`,
+        `Transfer: ${self.transferHost ? `${self.transferHost}:${self.transferPort}` : "Not set"}`,
+        `Active Players: ${data.activePlayerCount} | Active Portals: ${data.activePortalCount}`,
+        `--- Enrolled Servers ---`,
+        ...(data.servers || []).map(s => `• ${s.serverId}: ${s.status}${s.serverProvider ? ` [${s.serverProvider}]` : ""}${s.mcVersion ? ` v${s.mcVersion}` : ""}${s.transferHost ? ` (${s.transferHost}:${s.transferPort})` : ""}`)
+      ];
+      const form = new ActionFormData()
+        .title("FutureBridge /stendashboard")
+        .body(lines.join("\n"))
+        .button("SPI Summary / Refresh")
+        .button("Set Transfer Host / Port")
+        .button("Verify & Send Heartbeat")
+        .button("My API")
+        .button("Close");
+      const res = await form.show(player);
+      if (res.canceled || res.selection === 4) return;
+      if (res.selection === 0) continue;
+      if (res.selection === 1) {
+        const f = await new ModalFormData()
+          .title("Set Server Transfer Endpoint")
+          .textField("Public hostname or IP", "192.168.1.10", { defaultValue: self.transferHost || "" })
+          .textField("Port (1-65535)", "19132", { defaultValue: self.transferPort ? String(self.transferPort) : "19132" })
+          .show(player);
+        if (f.canceled || !Array.isArray(f.formValues)) continue;
+        const port = Number(String(f.formValues[1] || "").trim());
+        const up = await apiRequest('/v1/sten/servers/endpoint', HttpRequestMethod.Post, {
+          serverId: currentServerId(),
+          transferHost: String(f.formValues[0] || "").trim(),
+          transferPort: port
+        });
+        const ub = parseBody(up, "STEN Endpoint");
+        tell(player, up.status < 300 ? `Transfer endpoint set to ${ub.transferHost}:${ub.transferPort}.` : (ub.error || "Failed to update endpoint."));
+      } else if (res.selection === 2) {
+        const ok = await verifyEnrollment();
+        tell(player, ok ? "SPI enrollment verified and heartbeat sent." : "SPI verification failed; check API logs.");
+      } else if (res.selection === 3) {
+        await openMyApiMenu(player, {
+          apiRequest,
+          tell,
+          isPlayerValid,
+          onForceAutoIfSyncChanged: (val) => { forceAutoIfSyncCached = val !== false; },
+          onSharedPcdChanged: (val) => { sharedPcdEnabledCached = val !== false; },
+          onResetServerConfig: () => {
+            bridgeConfig = undefined;
+            enrollmentVerified = false;
+            enrollmentCheckAttempted = false;
+            enrollmentAuthRejected = false;
+            onboarding.clear();
+            for (const key of Object.values(CONFIG_KEYS)) {
+              try { world.setDynamicProperty(key, undefined); } catch {}
+            }
+          }
+        });
+      }
+    }
+  } catch (error) {
+    tell(player, "Could not open /stendashboard. Check API availability.");
+    console.warn(`[FutureBridge STEN] Dashboard failed: ${error}`);
+  }
+}
+
+// =========================================================================
+// FutureBridge Portals (4x5 quartz frame; flat plane; operator-only ignite)
+// =========================================================================
+const QUARTZ_BLOCK_IDS = new Set([
+  "minecraft:quartz_block",
+  "minecraft:smooth_quartz",
+  "minecraft:chiseled_quartz_block",
+  "minecraft:quartz_bricks",
+  "minecraft:quartz_pillar"
+]);
+function isQuartzTypeId(typeId) { return typeof typeId === "string" && QUARTZ_BLOCK_IDS.has(typeId); }
+function isQuartz(block) { return isQuartzTypeId(block?.typeId); }
+function isPortalBlock(block) { return typeof block?.typeId === "string" && block.typeId.startsWith("futurebridge:portal_"); }
+
+function detectQuartzPortal(dim, hitLoc) {
+  // Test both X-spanning (width along X) and Z-spanning (width along Z) 4x5 quartz frames (2x3 hollow interior).
+  const baseX = Math.floor(hitLoc.x);
+  const baseY = Math.floor(hitLoc.y);
+  const baseZ = Math.floor(hitLoc.z);
+  const candidates = [
+    [baseX, baseY, baseZ],
+    [baseX + 1, baseY, baseZ], [baseX - 1, baseY, baseZ],
+    [baseX, baseY, baseZ + 1], [baseX, baseY, baseZ - 1],
+    [baseX, baseY + 1, baseZ], [baseX, baseY - 1, baseZ]
+  ];
+  for (const [hx, hy, hz] of candidates) {
+    for (const axis of ["x", "z"]) {
+      for (let uOff = -3; uOff <= 3; uOff++) {
+        for (let vOff = -4; vOff <= 0; vOff++) {
+          const ox = hx + (axis === "x" ? uOff : 0);
+          const oy = hy + vOff;
+          const oz = hz + (axis === "z" ? uOff : 0);
+          let ok = true;
+          for (let u = 0; u < 4 && ok; u++) {
+            for (let v = 0; v < 5 && ok; v++) {
+              const x = ox + (axis === "x" ? u : 0);
+              const y = oy + v;
+              const z = oz + (axis === "z" ? u : 0);
+              const block = dim.getBlock({ x, y, z });
+              const isBorder = u === 0 || u === 3 || v === 0 || v === 4;
+              if (isBorder) {
+                if (!isQuartz(block)) ok = false;
+              } else {
+                if (block && !block.isAir && !isPortalBlock(block)) ok = false;
+              }
+            }
+          }
+          if (!ok) continue;
+          return { originX: ox, originY: oy, originZ: oz, axis };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function fillPortalInterior(dim, originX, originY, originZ, axis, blockTypeId) {
+  let perm = null;
+  if (blockTypeId.startsWith("futurebridge:portal_")) {
+    try { perm = BlockPermutation.resolve(blockTypeId, { "futurebridge:axis": axis }); } catch {}
+  }
+  for (let u = 1; u <= 2; u++) {
+    for (let v = 1; v <= 3; v++) {
+      const x = originX + (axis === "x" ? u : 0);
+      const y = originY + v;
+      const z = originZ + (axis === "z" ? u : 0);
+      try {
+        const blk = dim.getBlock({ x, y, z });
+        if (!blk) continue;
+        if (perm) blk.setPermutation(perm);
+        else blk.setType(blockTypeId);
+      } catch {}
+    }
+  }
+}
+
+async function openPortalTargetForm(player, dim, portal) {
+  if (!isOperator(player)) {
+    tell(player, "§cOnly operators can initialize a FutureBridge Portal.");
+    return;
+  }
+  const res = await apiRequest(`/v1/portals/targets?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
+  if (res.status < 200 || res.status >= 300) {
+    tell(player, "Could not load registered servers from the FutureBridge API.");
+    return;
+  }
+  const { targets = [] } = parseBody(res, "Portal Targets");
+  if (!targets.length) {
+    tell(player, "§eNo other registered servers are available to link with yet.");
+    return;
+  }
+  const form = new ActionFormData()
+    .title("Link FutureBridge Portal")
+    .body("Select the destination server for this portal. Once the partner server also builds a 4x5 portal targeting this server, the link activates automatically.");
+  for (const srv of targets) {
+    form.button(`${srv.serverName || srv.serverId} (${srv.status || "unknown"})`);
+  }
+  form.button("Cancel");
+  const pick = await form.show(player);
+  if (pick.canceled || pick.selection === targets.length) return;
+  const chosen = targets[pick.selection];
+  if (!chosen?.serverId) return;
+
+  const actRes = await apiRequest('/v1/portals/activate', HttpRequestMethod.Post, {
+    serverId: currentServerId(),
+    targetServerId: chosen.serverId,
+    dimensionId: dim.id,
+    originX: portal.originX,
+    originY: portal.originY,
+    originZ: portal.originZ,
+    axis: portal.axis
+  });
+  console.warn(`[FutureBridge Portal] API /v1/portals/activate HTTP ${actRes.status}: ${actRes.body}`);
+  const body = parseBody(actRes, "Portal Activate");
+  if (actRes.status < 200 || actRes.status >= 300) {
+    tell(player, body.message || body.error || "Could not activate FutureBridge Portal.");
+    return;
+  }
+  const label = chosen.serverName || chosen.serverId;
+  if (body.active && PORTAL_COLORS.has(body.colorKey)) {
+    fillPortalInterior(dim, portal.originX, portal.originY, portal.originZ, portal.axis, `futurebridge:portal_${body.colorKey}`);
+    tell(player, `§aFutureBridge Portal linked and active! Destination: ${label} (${body.colorKey}).`);
+  } else {
+    fillPortalInterior(dim, portal.originX, portal.originY, portal.originZ, portal.axis, "minecraft:air");
+    tell(player, `§ePortal configured for ${label}. Waiting for ${label} to build a 4x5 quartz portal targeting ${bridgeConfig?.serverName || currentServerId()}.`);
+  }
+  void syncPortalStates();
+}
+
+async function syncPortalStates() {
+  if (!isEnrolled()) return;
+  try {
+    const res = await apiRequest(`/v1/portals?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
+    if (res.status < 200 || res.status >= 300) return;
+    const { portals = [] } = parseBody(res, "Portal Sync");
+    cachedPortals = portals;
+    for (const p of portals) {
+      let dim;
+      try { dim = world.getDimension(p.dimensionId); } catch { continue; }
+      const desired = p.active && PORTAL_COLORS.has(p.colorKey)
+        ? `futurebridge:portal_${p.colorKey}`
+        : "minecraft:air";
+      const sampleLoc = {
+        x: p.originX + (p.axis === "x" ? 1 : 0),
+        y: p.originY + 2,
+        z: p.originZ + (p.axis === "z" ? 1 : 0)
+      };
+      let sampleBlock;
+      try { sampleBlock = dim.getBlock(sampleLoc); } catch { continue; }
+      if (!sampleBlock) continue; // Chunk unloaded; skip cleanly.
+      // Check both typeId and axis rotation so upgrading old cube blocks refreshes to flat planes!
+      const currentAxis = (() => {
+        try { return sampleBlock.permutation?.getState?.("futurebridge:axis"); } catch { return undefined; }
+      })();
+      const needsRefresh = sampleBlock.typeId !== desired || (desired !== "minecraft:air" && currentAxis !== p.axis);
+      if (needsRefresh && (sampleBlock.isAir || isPortalBlock(sampleBlock))) {
+        fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, desired);
+      }
+    }
+  } catch {}
+}
+
+// @minecraft/server 2.0+ replaced beforeEvents.itemUseOn with beforeEvents.playerInteractWithBlock.
+if (world.beforeEvents?.playerInteractWithBlock) {
+  world.beforeEvents.playerInteractWithBlock.subscribe(event => {
+    if (event.isFirstEvent === false) return;
+    const player = event.player;
+    if (!player || visitorModeApplies(player) || !isEnrolled()) return;
+    if (event.itemStack?.typeId !== "minecraft:flint_and_steel") return;
+    let blockType = "";
+    let hitLoc;
+    let dimId;
+    try {
+      blockType = String(event.block?.typeId || "");
+      hitLoc = { x: event.block.location.x, y: event.block.location.y, z: event.block.location.z };
+      dimId = event.block.dimension.id;
+    } catch (error) {
+      console.warn(`[FutureBridge Portal] Failed reading playerInteractWithBlock target: ${error}`);
+      return;
+    }
+    if (!isQuartzTypeId(blockType)) return;
+    event.cancel = true;
+    if (!isOperator(player)) {
+      system.run(() => tell(player, "§cOnly operators can initialize a FutureBridge Portal."));
+      return;
+    }
+    system.run(() => {
+      void (async () => {
+        let dim;
+        try { dim = world.getDimension(dimId); } catch (error) {
+          console.warn(`[FutureBridge Portal] Could not resolve dimension ${dimId}: ${error}`);
+          return;
+        }
+        let portal = null;
+        try {
+          portal = detectQuartzPortal(dim, hitLoc);
+        } catch (error) {
+          console.warn(`[FutureBridge Portal] Frame detection error at (${hitLoc.x},${hitLoc.y},${hitLoc.z}) block=${blockType}: ${error}`);
+          tell(player, "§cError scanning FutureBridge Portal frame; check server logs.");
+          return;
+        }
+        if (!portal) {
+          console.warn(`[FutureBridge Portal] No valid 4x5 quartz frame found near (${hitLoc.x},${hitLoc.y},${hitLoc.z}) block=${blockType} dim=${dimId}`);
+          tell(player, "§eNo valid 4x5 quartz portal frame detected here (must be 4 wide x 5 tall with hollow 2x3 center).");
+          return;
+        }
+        console.warn(`[FutureBridge Portal] Detected 4x5 frame origin=(${portal.originX},${portal.originY},${portal.originZ}) axis=${portal.axis}; opening target server picker.`);
+        try {
+          await openPortalTargetForm(player, dim, portal);
+        } catch (error) {
+          tell(player, "Could not reach FutureBridge API to configure portal.");
+          console.warn(`[FutureBridge Portal] Activation failed: ${error}`);
+        }
+      })();
+    });
+  });
+}
+
+if (world.afterEvents?.playerBreakBlock) {
+  world.afterEvents.playerBreakBlock.subscribe(event => {
+    const brokenId = event.brokenBlockPermutation?.type?.id;
+    if (!isQuartzTypeId(brokenId) && !String(brokenId).startsWith("futurebridge:portal_")) return;
+    if (!isEnrolled()) return;
+    const dim = event.dimension;
+    const loc = event.block.location;
+    void (async () => {
+      try {
+        const res = await apiRequest(`/v1/portals?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
+        if (res.status < 200 || res.status >= 300) return;
+        const { portals = [] } = parseBody(res, "Portal List");
+        for (const p of portals) {
+          if (p.dimensionId !== dim.id) continue;
+          const dx = p.axis === "x" ? Math.abs(loc.x - (p.originX + 1.5)) : Math.abs(loc.x - p.originX);
+          const dz = p.axis === "z" ? Math.abs(loc.z - (p.originZ + 1.5)) : Math.abs(loc.z - p.originZ);
+          if (dx <= 2.5 && dz <= 2.5 && loc.y >= p.originY && loc.y <= p.originY + 5) {
+            fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, "minecraft:air");
+            await apiRequest('/v1/portals/unregister', HttpRequestMethod.Post, {
+              serverId: currentServerId(), dimensionId: p.dimensionId,
+              originX: p.originX, originY: p.originY, originZ: p.originZ
+            });
+          }
+        }
+        void syncPortalStates();
+      } catch {}
+    })();
+  });
+}
+
+function findPortalAt(dimId, loc) {
+  return cachedPortals.find(p => {
+    if (!p.active || p.dimensionId !== dimId) return false;
+    const inY = loc.y >= p.originY && loc.y <= p.originY + 4;
+    if (p.axis === "x") return inY && Math.abs(loc.z - p.originZ) <= 1.2 && loc.x >= p.originX && loc.x <= p.originX + 3;
+    return inY && Math.abs(loc.x - p.originX) <= 1.2 && loc.z >= p.originZ && loc.z <= p.originZ + 3;
+  });
+}
+
+// 5-second hotbar countdown while standing inside an active FutureBridge Portal, with anti-loop arrival grace.
+system.runInterval(() => {
+  if (!isEnrolled()) return;
+  const now = Date.now();
+  for (const player of world.getAllPlayers()) {
+    if (portalTransferring.has(player.id)) continue;
+    let block;
+    try { block = player.dimension.getBlock(player.location); } catch { continue; }
+    if (!isPortalBlock(block)) {
+      if (portalCountdowns.has(player.id)) {
+        portalCountdowns.delete(player.id);
+        try { player.onScreenDisplay.setActionBar(""); } catch {}
+        try { player.removeEffect?.("minecraft:nausea"); } catch {}
+      }
+      portalMustExit.delete(player.id);
+      continue;
+    }
+    // Never bounce a player immediately upon arrival or until they exit the portal once.
+    if (portalMustExit.has(player.id) || now < (portalArrivalGrace.get(player.id) || 0)) continue;
+    if (now < (portalCooldowns.get(player.id) || 0)) continue;
+
+    const matched = findPortalAt(player.dimension.id, player.location);
+    if (!matched) continue;
+    const portalKey = `${matched.dimensionId}:${matched.originX},${matched.originY},${matched.originZ}`;
+    let entry = portalCountdowns.get(player.id);
+    if (!entry || entry.portalKey !== portalKey) {
+      entry = { startedAt: now, portalKey, targetServerId: matched.targetServerId, lastSec: 6 };
+      portalCountdowns.set(player.id, entry);
+      try { player.addEffect("minecraft:nausea", 160, { amplifier: 0, showParticles: false }); } catch {}
+    }
+    try {
+      const pl = player.location;
+      player.dimension.spawnParticle("minecraft:portal_reverse_particle", {
+        x: pl.x + (Math.random() - 0.5) * 1.2,
+        y: pl.y + Math.random() * 1.8,
+        z: pl.z + (Math.random() - 0.5) * 1.2
+      });
+    } catch {}
+    const elapsed = now - entry.startedAt;
+    const remainingSec = Math.max(0, Math.ceil((PORTAL_COUNTDOWN_MS - elapsed) / 1000));
+    if (remainingSec > 0) {
+      if (remainingSec !== entry.lastSec) {
+        entry.lastSec = remainingSec;
+        try {
+          player.onScreenDisplay.setActionBar(`§bTeleporting to ${entry.targetServerId || "server"} in §e${remainingSec}s§b... (step out to cancel)`);
+        } catch {}
+      }
+      continue;
+    }
+
+    // Countdown reached 0 — execute atomic, deduplicated F-Sync BEFORE transferring!
+    portalCountdowns.delete(player.id);
+    portalCooldowns.set(player.id, now + 15000);
+    portalTransferring.add(player.id);
+    localOperations.add(player.id);
+    void (async () => {
+      try {
+        const lookRes = await apiRequest('/v1/portals/lookup', HttpRequestMethod.Post, {
+          serverId: currentServerId(), dimensionId: matched.dimensionId,
+          originX: matched.originX, originY: matched.originY, originZ: matched.originZ
+        });
+        if (lookRes.status < 200 || lookRes.status >= 300) {
+          tell(player, "Portal is no longer active.");
+          return;
+        }
+        const info = parseBody(lookRes, "Portal Lookup");
+        let target = info.targetServer;
+        if (!info.active || !target?.transferHost || !target?.transferPort) {
+          tell(player, `§ePortal partner (${target?.serverName || target?.serverId || "unknown"}) is unavailable or missing a transfer endpoint in /futurebridge:stendashboard.`);
+          return;
+        }
+        // Exaroton-style auto-wake: if partner server is offline/starting, wake it and wait up to 90s!
+        if (target.status === "offline" || target.status === "starting" || target.status === "registered") {
+          tell(player, `§bStarting ${target.serverName || target.serverId}... waiting for it to come online.`);
+          try {
+            await apiRequest('/v1/portals/wake', HttpRequestMethod.Post, {
+              serverId: currentServerId(),
+              targetServerId: target.serverId
+            });
+          } catch {}
+          const waitDeadline = Date.now() + 90000;
+          let cameOnline = false;
+          while (Date.now() < waitDeadline && isPlayerValid(player)) {
+            const left = Math.max(1, Math.ceil((waitDeadline - Date.now()) / 1000));
+            try { player.onScreenDisplay.setActionBar(`§bStarting ${target.serverName || target.serverId}... (${left}s)`); } catch {}
+            await new Promise(r => system.runTimeout(r, 60));
+            const re = await apiRequest('/v1/portals/lookup', HttpRequestMethod.Post, {
+              serverId: currentServerId(), dimensionId: matched.dimensionId,
+              originX: matched.originX, originY: matched.originY, originZ: matched.originZ
+            });
+            if (re.status >= 200 && re.status < 300) {
+              const ri = parseBody(re, "Portal Wake Poll");
+              if (ri.targetServer?.status === "online") { target = ri.targetServer; cameOnline = true; break; }
+            }
+          }
+          if (!cameOnline) {
+            tell(player, `§e${target.serverName || target.serverId} did not finish starting in time. Please try again shortly.`);
+            return;
+          }
+        }
+        const session = onboarding.get(player.id);
+        if (session?.consented && session?.playerId && (forceAutoIfSyncCached || autoIfSyncState.get(player.id) !== false)) {
+          // Sync with silent top-right blinking indicator (no chat clutter).
+          const synced = await storePlayerData(player, session, { syncOrigin: "fsync" });
+          if (!synced) {
+            tell(player, "§cPortal transfer cancelled because Cloud sync could not be verified.");
+            return;
+          }
+        }
+        // Queue destination portal coordinates regardless of Auto IF-Sync setting so players always arrive inside the portal.
+        if (session?.playerId) {
+          try {
+            await apiRequest('/v1/portals/arrival', HttpRequestMethod.Post, {
+              serverId: currentServerId(),
+              playerId: session.playerId,
+              targetServerId: target.serverId
+            });
+          } catch (arrErr) {
+            console.warn(`[FutureBridge Portal] Could not queue arrival portal coords: ${arrErr}`);
+          }
+        }
+        transferPlayer(player, { hostname: target.transferHost, port: Number(target.transferPort) });
+      } catch (error) {
+        tell(player, "Could not transfer through FutureBridge Portal.");
+        console.warn(`[FutureBridge Portal] Transfer failed: ${error}`);
+      } finally {
+        portalTransferring.delete(player.id);
+        localOperations.delete(player.id);
+      }
+    })();
+  }
+}, 10);
+// Ambient portal particles around active loaded portals (only when a player is nearby).
+system.runInterval(() => {
+  if (!isEnrolled() || !cachedPortals.length) return;
+  const players = world.getAllPlayers();
+  if (!players.length) return;
+  for (const p of cachedPortals) {
+    if (!p.active) continue;
+    let dim;
+    try { dim = world.getDimension(p.dimensionId); } catch { continue; }
+    const cx = p.originX + (p.axis === "x" ? 1.5 : 0.5);
+    const cz = p.originZ + (p.axis === "z" ? 1.5 : 0.5);
+    const cy = p.originY + 2.5;
+    const near = players.some(pl => pl.dimension.id === p.dimensionId && Math.abs(pl.location.x - cx) < 20 && Math.abs(pl.location.z - cz) < 20 && Math.abs(pl.location.y - cy) < 16);
+    if (!near) continue;
+    for (let i = 0; i < 4; i++) {
+      const px = p.axis === "x" ? p.originX + 1 + Math.random() * 2 : p.originX + Math.random();
+      const pz = p.axis === "z" ? p.originZ + 1 + Math.random() * 2 : p.originZ + Math.random();
+      const py = p.originY + 1 + Math.random() * 3;
+      try { dim.spawnParticle("minecraft:portal_reverse_particle", { x: px, y: py, z: pz }); } catch {}
+    }
+  }
+}, 12);
+
+// Cross-Server Messaging relay (subscribes to beforeEvents.chatSend if exposed, plus /futurebridge:xchat fallback).
+async function sendCrossChat(player, message) {
+  const session = onboarding.get(player.id);
+  if (!isEnrolled() || !session?.consented || !session?.playerId) {
+    tell(player, "Accept mandatory consent first to send cross-server messages.");
+    return;
+  }
+  if (crossMessagingState.get(player.id) === false) {
+    tell(player, "Cross-Messaging is disabled in your /futurebridge:pendashboard -> My PPI.");
+    return;
+  }
+  const clean = String(message || "").trim();
+  if (!clean) return;
+  try {
+    lastChatActivityMs = Date.now();
+    await apiRequest('/v1/chat/send', HttpRequestMethod.Post, {
+      serverId: currentServerId(),
+      playerId: session.playerId,
+      senderDisplay: (player.nameTag && player.nameTag !== player.name) ? player.nameTag : "Player",
+      message: clean
+    });
+  } catch {}
+}
+
+if (world.beforeEvents?.chatSend) {
+  world.beforeEvents.chatSend.subscribe(event => {
+    const player = event.sender;
+    const message = String(event.message || "").trim();
+    if (!player || !message || message.startsWith("/")) return;
+    if (crossMessagingState.get(player.id) === false) return;
+    system.run(() => { void sendCrossChat(player, message); });
+  });
+}
+
+// Zero-idle adaptive cross-chat poll (outbound is event-based; Bedrock script-net has no inbound push/WebSocket).
+// Skips completely when 0 players online; 2s active -> 5s quiet (>30s) -> 10s idle (>2m).
+function scheduleChatPoll() {
+  const quietMs = Date.now() - lastChatActivityMs;
+  const delayTicks = quietMs < 30000 ? 40 : (quietMs < 120000 ? 100 : 200);
+  system.runTimeout(() => {
+    void (async () => {
+      try {
+        if (isEnrolled() && world.getAllPlayers().length > 0) {
+          const res = await apiRequest(`/v1/chat/poll?serverId=${encodeURIComponent(currentServerId())}&afterId=${chatCursor}`, HttpRequestMethod.Get);
+          if (res.status >= 200 && res.status < 300) {
+            const body = parseBody(res, "Cross-Chat Poll");
+            if (!chatCursorInitialized) {
+              chatCursorInitialized = true;
+              chatCursor = Number(body.lastId || 0);
+            } else {
+              const msgs = Array.isArray(body.messages) ? body.messages : [];
+              if (msgs.length) lastChatActivityMs = Date.now();
+              for (const m of msgs) {
+                world.sendMessage(`§8[§b${m.sourceServerId}§8] §f${m.senderDisplay}§7: ${m.message}`);
+              }
+              if (Number(body.lastId || 0) > chatCursor) chatCursor = Number(body.lastId);
+            }
+          }
+        }
+      } catch {}
+      scheduleChatPoll();
+    })();
+  }, delayTicks);
+}
+scheduleChatPoll();
+
+registerVisitorRestrictions();
+
+// Keep a subtle action-bar indicator visible while visitor restrictions are active.
+// The action bar sits immediately above the hotbar; unconfigured worlds show nothing.
+system.runInterval(() => {
+  for (const player of world.getAllPlayers()) {
+    if (!visitorModeApplies(player)) continue;
+    try { player.onScreenDisplay.setActionBar("§7In Visitor Mode"); } catch {}
+  }
+}, 20);
+
+system.beforeEvents.startup.subscribe(event => {
+  const registry = event.customCommandRegistry;
+  registry.registerCommand({ name: "futurebridge:version", description: "Show the installed FutureBridge add-on version", permissionLevel: CommandPermissionLevel.Any }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    const message = `FutureBridge ${ADDON_VERSION} (manifest ${MANIFEST_VERSION}).`;
+    if (player) system.run(() => tell(player, message));
+    console.warn(`[FutureBridge] Version command invoked; add-on=${ADDON_VERSION}; source=${origin.sourceType}`);
+    return commandResult(message);
+  });
+  registry.registerCommand({ name: "futurebridge:help", description: "Show FutureBridge commands", permissionLevel: CommandPermissionLevel.Any }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    const message = `FutureBridge ${ADDON_VERSION}. Commands: /futurebridge:version, /futurebridge:help, /futurebridge:xchat, /futurebridge:pendashboard, /futurebridge:stendashboard (operator), /futurebridge:setup (operator), /futurebridge:consent, /futurebridge:store, /futurebridge:restore.`;
+    if (player) system.run(() => tell(player, message));
+    return commandResult(message);
+  });
+  registry.registerCommand({ name: "futurebridge:stendashboard", description: "Open the operator SPI/STEN dashboard", permissionLevel: CommandPermissionLevel.GameDirectors }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    if (!player) return commandResult("This command must be invoked by an operator in-world.", false);
+    system.run(() => { void openStenDashboard(player); });
+    return commandResult("Opening FutureBridge /stendashboard.");
+  });
+  registry.registerCommand({ name: "futurebridge:xchat", description: "Send a cross-server chat message to portal-linked servers", permissionLevel: CommandPermissionLevel.Any }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    if (!player) return commandResult("This command must be invoked by a player in-world.", false);
+    system.run(async () => {
+      try {
+        const f = await new ModalFormData()
+          .title("Cross-Server Message")
+          .textField("Message to send to linked servers", "Hello!", { defaultValue: "" })
+          .show(player);
+        if (f.canceled || !Array.isArray(f.formValues)) return;
+        const msg = String(f.formValues[0] || "").trim();
+        if (!msg) return;
+        world.sendMessage(`§8[§aLocal§8] §f${player.nameTag || "Player"}§7: ${msg}`);
+        await sendCrossChat(player, msg);
+      } catch {}
+    });
+    return commandResult("Opening cross-server message prompt.");
+  });
+  registry.registerCommand({ name: "futurebridge:pendashboard", description: "Open your FutureBridge identity, privacy, and PCD dashboard", permissionLevel: CommandPermissionLevel.Any }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    if (!player) return commandResult("This command must be invoked by a player in-world.", false);
+    system.run(() => { void openPenDashboard(player); });
+    return commandResult("Opening FutureBridge /pendashboard.");
+  });
+  registry.registerCommand({ name: "futurebridge:setup", description: "Configure and enroll this server with the FutureBridge API", permissionLevel: CommandPermissionLevel.GameDirectors }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    if (!player) return commandResult("FutureBridge setup must be invoked by an operator in-world.", false);
+    system.run(async () => {
+      try {
+        const form = new ModalFormData()
+          .title("FutureBridge SPI Setup")
+          .textField("API base URL (example: https://api.example.com)", "https://api.example.com", { defaultValue: bridgeConfig?.apiUrl || "" })
+          .textField("Stable server ID (example: CocoaSMP)", "CocoaSMP", { defaultValue: bridgeConfig?.serverId || "CocoaSMP" })
+          .textField("Server display name", "CocoaSMP", { defaultValue: bridgeConfig?.serverName || "CocoaSMP" })
+          .textField("SPI enrollment token (blank if pre-created)", "Paste token or leave blank", { defaultValue: "" })
+          .textField("Server provider (optional)", "exaroton / pterodactyl / self-hosted", { defaultValue: bridgeConfig?.serverProvider || "" })
+          .textField("Minecraft version (optional)", "1.26.71.1", { defaultValue: bridgeConfig?.mcVersion || "" });
+        const result = await form.show(player);
+        if (result.canceled || !Array.isArray(result.formValues)) { tell(player, "SPI setup cancelled; existing saved configuration was left unchanged."); return; }
+        await setupBridge(player, result.formValues);
+      } catch (error) {
+        tell(player, "Could not open SPI setup. Check server logs.");
+        console.warn(`[FutureBridge SPI] Setup form failed: ${error}`);
+      }
+    });
+    return commandResult("Opening FutureBridge SPI setup. Enter the API URL and server details; the enrollment token is used once and is not saved.");
+  });
+  registry.registerCommand({ name: "futurebridge:consent", description: "Review or accept FutureBridge mandatory consent", permissionLevel: CommandPermissionLevel.Any }, origin => {
+    const player=getPlayerFromOrigin(origin);
+    if(!player) return commandResult('This command must be invoked by a player in-world.',false);
+    system.run(()=>{ onboarding.delete(player.id); void refreshOnboarding(player,true); });
+    return commandResult('FutureBridge is checking the current agreement.');
+  });
+  registry.registerCommand({ name: "futurebridge:store", description: "Store inventory and equipment in Player Cloud Data", permissionLevel: CommandPermissionLevel.Any }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    if (!player) return commandResult("FutureBridge store must be invoked by a player in-world.", false);
+    if (forceAutoIfSyncCached && !isOperator(player)) return commandResult("Manual /store is disabled by server policy (Force Auto IF-Sync is enabled). Items sync automatically on join/leave and through portals.", false);
+    if(localOperations.has(player.id)) return commandResult('A FutureBridge operation is already running.',false);
+    localOperations.add(player.id);
+    system.run(()=>{ void (async()=>{ let session; try { session=await beginPcdCommand(player,'store'); if(!session)return; await storePlayerData(player,session); } catch(error) { tell(player,'Store could not start. Check API availability and server logs.'); console.warn(`[FutureBridge] Store gate failed ${logPlayerRef(player, session)}: ${error}`); } finally { if(session) await finishPcdCommand(session); localOperations.delete(player.id); } })(); });
+    return commandResult('FutureBridge: checking consent and cooldown before storing.');
+  });
+  registry.registerCommand({ name: "futurebridge:restore", description: "Restore available entries from Player Cloud Data", permissionLevel: CommandPermissionLevel.Any }, origin => {
+    const player = getPlayerFromOrigin(origin);
+    if (!player) return commandResult("FutureBridge restore must be invoked by a player in-world.", false);
+    if (forceAutoIfSyncCached && !isOperator(player)) return commandResult("Manual /restore is disabled by server policy (Force Auto IF-Sync is enabled). Items sync automatically on join/leave and through portals.", false);
+    if(localOperations.has(player.id)) return commandResult('A FutureBridge operation is already running.',false);
+    localOperations.add(player.id);
+    system.run(()=>{ void (async()=>{ let session; try { session=await beginPcdCommand(player,'restore'); if(!session)return; await restoreCloudChest(player,session); } catch(error) { tell(player,'Restore could not start. Check API availability and server logs.'); console.warn(`[FutureBridge] Restore gate failed ${logPlayerRef(player, session)}: ${error}`); } finally { if(session) await finishPcdCommand(session); localOperations.delete(player.id); } })(); });
+    return commandResult('FutureBridge: checking consent and cooldown before restoring.');
+  });
+  console.warn(`[FutureBridge] Commands registered for add-on ${ADDON_VERSION}.`);
+});
+
+// Dynamic properties are unavailable during early script execution. Load them on a later tick.
+system.runTimeout(() => {
+  bridgeConfig = loadBridgeConfig();
+  console.warn(`[FutureBridge SPI] Startup config loaded: ${bridgeConfig ? `serverId=${bridgeConfig.serverId}` : "unconfigured"}.`);
+}, 1);
+system.runTimeout(() => { void verifyEnrollment(); }, 40);
+// Zero-idle portal sync (60s safety interval; also triggers immediately when heartbeat reports a new portalVersion).
+system.runInterval(() => { if (isEnrolled() && world.getAllPlayers().length > 0) void syncPortalStates(); }, 1200);
+system.runInterval(() => { if (bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken) { void verifyEnrollment(); } }, 600);
+// Single batched presence heartbeat per server (replaces per-player presence + summary polling!).
+system.runInterval(() => {
+  if (!isEnrolled()) return;
+  const ids = [];
+  for (const player of world.getAllPlayers()) {
+    const session = onboarding.get(player.id);
+    if (session?.consented && session?.playerId) ids.push(session.playerId);
+  }
+  if (!ids.length) return;
+  void apiRequest('/v1/presence/batch', HttpRequestMethod.Post, { serverId: currentServerId(), playerIds: ids }).catch(() => {});
+}, 600);
+
+console.warn(`[FutureBridge] Add-on ${ADDON_VERSION} (manifest ${MANIFEST_VERSION}) loaded. SPI enrollment gates consent and PCD; server credentials persist in world dynamic properties; enrollment token is not persisted.`);

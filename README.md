@@ -8,9 +8,9 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.9.0` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.0.zip`](releases/FutureBridge-API-0.9.0.zip)) |
+| **API** | `0.9.1` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.1.zip`](releases/FutureBridge-API-0.9.1.zip)) |
 | **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
-| **Behavior Pack** | `1.121926.44` | Manifest `1.0.36`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.44/`](addon/releases/functional/FutureBridge-Addon-1.121926.44/)) |
+| **Behavior Pack** | `1.121926.45` | Manifest `1.0.37`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.45/`](addon/releases/functional/FutureBridge-Addon-1.121926.45/)) |
 | **Resource Pack** | `1.121926.33` | Manifest `1.0.2`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + top-right blinking sync indicator |
 
 ---
@@ -67,7 +67,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.44) + RP 1.121926.33
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.45) + RP 1.121926.33
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/

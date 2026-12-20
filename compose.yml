@@ -3,6 +3,12 @@ services:
     image: mariadb:11.4
     container_name: futurebridge-mariadb
     restart: unless-stopped
+    command: --innodb-buffer-pool-size=256M --max-connections=40 --performance-schema=OFF
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
         - "127.0.0.1:3306:3306"
     environment:
@@ -31,6 +37,8 @@ services:
         condition: service_healthy
     environment:
       PORT: 3000
+      NODE_OPTIONS: --max-old-space-size=256
+      DB_POOL_LIMIT: 6
       DB_HOST: futurebridge-mariadb
       DB_PORT: 3306
       DB_NAME: ${MARIADB_DATABASE:-futurebridge}
@@ -49,6 +57,11 @@ services:
       FB_SERVER_WAKE_WEBHOOK_TOKEN: ${FB_SERVER_WAKE_WEBHOOK_TOKEN:-}
     ports:
       - "3000:3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - ./data:/data
     networks:
@@ -67,6 +80,11 @@ services:
       FB_API_INTERNAL_URL: http://futurebridge-api:3000
     ports:
       - "127.0.0.1:8089:80"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - futurebridge
 

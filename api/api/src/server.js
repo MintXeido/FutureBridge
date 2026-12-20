@@ -26,7 +26,19 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.9.0';
+const API_VERSION = '0.9.1';
+const MAX_CHAT_RING = 100;
+const CHAT_TTL_MS = 2 * 60 * 1000;
+let chatSeq = 1;
+const chatRing = [];
+let portalVersion = 1;
+
+function pruneChatRing(now = Date.now()) {
+  const cutoff = now - CHAT_TTL_MS;
+  while (chatRing.length && (chatRing.length > MAX_CHAT_RING || chatRing[0].createdAtMs <= cutoff)) {
+    chatRing.shift();
+  }
+}
 const WEB_DASHBOARD_URL = (process.env.FB_WEB_DASHBOARD_URL || '').replace(/\/$/, '');
 const SERVER_WAKE_WEBHOOK_URL = (process.env.FB_SERVER_WAKE_WEBHOOK_URL || '').trim();
 const SERVER_WAKE_WEBHOOK_TOKEN = (process.env.FB_SERVER_WAKE_WEBHOOK_TOKEN || '').trim();
@@ -112,7 +124,7 @@ const pool = mysql.createPool({
   password: process.env.DB_PASSWORD || '',
   database: process.env.DB_NAME || CONFIG.databaseName,
   waitForConnections: true,
-  connectionLimit: CONFIG.databasePoolSize,
+  connectionLimit: Math.max(2, Number(process.env.DB_POOL_LIMIT || CONFIG.databasePoolSize || 6)),
   queueLimit: 0,
   charset: 'utf8mb4'
 });
@@ -470,6 +482,8 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('force-auto-if-sync-and-pcd-fb-confirm-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-policy-shared-toggle-wake-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('spi-lists-approval-panic-lockdown-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('lightweight-hetzner-vps-v1')");
+  await pool.query('DROP TABLE IF EXISTS fb_cross_chat');
 
   const [stenCols089] = await pool.query("SHOW COLUMNS FROM fb_sten_servers");
   const stenColMap = new Map(stenCols089.map(c => [c.Field, c]));
@@ -548,7 +562,7 @@ async function runTempDataCleanup() {
   await pool.execute('DELETE FROM fb_export_tokens WHERE expires_at_ms<=?', [now]);
   await pool.execute('DELETE FROM fb_api_sessions WHERE expires_at_ms<=?', [now]);
   await pool.execute('DELETE FROM fb_portal_arrivals WHERE expires_at_ms<=?', [now]);
-  await pool.execute('DELETE FROM fb_cross_chat WHERE created_at_ms<=?', [now - 2 * 60 * 1000]);
+  pruneChatRing(now);
   await pool.execute('DELETE FROM fb_rate_limits WHERE locked_until_ms<=? AND window_started_ms<?', [now, now - 60 * 60 * 1000]);
   await pool.query(`DELETE FROM fb_pcd_ops WHERE created_at < DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL ${Math.ceil(TEMP_OPS_RETENTION_MS / 86400000)} DAY)`);
   await pool.execute("DELETE FROM fb_deletion_requests WHERE status IN ('completed','cancelled') AND requested_at_ms<?", [now - TEMP_HISTORY_RETENTION_MS]);
@@ -1957,6 +1971,7 @@ async function handler(req, res) {
         await recalculatePortalPair(b.serverId, previousTarget);
       }
       const outcome = await recalculatePortalPair(b.serverId, b.targetServerId);
+      portalVersion++;
       await auditEvent('portal_activate', outcome.status, { serverId: b.serverId });
       return sendJson(res, 200, {
         status: outcome.status,
@@ -1997,6 +2012,7 @@ async function handler(req, res) {
       const [rows] = await pool.execute('SELECT portal_id, target_server_id FROM fb_portals WHERE server_id=? AND dimension_id=? AND origin_x=? AND origin_y=? AND origin_z=? LIMIT 1', [b.serverId, b.dimensionId, b.originX, b.originY, b.originZ]);
       if (!rows.length) return sendJson(res, 200, { status: 'absent' });
       await pool.execute('DELETE FROM fb_portals WHERE portal_id=?', [rows[0].portal_id]);
+      portalVersion++;
       const outcome = rows[0].target_server_id ? await recalculatePortalPair(b.serverId, rows[0].target_server_id) : { status: 'removed' };
       return sendJson(res, 200, { status: 'removed', pairStatus: outcome.status });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
@@ -2088,7 +2104,26 @@ async function handler(req, res) {
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
-  // Cross-Server Messaging (only relays across servers connected via active portals)
+  // Batch presence heartbeat (1 call per server instead of 1 call per player!)
+  if (req.method === 'POST' && url.pathname === '/v1/presence/batch') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || !Array.isArray(b.playerIds)) {
+        return sendJson(res, 400, { error: 'Expected serverId and playerIds array' });
+      }
+      if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const ids = b.playerIds.filter(id => validUuid(id)).slice(0, 200);
+      for (const pid of ids) {
+        await pool.execute(
+          "INSERT INTO fb_presence(player_id, current_server_id, state, last_seen_at) VALUES (?,?,'active',CURRENT_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE current_server_id=VALUES(current_server_id), state='active', last_seen_at=CURRENT_TIMESTAMP(3)",
+          [pid, b.serverId]
+        );
+      }
+      return sendJson(res, 200, { status: 'updated', count: ids.length });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+
+  // Cross-Server Messaging (in-memory ephemeral ring buffer — zero DB churn, auto-evicts old messages like MC chat!)
   if (req.method === 'POST' && url.pathname === '/v1/chat/send') {
     try {
       const b = await readJson(req);
@@ -2107,18 +2142,24 @@ async function handler(req, res) {
         [b.serverId]
       );
       if (!partners.length) return sendJson(res, 200, { status: 'no_connected_servers', deliveredServers: [] });
-      // Never persist raw Minecraft usernames: use FB username or safe provided display label / "Player".
       const senderDisplay = String(prof[0].fb_username || b.senderDisplay || 'Player').trim().slice(0, 64) || 'Player';
       const now = Date.now();
+      pruneChatRing(now);
       const deliveredServers = [];
       for (const row of partners) {
-        await pool.execute(
-          'INSERT INTO fb_cross_chat(source_server_id, target_server_id, sender_display, message_text, created_at_ms) VALUES (?,?,?,?,?)',
-          [b.serverId, row.target_server_id, senderDisplay, msg, now]
-        );
+        chatSeq++;
+        chatRing.push({
+          msgId: chatSeq,
+          sourceServerId: b.serverId,
+          targetServerId: row.target_server_id,
+          senderDisplay,
+          message: msg,
+          createdAtMs: now
+        });
         deliveredServers.push(row.target_server_id);
       }
-      return sendJson(res, 201, { status: 'sent', deliveredServers });
+      pruneChatRing(now);
+      return sendJson(res, 201, { status: 'sent', deliveredServers, lastId: chatSeq });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'GET' && url.pathname === '/v1/chat/poll') {
@@ -2126,17 +2167,12 @@ async function handler(req, res) {
     const afterId = Math.max(0, Number(url.searchParams.get('afterId') || 0));
     if (!validId(serverId, 80)) return sendJson(res, 400, { error: 'Expected serverId' });
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-    const [rows] = await pool.execute(
-      'SELECT msg_id AS msgId, source_server_id AS sourceServerId, sender_display AS senderDisplay, message_text AS message, created_at_ms AS createdAtMs FROM fb_cross_chat WHERE target_server_id=? AND msg_id>? ORDER BY msg_id ASC LIMIT 50',
-      [serverId, afterId]
-    );
-    let lastId = afterId;
-    if (rows.length) lastId = Number(rows[rows.length - 1].msgId);
-    else if (afterId === 0) {
-      const [mx] = await pool.execute('SELECT COALESCE(MAX(msg_id), 0) AS maxId FROM fb_cross_chat WHERE target_server_id=?', [serverId]);
-      lastId = Number(mx[0]?.maxId || 0);
+    pruneChatRing();
+    if (afterId === 0) {
+      return sendJson(res, 200, { messages: [], lastId: chatSeq });
     }
-    return sendJson(res, 200, { messages: rows, lastId });
+    const messages = chatRing.filter(m => m.targetServerId === serverId && m.msgId > afterId).slice(0, 50);
+    return sendJson(res, 200, { messages, lastId: chatSeq });
   }
 
   // Extended Player-State Snapshots
@@ -2353,7 +2389,15 @@ async function handler(req, res) {
       "UPDATE fb_sten_servers SET status='online',last_seen_at=CURRENT_TIMESTAMP(3),server_provider=COALESCE(?,server_provider),mc_version=COALESCE(?,mc_version) WHERE server_id=? AND status<>'suspended'",
       [provider, mcVersion, serverId]
     );
-    return sendJson(res, 200, { status: 'online', serverId, apiName: CONFIG.apiName, panicMode: await getPanicMode(), lockdownMode: await getLockdownMode() });
+    return sendJson(res, 200, {
+      status: 'online', serverId, apiName: CONFIG.apiName,
+      forceAutoIfSync: await getForceAutoIfSync(),
+      sharedPcdEnabled: await getSharedPcdEnabled(),
+      panicMode: await getPanicMode(),
+      lockdownMode: await getLockdownMode(),
+      lastChatId: chatSeq,
+      portalVersion
+    });
   }
   if (spiServerMatch && req.method === 'GET' && !spiServerMatch[2]) {
     const serverId = spiServerMatch[1];
@@ -2515,10 +2559,12 @@ const server = http.createServer((req, res) => {
 
 initDb().then(() => {
   if (CONFIG.allowList) loadAllowlist();
-  setInterval(() => { void refreshOfflineServers().catch(e => console.error('[STEN] Offline check error:', e.message)); }, 15000).unref();
+  // Lightweight Hetzner VPS intervals: offline status refreshes on demand; cleanup runs every 30 min; deletion sweeper every 15 min.
   setInterval(() => {
     void runTempDataCleanup().catch(e => console.error('[DB Cleanup] Error:', e.message));
+  }, 30 * 60 * 1000).unref();
+  setInterval(() => {
     void runDeletionSweeper().catch(e => console.error('[PEN/Privacy] Sweeper error:', e.message));
-  }, 60000).unref();
+  }, 15 * 60 * 1000).unref();
   server.listen(PORT, '0.0.0.0', () => console.log(`FutureBridge API ${API_VERSION} (${CONFIG.apiName}) listening on ${PORT}; MariaDB connected; allow-list=${CONFIG.allowList}; custom-consents=${CONFIG.customConsents}; hmacKeyVersion=${USERNAME_HASH_KEY_VERSION}; PEN/PPI/PCD/STEN/SPI/PORTALS initialized`));
 }).catch(e => { console.error('[FutureBridge API] Startup failed:', e); process.exit(1); });

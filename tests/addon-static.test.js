@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.44');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.45');
 const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.33');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
@@ -16,15 +16,15 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 36]);
+  assert.deepEqual(bp.header.version, [1, 0, 37]);
   assert.deepEqual(rp.header.version, [1, 0, 2]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
   assert.deepEqual(rpDep.version, [1, 0, 2]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.36"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.44"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.37"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.45"/);
   assert.equal(fs.existsSync(path.join(RP_DIR, 'textures/ui/fb_sync_dot.png')), true);
   assert.ok(JSON.parse(fs.readFileSync(path.join(RP_DIR, 'ui/hud_screen.json'), 'utf8')).fb_sync_indicator);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
@@ -75,6 +75,7 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'BlockPermutation.resolve', 'futurebridge:axis', '4x5 quartz portal frame',
     '/v1/portals/arrival', '/v1/portals/arrival/consume', 'consumePortalArrival', 'player.teleport',
     'forceAutoIfSyncCached', 'sharedPcdEnabledCached', 'panicModeCached', 'lockdownModeCached',
+    'scheduleChatPoll', '/v1/presence/batch', 'lastKnownPortalVersion',
     'promptManualSpiApproval', '/v1/spi/approve', 'pending-approval',
     'FutureBridge server access was revoked', 'setSyncIndicator', 'fb_sync_active',
     'My Profile', 'My Cloud', 'Join Cloud', '/v1/portals/wake',
