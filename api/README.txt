@@ -1,24 +1,22 @@
-FutureBridge API 0.8.9
+FutureBridge API 0.9.0
 
-Key changes in 0.8.9
+Key changes in 0.9.0
 --------------------
-- Shared PCD global toggle:
-  - fb_settings.shared_pcd_enabled (default true).
-  - POST /v1/api-admin/settings/shared-pcd ({ enabled: boolean }): disabling kicks all
-    active secondary members and resets all shared PCDs to default private state.
-  - Exposed in /v1/api-admin/summary, /v1/spi/servers/:serverId, /v1/stendashboard/summary,
-    and /v1/pendashboard/summary.
-- Manage PCD PIN reset:
-  - POST /v1/api-admin/pcd/action { action: 'reset_pin' } clears pin_hash immediately.
-- Web Dashboard API account management:
-  - POST /v1/api-admin/account/update changes username, password, or rotates API key
-    (requires currentPassword, invalidates old sessions, returns fresh session token).
-  - Proxies /login, /register, /logout, /dashboard, and /assets/* to FB_WEB_DASHBOARD_URL
-    (http://futurebridge-web:80).
-- Exaroton-style server auto-wake:
-  - fb_sten_servers.status adds 'starting' and 'stopping'.
-  - POST /v1/portals/wake and POST /v1/api-admin/spi/action (wake|sleep|set_endpoint)
-    with optional FB_SERVER_WAKE_WEBHOOK_URL / FB_SERVER_WAKE_WEBHOOK_TOKEN.
-- Mandatory Consent updated to 2026-12-20-beta-1 embedding Privacy Policy & Terms of Service
-  (full documents at PRIVACY_POLICY.md and TERMS_OF_SERVICE.md in repo root).
-- Migration key: beta-policy-shared-toggle-wake-v1.
+- Opt-in PPI & PCD list + search endpoints for Web Dashboard:
+  - GET /v1/api-admin/ppi/list?q=... (allow_op_management=1 ONLY)
+  - GET /v1/api-admin/pcd/list?q=... (p.allow_op_management=1 ONLY)
+- SPI Revoke, Allowlist/Blocklist (mutually exclusive), Metadata & Manual Approval:
+  - POST /v1/api-admin/spi/action { action: 'revoke' | 'set_meta' | 'wake' | 'sleep' | 'set_endpoint' }
+  - POST /v1/api-admin/settings/allowlist ({ enabled: boolean })
+  - POST /v1/api-admin/spi/lists ({ action: 'allow_add'|'allow_remove'|'block_add'|'block_remove', serverId })
+    (blocking removes from allowlist and auto-revokes active access even when allowlist is disabled)
+  - fb_sten_servers adds server_provider, mc_version, approval_token_hash, status 'pending_approval'
+  - POST /v1/api-admin/spi/create returns one-time approvalCode
+  - GET /v1/spi/servers/:serverId/pending-approval & POST /v1/spi/approve
+- Panic & Lockdown Modes:
+  - fb_settings.panic_mode & lockdown_mode; /v1/api-admin/settings/panic & /lockdown
+  - Terminal CLI: api/api/src/panic-cli.js [status | panic on|off | lockdown on|off]
+  - Exposed on /health, /v1/spi/servers/:serverId, heartbeat, and /v1/api-admin/summary
+- Web Dashboard (`futurebridge-web`) moved to optional Docker Compose profile `web`.
+- Docs: docs/SERVER_PROVIDERS.md & docs/PANIC_AND_LOCKDOWN_POLICIES.md.
+- Migration key: spi-lists-approval-panic-lockdown-v1.

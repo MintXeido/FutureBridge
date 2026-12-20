@@ -59,6 +59,7 @@ services:
       context: ./web
       dockerfile: Dockerfile
     container_name: futurebridge-web
+    profiles: ["web"]
     restart: unless-stopped
     depends_on:
       - futurebridge-api

@@ -26,7 +26,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.8.9';
+const API_VERSION = '0.9.0';
 const WEB_DASHBOARD_URL = (process.env.FB_WEB_DASHBOARD_URL || '').replace(/\/$/, '');
 const SERVER_WAKE_WEBHOOK_URL = (process.env.FB_SERVER_WAKE_WEBHOOK_URL || '').trim();
 const SERVER_WAKE_WEBHOOK_TOKEN = (process.env.FB_SERVER_WAKE_WEBHOOK_TOKEN || '').trim();
@@ -179,8 +179,9 @@ const schema = [
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_sten_servers (
   server_id VARCHAR(80) PRIMARY KEY, display_name VARCHAR(120) NOT NULL,
-  status ENUM('registered','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered',
+  status ENUM('registered','pending_approval','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered',
   endpoint VARCHAR(255) NULL, transfer_host VARCHAR(255) NULL, transfer_port INT NULL,
+  server_provider VARCHAR(80) NULL, mc_version VARCHAR(40) NULL, approval_token_hash CHAR(64) NULL,
   metadata JSON NULL, auth_token_hash CHAR(64) NULL, last_seen_at TIMESTAMP(3) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
@@ -460,14 +461,25 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-shared-mode-and-cross-chat-v1')");
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('force_auto_if_sync', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('shared_pcd_enabled', 'true')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('allowlist_enabled', ?)", [JSON.stringify(!!CONFIG.allowList)]);
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('server_allowlist', '[]')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('server_blocklist', '[]')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('panic_mode', 'false')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('lockdown_mode', 'false')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pool-only-shared-pcd-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('force-auto-if-sync-and-pcd-fb-confirm-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-policy-shared-toggle-wake-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('spi-lists-approval-panic-lockdown-v1')");
 
-  const [stenCols089] = await pool.query("SHOW COLUMNS FROM fb_sten_servers LIKE 'status'");
-  if (stenCols089[0] && !String(stenCols089[0].Type || '').includes('starting')) {
-    await pool.query("ALTER TABLE fb_sten_servers MODIFY COLUMN status ENUM('registered','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered'");
+  const [stenCols089] = await pool.query("SHOW COLUMNS FROM fb_sten_servers");
+  const stenColMap = new Map(stenCols089.map(c => [c.Field, c]));
+  const stType = String(stenColMap.get('status')?.Type || '');
+  if (!stType.includes('pending_approval') || !stType.includes('starting')) {
+    await pool.query("ALTER TABLE fb_sten_servers MODIFY COLUMN status ENUM('registered','pending_approval','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered'");
   }
+  if (!stenColMap.has('server_provider')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN server_provider VARCHAR(80) NULL AFTER transfer_port');
+  if (!stenColMap.has('mc_version')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN mc_version VARCHAR(40) NULL AFTER server_provider');
+  if (!stenColMap.has('approval_token_hash')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN approval_token_hash CHAR(64) NULL AFTER mc_version');
 
   const [stenCols] = await pool.query('SHOW COLUMNS FROM fb_sten_servers');
   const stenNames = new Set(stenCols.map(c => c.Field));
@@ -817,11 +829,81 @@ function bearerToken(req) {
   return match ? match[1] : '';
 }
 function authorized(req, token) { return !!token && safeTokenEqual(bearerToken(req), token); }
+async function getSetting(key, fallback, conn = pool) {
+  try {
+    const [rows] = await conn.execute('SELECT value_json FROM fb_settings WHERE setting_key=? LIMIT 1', [key]);
+    if (!rows.length) return fallback;
+    const raw = rows[0].value_json;
+    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch { return fallback; }
+}
+async function setSetting(key, value, conn = pool) {
+  await conn.execute(
+    'INSERT INTO fb_settings(setting_key, value_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE value_json=VALUES(value_json)',
+    [key, JSON.stringify(value)]
+  );
+  return value;
+}
+async function getAllowlistEnabled(conn = pool) { return !!(await getSetting('allowlist_enabled', !!CONFIG.allowList, conn)); }
+async function getServerAllowlist(conn = pool) {
+  const arr = await getSetting('server_allowlist', [], conn);
+  return Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : [];
+}
+async function getServerBlocklist(conn = pool) {
+  const arr = await getSetting('server_blocklist', [], conn);
+  return Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : [];
+}
+async function getPanicMode(conn = pool) { return (await getSetting('panic_mode', false, conn)) === true; }
+async function getLockdownMode(conn = pool) { return (await getSetting('lockdown_mode', false, conn)) === true; }
+
+async function revokeServerAccess(serverId, nextStatus = 'offline', conn = pool) {
+  await conn.execute('UPDATE fb_sten_servers SET auth_token_hash=NULL, approval_token_hash=NULL, status=? WHERE server_id=?', [nextStatus, serverId]);
+  await conn.execute('DELETE FROM fb_onboarding WHERE server_id=?', [serverId]);
+}
+
+async function setLockdownMode(enabled, actor = 'admin') {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await setSetting('lockdown_mode', !!enabled, conn);
+    if (enabled) {
+      for (const sc of ['PDS', 'PCD', 'PPI', 'SPI']) {
+        await conn.execute('INSERT INTO fb_freeze_state(scope, frozen) VALUES (?,1) ON DUPLICATE KEY UPDATE frozen=1', [sc]);
+      }
+      await setSetting('force_auto_if_sync', true, conn);
+      await setSetting('shared_pcd_enabled', false, conn);
+      await conn.execute('DELETE FROM fb_onboarding');
+    } else {
+      for (const sc of ['PDS', 'PCD', 'PPI', 'SPI']) {
+        await conn.execute('INSERT INTO fb_freeze_state(scope, frozen) VALUES (?,0) ON DUPLICATE KEY UPDATE frozen=0', [sc]);
+      }
+    }
+    await conn.commit();
+  } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+  await auditEvent(enabled ? 'lockdown_activated' : 'lockdown_lifted', actor);
+  return !!enabled;
+}
+
+async function checkServerRegistrationPolicy(serverId) {
+  const blocklist = await getServerBlocklist();
+  if (blocklist.includes(serverId)) return { allowed: false, error: 'server_blocked', message: 'This server ID is blocklisted by FutureBridge.' };
+  const allowEnabled = await getAllowlistEnabled();
+  if (allowEnabled) {
+    const allowlist = await getServerAllowlist();
+    if (!allowlist.includes(serverId) && !(CONFIG.allowList && isServerAllowed(serverId))) {
+      return { allowed: false, error: 'server_not_allowlisted', message: 'This server ID is not in the FutureBridge allowlist.' };
+    }
+  }
+  return { allowed: true };
+}
+
 async function authorizeSpiServer(req, serverId) {
   const token = bearerToken(req);
   if (!token) return false;
+  const blocklist = await getServerBlocklist();
+  if (blocklist.includes(serverId)) return false;
   const [rows] = await pool.execute('SELECT auth_token_hash,status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [serverId]);
-  if (!rows.length || !rows[0].auth_token_hash || rows[0].status === 'suspended') return false;
+  if (!rows.length || !rows[0].auth_token_hash || rows[0].status === 'suspended' || rows[0].status === 'pending_approval') return false;
   return safeTokenEqual(sha256(token), String(rows[0].auth_token_hash));
 }
 async function authorizeAnySpiServer(req) {
@@ -992,10 +1074,14 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/health') {
     await pool.query('SELECT 1');
+    const panicMode = await getPanicMode();
+    const lockdownMode = await getLockdownMode();
+    const allowListEnabled = await getAllowlistEnabled();
     return sendJson(res, 200, {
-      status: 'ok', service: 'futurebridge-api', version: API_VERSION, name: CONFIG.apiName,
+      status: lockdownMode ? 'lockdown' : (panicMode ? 'panic' : 'ok'),
+      service: 'futurebridge-api', version: API_VERSION, name: CONFIG.apiName,
       storage: 'mariadb', modules: ['PEN','PPI','PCD','STEN','SPI','PORTALS'],
-      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, usernameHashKeyConfigured: !!USERNAME_HASH_KEY, usernameHashKeyVersion: USERNAME_HASH_KEY_VERSION }
+      features: { allowList: allowListEnabled, customConsents: CONFIG.customConsents, panicMode, lockdownMode, usernameHashKeyConfigured: !!USERNAME_HASH_KEY, usernameHashKeyVersion: USERNAME_HASH_KEY_VERSION }
     });
   }
 
@@ -2172,7 +2258,7 @@ async function handler(req, res) {
     if (!validId(serverId, 80)) return sendJson(res, 400, { error: 'Expected serverId' });
     if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     await refreshOfflineServers();
-    const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
+    const [servers] = await pool.query('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort, server_provider AS serverProvider, mc_version AS mcVersion, last_seen_at AS lastSeenAt FROM fb_sten_servers ORDER BY server_id');
     const [activePlayers] = await pool.query("SELECT COUNT(*) AS c FROM fb_presence WHERE state='active'");
     const [activePortals] = await pool.query('SELECT COUNT(*) AS c FROM fb_portals WHERE active=1');
     const selfServer = servers.find(s => s.serverId === serverId) || null;
@@ -2205,33 +2291,78 @@ async function handler(req, res) {
         return sendJson(res, 400, { error: 'invalid_spi_profile' });
       }
       if (!safeTokenEqual(b.enrollmentToken, SPI_ENROLLMENT_TOKEN)) return sendJson(res, 401, { error: 'spi_enrollment_auth_failed' });
-      if (CONFIG.allowList && !isServerAllowed(b.serverId)) return sendJson(res, 403, { error: 'server_not_allowlisted' });
+      const policy = await checkServerRegistrationPolicy(b.serverId);
+      if (!policy.allowed) return sendJson(res, 403, { error: policy.error, message: policy.message });
       const [existing] = await pool.execute('SELECT status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [b.serverId]);
       if (existing.length && existing[0].status === 'suspended') return sendJson(res, 403, { error: 'server_suspended' });
+      if (existing.length && existing[0].status === 'pending_approval') {
+        return sendJson(res, 409, { error: 'pending_approval', message: 'This server was pre-created in the dashboard and awaits operator approval with its approval code.' });
+      }
+      const provider = typeof b.serverProvider === 'string' && b.serverProvider.trim() ? b.serverProvider.trim().slice(0, 80) : null;
+      const mcVersion = typeof b.mcVersion === 'string' && b.mcVersion.trim() ? b.mcVersion.trim().slice(0, 40) : null;
       const serverToken = randomBytes(32).toString('base64url');
       await pool.execute(
-        "INSERT INTO fb_sten_servers(server_id,display_name,status,endpoint,metadata,auth_token_hash,last_seen_at) VALUES (?,?,'registered',NULL,NULL,?,NULL) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),status='registered',auth_token_hash=VALUES(auth_token_hash),updated_at=CURRENT_TIMESTAMP(3)",
-        [b.serverId, b.serverName.trim(), sha256(serverToken)]
+        "INSERT INTO fb_sten_servers(server_id,display_name,status,endpoint,metadata,server_provider,mc_version,auth_token_hash,last_seen_at) VALUES (?,?,'registered',NULL,NULL,?,?,?,NULL) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),status='registered',server_provider=COALESCE(VALUES(server_provider),server_provider),mc_version=COALESCE(VALUES(mc_version),mc_version),auth_token_hash=VALUES(auth_token_hash),updated_at=CURRENT_TIMESTAMP(3)",
+        [b.serverId, b.serverName.trim(), provider, mcVersion, sha256(serverToken)]
       );
       console.log(`[SPI] Server enrolled: serverId=${b.serverId}`);
       return sendJson(res, 201, { status: 'registered', serverId: b.serverId, serverName: b.serverName.trim(), apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: 'spi_registration_failed' }); }
   }
+  // Check & approve manually pre-created SPI server registrations (one-time approval code required!)
+  if (req.method === 'GET' && url.pathname.match(/^\/v1\/spi\/servers\/([a-zA-Z0-9_-]{1,80})\/pending-approval$/)) {
+    const serverId = url.pathname.split('/')[4];
+    const [rows] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, server_provider AS serverProvider, mc_version AS mcVersion, status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [serverId]);
+    if (!rows.length || rows[0].status !== 'pending_approval') return sendJson(res, 200, { pending: false });
+    return sendJson(res, 200, { pending: true, ...rows[0] });
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/spi/approve') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || typeof b.approve !== 'boolean') return sendJson(res, 400, { error: 'Expected serverId and boolean approve' });
+      const [rows] = await pool.execute('SELECT server_id, display_name, status, approval_token_hash FROM fb_sten_servers WHERE server_id=? LIMIT 1', [b.serverId]);
+      if (!rows.length || rows[0].status !== 'pending_approval') return sendJson(res, 404, { error: 'no_pending_approval' });
+      if (!b.approve) {
+        await pool.execute("UPDATE fb_sten_servers SET status='offline', approval_token_hash=NULL WHERE server_id=?", [b.serverId]);
+        await auditEvent('spi_manual_approval_declined', 'declined', { serverId: b.serverId });
+        return sendJson(res, 200, { status: 'declined', serverId: b.serverId });
+      }
+      const code = String(b.approvalCode || '').trim();
+      if (!code || !rows[0].approval_token_hash || !safeTokenEqual(sha256(code), String(rows[0].approval_token_hash))) {
+        return sendJson(res, 401, { error: 'invalid_approval_code', message: 'Approval code did not match.' });
+      }
+      const policy = await checkServerRegistrationPolicy(b.serverId);
+      if (!policy.allowed) return sendJson(res, 403, { error: policy.error, message: policy.message });
+      const serverToken = randomBytes(32).toString('base64url');
+      await pool.execute(
+        "UPDATE fb_sten_servers SET status='online', auth_token_hash=?, approval_token_hash=NULL, last_seen_at=CURRENT_TIMESTAMP(3) WHERE server_id=?",
+        [sha256(serverToken), b.serverId]
+      );
+      await auditEvent('spi_manual_approval_granted', 'approved', { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'approved', serverId: b.serverId, serverName: rows[0].display_name, apiName: CONFIG.apiName, serverToken, tokenIssuedOnce: true });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
   const spiServerMatch = url.pathname.match(/^\/v1\/spi\/servers\/([a-zA-Z0-9_-]{1,80})(?:\/(heartbeat))?$/);
   if (spiServerMatch && req.method === 'POST' && spiServerMatch[2] === 'heartbeat') {
     const serverId = spiServerMatch[1];
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-    await pool.execute("UPDATE fb_sten_servers SET status='online',last_seen_at=CURRENT_TIMESTAMP(3) WHERE server_id=? AND status<>'suspended'", [serverId]);
-    return sendJson(res, 200, { status: 'online', serverId, apiName: CONFIG.apiName });
+    const b = await readJson(req).catch(() => ({}));
+    const provider = typeof b?.serverProvider === 'string' && b.serverProvider.trim() ? b.serverProvider.trim().slice(0, 80) : null;
+    const mcVersion = typeof b?.mcVersion === 'string' && b.mcVersion.trim() ? b.mcVersion.trim().slice(0, 40) : null;
+    await pool.execute(
+      "UPDATE fb_sten_servers SET status='online',last_seen_at=CURRENT_TIMESTAMP(3),server_provider=COALESCE(?,server_provider),mc_version=COALESCE(?,mc_version) WHERE server_id=? AND status<>'suspended'",
+      [provider, mcVersion, serverId]
+    );
+    return sendJson(res, 200, { status: 'online', serverId, apiName: CONFIG.apiName, panicMode: await getPanicMode(), lockdownMode: await getLockdownMode() });
   }
   if (spiServerMatch && req.method === 'GET' && !spiServerMatch[2]) {
     const serverId = spiServerMatch[1];
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     await refreshOfflineServers();
-    const [rows] = await pool.execute('SELECT server_id AS serverId,display_name AS serverName,status,endpoint,transfer_host AS transferHost,transfer_port AS transferPort,metadata,last_seen_at AS lastSeenAt,created_at AS createdAt FROM fb_sten_servers WHERE server_id=?', [serverId]);
+    const [rows] = await pool.execute('SELECT server_id AS serverId,display_name AS serverName,status,endpoint,transfer_host AS transferHost,transfer_port AS transferPort,server_provider AS serverProvider,mc_version AS mcVersion,metadata,last_seen_at AS lastSeenAt,created_at AS createdAt FROM fb_sten_servers WHERE server_id=?', [serverId]);
     if (!rows.length) return sendJson(res, 404, { error: 'spi_server_not_found' });
     if (typeof rows[0].metadata === 'string') rows[0].metadata = JSON.parse(rows[0].metadata || 'null');
-    return sendJson(res, 200, { ...rows[0], apiName: CONFIG.apiName, forceAutoIfSync: await getForceAutoIfSync(), sharedPcdEnabled: await getSharedPcdEnabled() });
+    return sendJson(res, 200, { ...rows[0], apiName: CONFIG.apiName, forceAutoIfSync: await getForceAutoIfSync(), sharedPcdEnabled: await getSharedPcdEnabled(), panicMode: await getPanicMode(), lockdownMode: await getLockdownMode() });
   }
 
   // STEN routes
@@ -2289,6 +2420,10 @@ async function handler(req, res) {
           const prior = typeof existing[0].result === 'string' ? JSON.parse(existing[0].result) : existing[0].result;
           return sendJson(res, 200, { status: 'already-merged', playerId, pcdId: effective.pcdId, ...prior });
         }
+        if (await getLockdownMode(conn)) {
+          await conn.rollback();
+          return sendJson(res, 423, { error: 'lockdown_active', message: 'FutureBridge is currently in Lockdown Mode for security.' });
+        }
         const isFsync = b.syncOrigin === 'fsync';
         if (!isFsync && !b.isOperator && (await getForceAutoIfSync(conn))) {
           await conn.rollback();
@@ -2323,6 +2458,10 @@ async function handler(req, res) {
         if (!rows.length) { await conn.rollback(); return sendJson(res, 404, { error: 'Chest entry not found' }); }
         const entry = rows[0]; const now = Date.now();
         if (action === 'claim') {
+          if (await getLockdownMode(conn)) {
+            await conn.rollback();
+            return sendJson(res, 423, { error: 'lockdown_active', message: 'FutureBridge is currently in Lockdown Mode for security.' });
+          }
           if (b.syncOrigin !== 'isync' && !b.isOperator && (await getForceAutoIfSync(conn))) {
             await conn.rollback();
             return sendJson(res, 403, { error: 'manual_sync_disabled', message: 'Manual /restore is disabled while Force Auto IF-Sync is enabled.' });
@@ -2355,7 +2494,12 @@ const adminOps = createAdminOps({
   pool, sendJson, readJson, bearerToken, hashUsername, verifyPlayerMcUsername,
   ensurePlayerPcd, auditEvent, runDeletionSweeper, authorizeAnySpiServer,
   getForceAutoIfSync, setForceAutoIfSync, getSharedPcdEnabled, setSharedPcdEnabled,
-  wakeServerById, triggerServerWakeWebhook
+  wakeServerById, triggerServerWakeWebhook,
+  getAllowlistEnabled, setAllowlistEnabled: v => setSetting('allowlist_enabled', !!v),
+  getServerAllowlist, setServerAllowlist: v => setSetting('server_allowlist', v),
+  getServerBlocklist, setServerBlocklist: v => setSetting('server_blocklist', v),
+  getPanicMode, setPanicMode: async v => { await setSetting('panic_mode', !!v); await auditEvent(v ? 'panic_enabled' : 'panic_disabled', 'admin'); return !!v; },
+  getLockdownMode, setLockdownMode, revokeServerAccess
 });
 
 if (!USERNAME_HASH_KEY) {

@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.8.9 Shared PCD toggle, Reset PIN, auto-wake, beta consent, Force Auto IF-Sync, and portals suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.9.0 lists, SPI revoke/lists/approval/meta, Panic/Lockdown, Shared PCD, Reset PIN, and portals suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,10 +54,10 @@ test('live API + MariaDB 0.8.9 Shared PCD toggle, Reset PIN, auto-wake, beta con
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.8.9, deprecated contributive columns dropped, fb_settings defaults true, beta consent active.
+    // 1. Health check reports 0.9.0, deprecated contributive columns dropped, fb_settings defaults true, beta consent active.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.8.9');
+    assert.equal(health.json.version, '0.9.0');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_chest LIKE 'contributed_by_player_id'"), '');
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
@@ -106,7 +106,7 @@ test('live API + MariaDB 0.8.9 Shared PCD toggle, Reset PIN, auto-wake, beta con
     createdPlayerIds.push(hostId);
     createdPcdIds.push(hostPcdId);
 
-    const memSid = (await req('/v1/onboarding/observe', 'POST', { name: memRaw, serverId: sA }, tA)).json.sessionId;
+    let memSid = (await req('/v1/onboarding/observe', 'POST', { name: memRaw, serverId: sA }, tA)).json.sessionId;
     const memAcc = await req('/v1/consent/accept', 'POST', { sessionId: memSid, serverId: sA, documentKey: mand.documentKey, version: mand.version, accepted: true }, tA);
     const memId = memAcc.json.identity.playerId;
     createdPlayerIds.push(memId);
@@ -353,6 +353,50 @@ test('live API + MariaDB 0.8.9 Shared PCD toggle, Reset PIN, auto-wake, beta con
     assert.equal((await req('/v1/api-admin/settings/shared-pcd', 'POST', { enabled: true }, adminToken)).json.sharedPcdEnabled, true);
     assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostFbUsername: hostFb }, tA)).status, 200);
 
+    // 11f. 0.9.0 PPI/PCD opt-in list + search, SPI allowlist/blocklist mutual exclusion + revoke, manual SPI approval, Panic & Lockdown.
+    const ppiListRes = await req(`/v1/api-admin/ppi/list?q=${encodeURIComponent(hostFb)}`, 'GET', undefined, adminToken);
+    assert.equal(ppiListRes.status, 200);
+    assert.equal(ppiListRes.json.ppis.some(p => p.playerId === hostId), true);
+    assert.equal(ppiListRes.json.ppis.some(p => p.playerId === memId), false, 'Opted-out member MUST NOT appear in list');
+    const pcdListRes = await req(`/v1/api-admin/pcd/list?q=${encodeURIComponent(pcdName)}`, 'GET', undefined, adminToken);
+    assert.equal(pcdListRes.status, 200);
+    assert.equal(pcdListRes.json.pcds.some(c => c.pcdId === hostPcdId), true);
+
+    // SPI metadata + manual pre-creation + approval code + revoke.
+    assert.equal((await req('/v1/api-admin/spi/action', 'POST', { serverId: sA, action: 'set_meta', serverProvider: 'exaroton', mcVersion: '1.26.71.1' }, adminToken)).status, 200);
+    const sMeta = await req(`/v1/spi/servers/${sA}`, 'GET', undefined, tA);
+    assert.equal(sMeta.json.serverProvider, 'exaroton');
+    assert.equal(sMeta.json.mcVersion, '1.26.71.1');
+
+    const sMan = `Man_${suffix}`;
+    const createdSpi = await req('/v1/api-admin/spi/create', 'POST', { serverId: sMan, displayName: 'Manual Test', serverProvider: 'pterodactyl', mcVersion: '1.26.71.1' }, adminToken);
+    assert.equal(createdSpi.status, 201);
+    assert.equal((await req(`/v1/spi/servers/${sMan}/pending-approval`, 'GET')).json.pending, true);
+    assert.equal((await req('/v1/spi/approve', 'POST', { serverId: sMan, approve: true, approvalCode: 'WRONG' })).status, 401);
+    const approved = await req('/v1/spi/approve', 'POST', { serverId: sMan, approve: true, approvalCode: createdSpi.json.approvalCode });
+    assert.equal(approved.status, 200);
+    assert.ok(approved.json.serverToken);
+    // Allowlist <-> Blocklist mutual exclusion + auto-revoke on block!
+    assert.equal((await req('/v1/api-admin/spi/lists', 'POST', { action: 'allow_add', serverId: sMan }, adminToken)).json.allowlist.includes(sMan), true);
+    const blk = await req('/v1/api-admin/spi/lists', 'POST', { action: 'block_add', serverId: sMan }, adminToken);
+    assert.equal(blk.json.blocklist.includes(sMan), true);
+    assert.equal(blk.json.allowlist.includes(sMan), false);
+    assert.equal(blk.json.revoked, true);
+    assert.equal((await req(`/v1/spi/servers/${sMan}`, 'GET', undefined, approved.json.serverToken)).status, 401);
+    await req('/v1/api-admin/spi/lists', 'POST', { action: 'block_remove', serverId: sMan }, adminToken);
+    sql(`DELETE FROM fb_sten_servers WHERE server_id='${sMan}';`);
+
+    // Panic & Lockdown (lockdown freezes all scopes & rejects merge with 423 lockdown_active; clean lift restores).
+    assert.equal((await req('/v1/api-admin/settings/panic', 'POST', { enabled: true }, adminToken)).json.panicMode, true);
+    assert.equal((await req('/health')).json.status, 'panic');
+    assert.equal((await req('/v1/api-admin/settings/panic', 'POST', { enabled: false }, adminToken)).json.panicMode, false);
+    assert.equal((await req('/v1/api-admin/settings/lockdown', 'POST', { enabled: true }, adminToken)).json.lockdownMode, true);
+    assert.equal((await req('/health')).json.status, 'lockdown');
+    assert.equal((await req(`/v1/chests/${hostId}/merge`, 'POST', { operationId: `ld-${suffix}`, syncOrigin: 'fsync', state: { inventory: [], equipment: [] } }, tA)).status, 423);
+    // Direct DB reset for test cleanup (no password prompt needed in test when lifting via SQL, verify API blocks wrong password).
+    assert.equal((await req('/v1/api-admin/settings/lockdown', 'POST', { enabled: false, confirmPassword: 'wrong' }, adminToken)).status, 401);
+    sql("UPDATE fb_settings SET value_json='false' WHERE setting_key='lockdown_mode'; UPDATE fb_settings SET value_json='true' WHERE setting_key='shared_pcd_enabled'; UPDATE fb_freeze_state SET frozen=0;");
+
     // 12. 0.8.8 Pool-only shared PCDs, /v1/pcd/join/preview, /v1/pcd/merge-own, switching shared PCDs, and recover ownership reclaim.
     // Give member a configured PCD with sharing enabled and 1 item.
     assert.equal((await req('/v1/pcd/setup', 'POST', { playerId: memId, pcdName: `MemV_${suffix}`, pin: '4567' }, tA)).status, 201);
@@ -384,6 +428,8 @@ test('live API + MariaDB 0.8.9 Shared PCD toggle, Reset PIN, auto-wake, beta con
     assert.equal(jDorm.status, 200);
     assert.equal(jDorm.json.movedEntries, 0);
     assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '0');
+    // Re-establish session after Lockdown cleared fb_onboarding (as players do when rejoining post-lockdown).
+    memSid = (await req('/v1/onboarding/observe', 'POST', { name: memRaw, serverId: sA }, tA)).json.sessionId;
     const memSumIn = await req(`/v1/pendashboard/summary?sessionId=${memSid}&serverId=${sA}`, 'GET', undefined, tA);
     assert.equal(memSumIn.json.displayHostUsername, hostFb);
     assert.equal(memSumIn.json.activePcdRole, 'secondary');
@@ -451,6 +497,6 @@ test('live API + MariaDB 0.8.9 Shared PCD toggle, Reset PIN, auto-wake, beta con
     }
     for (const pcdId of createdPcdIds) sql(`DELETE FROM fb_pcds WHERE pcd_id='${pcdId}';`);
     for (const id of createdPlayerIds) sql(`DELETE FROM fb_ppi WHERE player_id='${id}';`);
-    sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions; UPDATE fb_settings SET value_json='true' WHERE setting_key IN ('force_auto_if_sync','shared_pcd_enabled');${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
+    sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions; UPDATE fb_settings SET value_json='true' WHERE setting_key IN ('force_auto_if_sync','shared_pcd_enabled'); UPDATE fb_settings SET value_json='false' WHERE setting_key IN ('panic_mode','lockdown_mode','allowlist_enabled'); UPDATE fb_settings SET value_json='[]' WHERE setting_key IN ('server_allowlist','server_blocklist'); UPDATE fb_freeze_state SET frozen=0;${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
   }
 });

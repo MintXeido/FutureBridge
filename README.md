@@ -8,9 +8,9 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.8.9` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.9.zip`](releases/FutureBridge-API-0.8.9.zip)) |
-| **Web Dashboard** | PHP 8.3 | Dark-themed admin UI at `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
-| **Behavior Pack** | `1.121926.43` | Manifest `1.0.35`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.43/`](addon/releases/functional/FutureBridge-Addon-1.121926.43/)) |
+| **API** | `0.9.0` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.0.zip`](releases/FutureBridge-API-0.9.0.zip)) |
+| **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
+| **Behavior Pack** | `1.121926.44` | Manifest `1.0.36`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.44/`](addon/releases/functional/FutureBridge-Addon-1.121926.44/)) |
 | **Resource Pack** | `1.121926.33` | Manifest `1.0.2`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + top-right blinking sync indicator |
 
 ---
@@ -32,7 +32,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 - **Legal Docs:** Full beta [Privacy Policy](PRIVACY_POLICY.md) and [Terms of Service](TERMS_OF_SERVICE.md) live in the repo root and are summarized in mandatory consent version `2026-12-20-beta-1`.
 - **Syncing Indicator:** RP `1.121926.33` renders a blinking light-blue circle in the top-right corner during automatic I-Sync / F-Sync via `ui/hud_screen.json`, suppressing routine chat clutter.
 - **Exaroton-Style Auto-Wake:** Entering a portal to an `offline`/`starting` server triggers `POST /v1/portals/wake` (and optional `FB_SERVER_WAKE_WEBHOOK_URL`), shows a waiting countdown up to 90s, and auto-transfers once the target reports `online`.
-- **PHP Web Dashboard (`web/`):** Accessible at `<api_url>/login`, `<api_url>/register`, and `<api_url>/dashboard` (proxied from Node to `futurebridge-web`, also bound locally to `127.0.0.1:8080`). Hardened with `HttpOnly`/`SameSite=Lax` sessions, CSRF tokens, strict CSP, output escaping, zero direct DB credentials, and full **API Account** credential editing/key rotation.
+- **Provider-Agnostic & Optional Web:** Works with Exaroton, Pterodactyl, AMP, Docker, or VPS via webhook ([`docs/SERVER_PROVIDERS.md`](docs/SERVER_PROVIDERS.md)); Panic & Lockdown incident policies documented in [`docs/PANIC_AND_LOCKDOWN_POLICIES.md`](docs/PANIC_AND_LOCKDOWN_POLICIES.md) with terminal control (`api/api/src/panic-cli.js`).
+- **PHP Web Dashboard (`web/`):** Optional package (`docker compose --profile web up -d`) accessible at `<api_url>/login`, `<api_url>/register`, and `<api_url>/dashboard` (also bound locally to `127.0.0.1:8089`). Includes searchable opted-in **PPI** & **PCD** lists, **SPI** provider/MC version metadata, allowlist/blocklist mutual exclusion, manual SPI pre-creation + approval code, server access revocation, **Panic** & **Lockdown** controls, and **API Account** credential management.
 - **API Outage Protection:** If a configured server loses connection to the API, non-operators are kicked with a safety message to protect PCD data; operators stay connected with a warning.
 
 ### Dashboards
@@ -66,7 +67,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.43) + RP 1.121926.33
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.44) + RP 1.121926.33
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/
