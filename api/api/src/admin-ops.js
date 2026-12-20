@@ -450,7 +450,7 @@ function createAdminOps({
         return true;
       }
       const [rows] = await pool.execute(
-        'SELECT p.pcd_id AS pcdId, p.player_id AS ownerPlayerId, p.pcd_name AS pcdName, p.sharing_enabled AS sharingEnabled, p.shared_mode AS sharedMode, p.frozen, p.allow_op_management AS allowOp, p.status, p.revision, pr.fb_username AS ownerFbUsername FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_id=? LIMIT 1',
+        'SELECT p.pcd_id AS pcdId, p.player_id AS ownerPlayerId, p.pcd_name AS pcdName, p.sharing_enabled AS sharingEnabled, p.frozen, p.allow_op_management AS allowOp, p.status, p.revision, pr.fb_username AS ownerFbUsername FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_id=? LIMIT 1',
         [b.pcdId]
       );
       if (!rows.length) { sendJson(res, 404, { error: 'pcd_not_found', message: 'No PCD found with that UUID.' }); return true; }

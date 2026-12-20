@@ -26,7 +26,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.8.6';
+const API_VERSION = '0.8.7';
 const USERNAME_HASH_KEY = process.env.FB_USERNAME_HASH_KEY || '';
 const USERNAME_HASH_KEY_VERSION = process.env.FB_USERNAME_HASH_KEY_VERSION || 'v1';
 const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -420,18 +420,26 @@ async function initDb() {
   const [pcdCols08] = await pool.query('SHOW COLUMNS FROM fb_pcds');
   const pcdNames08 = new Set(pcdCols08.map(c => c.Field));
   if (!pcdNames08.has('allow_op_management')) await pool.query('ALTER TABLE fb_pcds ADD COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 0 AFTER sharing_enabled');
-  if (!pcdNames08.has('shared_mode')) await pool.query("ALTER TABLE fb_pcds ADD COLUMN shared_mode ENUM('pool','contributive') NOT NULL DEFAULT 'pool' AFTER sharing_enabled");
+  if (pcdNames08.has('shared_mode')) await pool.query('ALTER TABLE fb_pcds DROP COLUMN shared_mode');
   if (!pcdNames08.has('frozen')) await pool.query('ALTER TABLE fb_pcds ADD COLUMN frozen TINYINT(1) NOT NULL DEFAULT 0 AFTER allow_op_management');
 
   const [chestCols08] = await pool.query('SHOW COLUMNS FROM fb_pcd_chest');
   const chestNames08 = new Set(chestCols08.map(c => c.Field));
   if (!chestNames08.has('frozen')) await pool.query('ALTER TABLE fb_pcd_chest ADD COLUMN frozen TINYINT(1) NOT NULL DEFAULT 0 AFTER claim_expires_ms');
   if (!chestNames08.has('sync_origin')) await pool.query("ALTER TABLE fb_pcd_chest ADD COLUMN sync_origin ENUM('manual','fsync') NOT NULL DEFAULT 'manual' AFTER source_server");
-  if (!chestNames08.has('contributed_by_player_id')) await pool.query('ALTER TABLE fb_pcd_chest ADD COLUMN contributed_by_player_id CHAR(36) NULL AFTER player_id');
+  if (chestNames08.has('contributed_by_player_id')) await pool.query('ALTER TABLE fb_pcd_chest DROP COLUMN contributed_by_player_id');
 
   const [memCols082] = await pool.query('SHOW COLUMNS FROM fb_pcd_members');
   const memNames082 = new Set(memCols082.map(c => c.Field));
-  if (!memNames082.has('join_mode')) await pool.query("ALTER TABLE fb_pcd_members ADD COLUMN join_mode ENUM('dormant','merge','contributor') NOT NULL DEFAULT 'dormant' AFTER status");
+  if (!memNames082.has('join_mode')) {
+    await pool.query("ALTER TABLE fb_pcd_members ADD COLUMN join_mode ENUM('dormant','merge') NOT NULL DEFAULT 'dormant' AFTER status");
+  } else {
+    const jmCol = memCols082.find(c => c.Field === 'join_mode');
+    if (jmCol && String(jmCol.Type || '').includes('contributor')) {
+      await pool.query("UPDATE fb_pcd_members SET join_mode='merge' WHERE join_mode='contributor'");
+      await pool.query("ALTER TABLE fb_pcd_members MODIFY COLUMN join_mode ENUM('dormant','merge') NOT NULL DEFAULT 'dormant'");
+    }
+  }
   if (!memNames082.has('prev_sharing_enabled')) await pool.query('ALTER TABLE fb_pcd_members ADD COLUMN prev_sharing_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER join_mode');
 
   for (const scope of ['PDS', 'PCD', 'PPI', 'SPI']) {
@@ -443,6 +451,7 @@ async function initDb() {
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-server-pair-v2')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-arrival-teleport-v1')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-shared-mode-and-cross-chat-v1')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pool-only-shared-pcd-v1')");
 
   const [stenCols] = await pool.query('SHOW COLUMNS FROM fb_sten_servers');
   const stenNames = new Set(stenCols.map(c => c.Field));
@@ -586,7 +595,7 @@ async function ensurePlayerPcd(playerId, conn = pool) {
 async function resolveEffectivePcd(playerId, conn = pool) {
   const own = await ensurePlayerPcd(playerId, conn);
   const [memberships] = await conn.execute(
-    `SELECT p.pcd_id, p.player_id AS owner_player_id, p.revision, p.pcd_name, p.shared_mode, m.join_mode
+    `SELECT p.pcd_id, p.player_id AS owner_player_id, p.revision, p.pcd_name, m.join_mode
      FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id
      WHERE m.player_id=? AND m.status='active' AND p.sharing_enabled=1 AND p.status IN ('active','unowned_pending_delete') LIMIT 1`,
     [playerId]
@@ -596,14 +605,13 @@ async function resolveEffectivePcd(playerId, conn = pool) {
       pcdId: memberships[0].pcd_id,
       ownerPlayerId: memberships[0].owner_player_id,
       pcdName: memberships[0].pcd_name || null,
-      sharedMode: memberships[0].shared_mode || 'pool',
       revision: Number(memberships[0].revision),
       isSharedMember: true,
       joinMode: memberships[0].join_mode || 'dormant',
       ownPcdId: own.pcdId
     };
   }
-  return { pcdId: own.pcdId, ownerPlayerId: playerId, sharedMode: 'pool', revision: own.revision, isSharedMember: false, joinMode: 'owner', ownPcdId: own.pcdId };
+  return { pcdId: own.pcdId, ownerPlayerId: playerId, revision: own.revision, isSharedMember: false, joinMode: 'owner', ownPcdId: own.pcdId };
 }
 
 async function restoreDepartingMemberPcd(hostPcdId, memberPlayerId, conn = pool) {
@@ -614,24 +622,11 @@ async function restoreDepartingMemberPcd(hostPcdId, memberPlayerId, conn = pool)
   const joinMode = mRows[0]?.join_mode || 'dormant';
   const prevSharing = mRows[0]?.prev_sharing_enabled ? 1 : 0;
   const own = await ensurePlayerPcd(memberPlayerId, conn);
-  let returnedEntries = 0;
-  const [hRows] = await conn.execute('SELECT shared_mode FROM fb_pcds WHERE pcd_id=? LIMIT 1', [hostPcdId]);
-  const isContributiveHost = hRows[0]?.shared_mode === 'contributive';
-  if (joinMode === 'contributor' || isContributiveHost) {
-    const [mv] = await conn.execute(
-      'UPDATE fb_pcd_chest SET pcd_id=?, player_id=?, contributed_by_player_id=NULL WHERE pcd_id=? AND contributed_by_player_id=?',
-      [own.pcdId, memberPlayerId, hostPcdId, memberPlayerId]
-    );
-    returnedEntries = Number(mv.affectedRows || 0);
-    if (returnedEntries > 0) {
-      await conn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id IN (?,?)', [hostPcdId, own.pcdId]);
-    }
-  }
   await conn.execute(
     "UPDATE fb_pcds SET status='active', sharing_enabled=? WHERE pcd_id=? AND status='dormant'",
     [prevSharing, own.pcdId]
   );
-  return { joinMode, returnedEntries, prevSharingEnabled: !!prevSharing };
+  return { joinMode, prevSharingEnabled: !!prevSharing };
 }
 
 async function kickAllMembersFromPcd(pcdId, conn = pool) {
@@ -753,7 +748,6 @@ async function getChest(playerId) {
     entryId: r.entry_id, pcdId: r.pcd_id, kind: r.item_kind,
     record: typeof r.item_record === 'string' ? JSON.parse(r.item_record) : r.item_record,
     sourceServer: r.source_server, syncOrigin: r.sync_origin || 'manual',
-    contributedByPlayerId: r.contributed_by_player_id || null,
     frozen: !!r.frozen, createdAt: r.created_at,
     ...(r.claim_token ? { claim: { token: r.claim_token, claimant: r.claim_owner, expiresAt: Number(r.claim_expires_ms) } } : {})
   }));
@@ -1030,13 +1024,13 @@ async function handler(req, res) {
     const [prof] = await pool.execute('SELECT fb_username AS fbUsername, auto_if_sync AS autoIfSync, cross_messaging AS crossMessaging, allow_op_management AS allowOp, frozen, status, created_at AS createdAt FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
     const [delRows] = await pool.execute("SELECT status, requested_at_ms AS requestedAtMs, scheduled_for_ms AS scheduledForMs FROM fb_deletion_requests WHERE player_id=? AND status='pending' LIMIT 1", [playerId]);
     const own = await ensurePlayerPcd(playerId);
-    const [pcdRows] = await pool.execute('SELECT pcd_id AS pcdId, pcd_name AS pcdName, is_configured AS isConfigured, pin_hash IS NOT NULL AS hasPin, sharing_enabled AS sharingEnabled, shared_mode AS sharedMode, allow_op_management AS allowOp, frozen, status, unowned_delete_at_ms AS unownedDeleteAtMs, revision FROM fb_pcds WHERE pcd_id=? LIMIT 1', [own.pcdId]);
+    const [pcdRows] = await pool.execute('SELECT pcd_id AS pcdId, pcd_name AS pcdName, is_configured AS isConfigured, pin_hash IS NOT NULL AS hasPin, sharing_enabled AS sharingEnabled, allow_op_management AS allowOp, frozen, status, unowned_delete_at_ms AS unownedDeleteAtMs, revision FROM fb_pcds WHERE pcd_id=? LIMIT 1', [own.pcdId]);
     const [sharedCnt] = await pool.execute("SELECT COUNT(*) AS c FROM fb_pcd_members WHERE pcd_id=? AND status='active'", [own.pcdId]);
     const [blockedCnt] = await pool.execute("SELECT COUNT(*) AS c FROM fb_pcd_members WHERE pcd_id=? AND status='blocked'", [own.pcdId]);
     const [ownEntryCnt] = await pool.execute('SELECT COUNT(*) AS c FROM fb_pcd_chest WHERE pcd_id=?', [own.pcdId]);
     const [memRows] = await pool.execute(
       `SELECT m.pcd_id AS hostPcdId, m.join_mode AS joinMode, p.pcd_name AS hostPcdName, p.status AS hostPcdStatus,
-              p.shared_mode AS sharedMode, p.unowned_delete_at_ms AS unownedDeleteAtMs, pr.fb_username AS hostFbUsername,
+              p.unowned_delete_at_ms AS unownedDeleteAtMs, pr.fb_username AS hostFbUsername,
               (SELECT COUNT(*) FROM fb_pcd_members m2 WHERE m2.pcd_id=p.pcd_id AND m2.status='active') AS hostSharedCount
        FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id
        WHERE m.player_id=? AND m.status='active' LIMIT 1`,
@@ -1048,7 +1042,6 @@ async function handler(req, res) {
       joinMode: memRows[0].joinMode,
       hostPcdName: memRows[0].hostPcdName,
       hostPcdStatus: memRows[0].hostPcdStatus,
-      sharedMode: memRows[0].sharedMode || 'pool',
       hostFbUsername: memRows[0].hostFbUsername || null,
       unownedDeleteAtMs: memRows[0].unownedDeleteAtMs ? Number(memRows[0].unownedDeleteAtMs) : null,
       memberCount: Number(memRows[0].hostSharedCount || 0) + 1,
@@ -1075,7 +1068,7 @@ async function handler(req, res) {
       ownPcd: pcdRows[0] ? {
         pcdId: pcdRows[0].pcdId, pcdName: pcdRows[0].pcdName, configured: !!pcdRows[0].isConfigured,
         pinRequired: !!pcdRows[0].isConfigured && !pcdRows[0].hasPin,
-        sharingEnabled: !!pcdRows[0].sharingEnabled, sharedMode: pcdRows[0].sharedMode || 'pool',
+        sharingEnabled: !!pcdRows[0].sharingEnabled,
         allowOpManagement: !!pcdRows[0].allowOp,
         frozen: !!pcdRows[0].frozen, status: pcdRows[0].status,
         unownedDeleteAtMs: pcdRows[0].unownedDeleteAtMs ? Number(pcdRows[0].unownedDeleteAtMs) : null,
@@ -1369,7 +1362,6 @@ async function handler(req, res) {
       if (!(await authorizeAnySpiServer(req))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
       const b = await readJson(req);
       if (!validUuid(b.playerId) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected playerId and boolean enabled' });
-      const sharedMode = ['pool', 'contributive'].includes(b.sharedMode) ? b.sharedMode : 'pool';
       const playerId = await resolvePlayerKey(b.playerId);
       if (!playerId || !(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
       const verified = await verifyPcdOwnerCredentials(res, playerId, b.currentPin, b.confirmHostUsername, `pcd-sharing:${playerId}`);
@@ -1379,19 +1371,15 @@ async function handler(req, res) {
       try {
         await conn.beginTransaction();
         if (b.enabled) {
-          await conn.execute('UPDATE fb_pcds SET sharing_enabled=1, shared_mode=? WHERE pcd_id=?', [sharedMode, verified.pcd_id]);
-          if (sharedMode === 'pool') {
-            // Pool PCDs carry no player representation on chest entries.
-            await conn.execute('UPDATE fb_pcd_chest SET contributed_by_player_id=NULL WHERE pcd_id=?', [verified.pcd_id]);
-          }
+          await conn.execute('UPDATE fb_pcds SET sharing_enabled=1 WHERE pcd_id=?', [verified.pcd_id]);
         } else {
           await conn.execute('UPDATE fb_pcds SET sharing_enabled=0 WHERE pcd_id=?', [verified.pcd_id]);
           kickedCount = await kickAllMembersFromPcd(verified.pcd_id, conn);
         }
         await conn.commit();
       } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
-      await auditEvent('pcd_sharing_toggled', b.enabled ? `enabled_${sharedMode}` : `disabled_kicked_${kickedCount}`, { playerId, pcdId: verified.pcd_id });
-      return sendJson(res, 200, { status: 'updated', pcdId: verified.pcd_id, sharingEnabled: b.enabled, sharedMode, kickedCount });
+      await auditEvent('pcd_sharing_toggled', b.enabled ? 'enabled_pool' : `disabled_kicked_${kickedCount}`, { playerId, pcdId: verified.pcd_id });
+      return sendJson(res, 200, { status: 'updated', pcdId: verified.pcd_id, sharingEnabled: b.enabled, kickedCount });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
@@ -1450,7 +1438,7 @@ async function handler(req, res) {
     }
     if (!hostPlayerId || hostPlayerId === playerId) { await recordRateLimitFailure(limitKey); sendJson(res, 401, { error: 'join_pcd_failed', message: 'Host PCD not found or invalid credentials.' }); return null; }
     const [hostPcds] = await pool.execute(
-      `SELECT p.pcd_id, p.player_id AS owner_player_id, p.pcd_name, p.pin_hash, p.sharing_enabled, p.shared_mode, pr.fb_username AS host_fb_username,
+      `SELECT p.pcd_id, p.player_id AS owner_player_id, p.pcd_name, p.pin_hash, p.sharing_enabled, pr.fb_username AS host_fb_username,
               (SELECT COUNT(*) FROM fb_pcd_members m2 WHERE m2.pcd_id=p.pcd_id AND m2.status='active') AS active_member_count
        FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id
        WHERE p.player_id=? AND p.pcd_name_key=? AND p.status IN ('active','unowned_pending_delete') LIMIT 1`,
@@ -1483,7 +1471,7 @@ async function handler(req, res) {
       const [ownRow] = await pool.execute('SELECT status FROM fb_pcds WHERE pcd_id=? LIMIT 1', [own.pcdId]);
       const [ownCnt] = await pool.execute('SELECT COUNT(*) AS c FROM fb_pcd_chest WHERE pcd_id=?', [own.pcdId]);
       const [curMem] = await pool.execute(
-        "SELECT m.pcd_id, p.pcd_name, p.shared_mode FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id WHERE m.player_id=? AND m.status='active' LIMIT 1",
+        "SELECT m.pcd_id, p.pcd_name FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id WHERE m.player_id=? AND m.status='active' LIMIT 1",
         [playerId]
       );
       const alreadyInOther = curMem.length > 0 && curMem[0].pcd_id !== target.pcd_id;
@@ -1491,13 +1479,11 @@ async function handler(req, res) {
         hostPcdId: target.pcd_id,
         hostPcdName: target.pcd_name,
         hostFbUsername: target.host_fb_username || b.hostUsername.trim(),
-        sharedMode: target.shared_mode || 'pool',
         memberCount: Number(target.active_member_count || 0) + 1,
         ownPcdStatus: ownRow[0]?.status || 'active',
         ownEntryCount: Number(ownCnt[0].c),
         alreadyInSharedPcd: alreadyInOther,
-        currentHostPcdName: alreadyInOther ? (curMem[0].pcd_name || curMem[0].pcd_id) : null,
-        currentHostSharedMode: alreadyInOther ? (curMem[0].shared_mode || 'pool') : null
+        currentHostPcdName: alreadyInOther ? (curMem[0].pcd_name || curMem[0].pcd_id) : null
       });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
@@ -1513,22 +1499,21 @@ async function handler(req, res) {
       try {
         await conn.beginTransaction();
         const [mem] = await conn.execute(
-          "SELECT m.pcd_id, p.player_id AS owner_player_id, p.pcd_name, p.shared_mode FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id WHERE m.player_id=? AND m.status='active' LIMIT 1",
+          "SELECT m.pcd_id, p.player_id AS owner_player_id, p.pcd_name FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id WHERE m.player_id=? AND m.status='active' LIMIT 1",
           [playerId]
         );
         if (!mem.length) { await conn.rollback(); return sendJson(res, 400, { error: 'not_in_shared_pcd', message: 'You are not currently in a shared PCD.' }); }
         const own = await ensurePlayerPcd(playerId, conn);
         const host = mem[0];
-        const tag = host.shared_mode === 'contributive' ? playerId : null;
         const [mv] = await conn.execute(
-          'UPDATE fb_pcd_chest SET pcd_id=?, player_id=?, contributed_by_player_id=? WHERE pcd_id=?',
-          [host.pcd_id, host.owner_player_id, tag, own.pcdId]
+          'UPDATE fb_pcd_chest SET pcd_id=?, player_id=? WHERE pcd_id=?',
+          [host.pcd_id, host.owner_player_id, own.pcdId]
         );
         const movedEntries = Number(mv.affectedRows || 0);
         if (movedEntries > 0) await conn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id IN (?,?)', [host.pcd_id, own.pcdId]);
         await conn.commit();
-        await auditEvent('pcd_merge_own', host.shared_mode || 'pool', { playerId, pcdId: host.pcd_id });
-        return sendJson(res, 200, { status: 'merged', movedEntries, hostPcdId: host.pcd_id, hostPcdName: host.pcd_name, hostSharedMode: host.shared_mode || 'pool' });
+        await auditEvent('pcd_merge_own', 'pool', { playerId, pcdId: host.pcd_id });
+        return sendJson(res, 200, { status: 'merged', movedEntries, hostPcdId: host.pcd_id, hostPcdName: host.pcd_name });
       } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
@@ -1548,24 +1533,21 @@ async function handler(req, res) {
 
       const hostPcdId = target.pcd_id;
       const hostOwnerPlayerId = target.owner_player_id;
-      const hostSharedMode = target.shared_mode || 'pool';
       const joinMode = b.joinMode === 'merge' ? 'merge' : 'dormant';
       const own = await ensurePlayerPcd(playerId);
       const conn = await pool.getConnection();
       let movedEntries = 0;
       let kickedOwnMembers = 0;
       let leftPreviousHost = null;
-      let returnedFromPrevious = 0;
       try {
         await conn.beginTransaction();
-        // If already a member of another shared PCD, cleanly leave it first (returning fair-share if contributive).
+        // If already a member of another shared Pool PCD, cleanly leave it first.
         const [prevMem] = await conn.execute(
           "SELECT m.pcd_id, p.pcd_name FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id WHERE m.player_id=? AND m.status='active' LIMIT 1",
           [playerId]
         );
         if (prevMem.length && prevMem[0].pcd_id !== hostPcdId) {
-          const prevRes = await restoreDepartingMemberPcd(prevMem[0].pcd_id, playerId, conn);
-          returnedFromPrevious = prevRes.returnedEntries || 0;
+          await restoreDepartingMemberPcd(prevMem[0].pcd_id, playerId, conn);
           leftPreviousHost = prevMem[0].pcd_name || prevMem[0].pcd_id;
           await conn.execute("DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id=? AND status='active'", [prevMem[0].pcd_id, playerId]);
         }
@@ -1573,11 +1555,9 @@ async function handler(req, res) {
         const prevSharing = ownRow[0]?.sharing_enabled ? 1 : 0;
         if (prevSharing) kickedOwnMembers = await kickAllMembersFromPcd(own.pcdId, conn);
         if (joinMode === 'merge') {
-          // Pool PCDs NEVER carry player representation (NULL); Contributive PCDs tag entries with playerId.
-          const tag = hostSharedMode === 'contributive' ? playerId : null;
           const [mv] = await conn.execute(
-            'UPDATE fb_pcd_chest SET pcd_id=?, player_id=?, contributed_by_player_id=? WHERE pcd_id=?',
-            [hostPcdId, hostOwnerPlayerId, tag, own.pcdId]
+            'UPDATE fb_pcd_chest SET pcd_id=?, player_id=? WHERE pcd_id=?',
+            [hostPcdId, hostOwnerPlayerId, own.pcdId]
           );
           movedEntries = Number(mv.affectedRows || 0);
           if (movedEntries > 0) await conn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id IN (?,?)', [hostPcdId, own.pcdId]);
@@ -1590,11 +1570,11 @@ async function handler(req, res) {
         await conn.execute("UPDATE fb_pcds SET status='dormant', sharing_enabled=0 WHERE pcd_id=?", [own.pcdId]);
         await conn.commit();
       } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
-      await auditEvent('pcd_join', `${joinMode}_${hostSharedMode}`, { playerId, pcdId: hostPcdId });
+      await auditEvent('pcd_join', `${joinMode}_pool`, { playerId, pcdId: hostPcdId });
       return sendJson(res, 200, {
         status: 'joined', playerId, hostPcdId, hostPcdName: target.pcd_name,
-        hostSharedMode, joinMode, movedEntries, kickedOwnMembers,
-        leftPreviousHost, returnedFromPrevious, ownPcdStatus: 'dormant'
+        joinMode, movedEntries, kickedOwnMembers,
+        leftPreviousHost, ownPcdStatus: 'dormant'
       });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
@@ -1604,7 +1584,7 @@ async function handler(req, res) {
       const b = await readJson(req);
       if (!validUuid(b.playerId)) return sendJson(res, 400, { error: 'Expected playerId' });
       const conn = await pool.getConnection();
-      let result = { joinMode: 'dormant', returnedEntries: 0, prevSharingEnabled: false };
+      let result = { joinMode: 'dormant', prevSharingEnabled: false };
       try {
         await conn.beginTransaction();
         const [active] = await conn.execute("SELECT pcd_id FROM fb_pcd_members WHERE player_id=? AND status='active' LIMIT 1", [b.playerId]);
@@ -2136,17 +2116,16 @@ async function handler(req, res) {
           return sendJson(res, 200, { status: 'already-merged', playerId, pcdId: effective.pcdId, ...prior });
         }
         const isFsync = b.syncOrigin === 'fsync';
-        const contributedBy = (effective.isSharedMember && effective.sharedMode === 'contributive') ? playerId : null;
         if (isFsync) {
-          // Replace only this contributor's (or owner pool's) prior unconsumed auto F-Sync entries on this PCD.
-          await conn.execute("DELETE FROM fb_pcd_chest WHERE pcd_id=? AND contributed_by_player_id<=>? AND sync_origin='fsync' AND frozen=0", [effective.pcdId, contributedBy]);
+          // Replace prior unconsumed auto F-Sync entries on this Pool PCD.
+          await conn.execute("DELETE FROM fb_pcd_chest WHERE pcd_id=? AND sync_origin='fsync' AND frozen=0", [effective.pcdId]);
         }
         const addedIds = []; const now = new Date();
         const sourceServer = typeof sanitizedState.sourceServer === 'string' ? sanitizedState.sourceServer.slice(0, 80) : (caller.serverId || 'unknown');
         for (const [kind, records] of [['inventory', sanitizedState.inventory], ['equipment', sanitizedState.equipment]]) {
           for (const record of records) {
             const id = randomUUID(); addedIds.push(id);
-            await conn.execute('INSERT INTO fb_pcd_chest(entry_id,pcd_id,player_id,contributed_by_player_id,item_kind,item_record,source_server,sync_origin,created_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, effective.pcdId, effective.ownerPlayerId, contributedBy, kind, JSON.stringify(stripRawPlayerName(record)), sourceServer, isFsync ? 'fsync' : 'manual', now]);
+            await conn.execute('INSERT INTO fb_pcd_chest(entry_id,pcd_id,player_id,item_kind,item_record,source_server,sync_origin,created_at) VALUES (?,?,?,?,?,?,?,?)', [id, effective.pcdId, effective.ownerPlayerId, kind, JSON.stringify(stripRawPlayerName(record)), sourceServer, isFsync ? 'fsync' : 'manual', now]);
           }
         }
         await conn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [effective.pcdId]);

@@ -8,8 +8,8 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.8.6` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.6.zip`](releases/FutureBridge-API-0.8.6.zip)) |
-| **Behavior Pack** | `1.121926.40` | Manifest `1.0.32`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.40/`](addon/releases/functional/FutureBridge-Addon-1.121926.40/)) |
+| **API** | `0.8.7` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.8.7.zip`](releases/FutureBridge-API-0.8.7.zip)) |
+| **Behavior Pack** | `1.121926.41` | Manifest `1.0.33`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.41/`](addon/releases/functional/FutureBridge-Addon-1.121926.41/)) |
 | **Resource Pack** | `1.121926.32` | Manifest `1.0.1`, UUID `f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, flat 2px Nether-portal geometry + 6 animated textures |
 
 ---
@@ -26,16 +26,16 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ### Player Cloud Data (PCD) & State Sync
 - **Manual `/futurebridge:store` & `/futurebridge:restore`:** Mergeable cloud chest (`fb_pcd_chest`) grouped under a dedicated `fb_pcds` container. After verified store read-back, local inventory and equipment are cleared to prevent duplication. On restore, items return to original slots first, then free slots, then drop into the world if full.
 - **Rich Item & Player State:** Preserves inventory/hotbar layout, equipped armor, offhand, enchantments, custom names/lore, writable/signed book pages, bundles/shulker box contents, health, hunger, saturation, XP, active effects (expiration timestamps), tags, selected hotbar slot, and **gamemode** (`Survival`, `Creative`, `Adventure`, `Spectator`).
-- **Auto IF-Sync:** Enabled by default (toggleable per player in `/futurebridge:pendashboard`). Saves on leave with `syncOrigin: "fsync"` (atomically replacing prior non-frozen `fsync` entries scoped per contributor via `<=>`) and clears stale local slots on join before restoring so items never duplicate.
+- **Auto IF-Sync:** Enabled by default (toggleable per player in `/futurebridge:pendashboard`). Saves on leave with `syncOrigin: "fsync"` (atomically replacing prior non-frozen `fsync` entries on the PCD) and clears stale local slots on join before restoring so items never duplicate.
 - **API Outage Protection:** If a configured server loses connection to the API, non-operators are kicked with a safety message to protect PCD data; operators stay connected with a warning.
 
 ### Dashboards
 - **`/futurebridge:pendashboard` (Players):**
   - **My PPI:** View summary, set/change FB username, request 12h data export link, request/cancel 24h deletion (unowned shared PCDs get a 48h grace period), toggle Auto IF-Sync, toggle **Cross-Messaging** (relays chat across portal-linked servers; ephemeral 2-minute buffer), and toggle opt-in **Operator Management** (default disabled). Sensitive actions require Minecraft username confirmation.
-  - **My PCD:** Shows **Primary User** or **Secondary User** role and total member count **including the primary owner**. Primary owners manage Quick Setup, rename, two-step PIN change, **Regenerate Recovery Code** (confirm Host FB username only), enable/disable Shared PCD (**Pool**: no player representation / no fair-share on leave, or **Contributive**: entries tagged per player / fair-share returned on leave), toggle opt-in **Operator Management**, and manage shared/blocked members (cannot leave own PCD). Secondary users see a read-only summary, **Own Dormant Entries**, an optional **Merge My Dormant PCD** action (when dormant entries > 0), and **Leave Shared PCD**.
-  - **Join PCD:** Prompts for host username, PCD name, and 4-digit PIN, then previews the target via `POST /v1/pcd/join/preview` and displays a **Confirm Join Shared PCD** dialog explaining whether the target is **Pool** or **Contributive** and its exact consequences (plus a warning if the player is already in another shared PCD that they will leave first). Offers two options:
+  - **My PCD:** Shows **Primary User** or **Secondary User** role and total member count **including the primary owner**. Shared PCDs use **Pool-only** mode (shared item pool with no per-player item tracking or fair-share return; Contributive mode was set aside and `shared_mode` / `contributed_by_player_id` were dropped in API `0.8.7`). Primary owners manage Quick Setup, rename, two-step PIN change, **Regenerate Recovery Code** (confirm Host FB username only), enable/disable Shared Pool PCD, toggle opt-in **Operator Management**, and manage shared/blocked members (cannot leave own PCD). Secondary users see a read-only summary, **Own Dormant Entries**, an optional **Merge My Dormant PCD** action (when dormant entries > 0), and **Leave Shared PCD**.
+  - **Join PCD:** Prompts for host username, PCD name, and 4-digit PIN, then previews the target via `POST /v1/pcd/join/preview` and displays a **Confirm Join Shared PCD** dialog explaining Pool PCD rules (plus a warning if the player is already in another shared PCD that they will leave first). Offers two options:
     1. **Join & Keep Own PCD Dormant** — freezes own PCD and disables sharing until leaving (restored on leave; merging remains available later in **My PCD** via `POST /v1/pcd/merge-own`).
-    2. **Join & Merge Own PCD** — extra warning confirmation reflecting Pool (no player representation / non-separable) vs Contributive (tagged with Player ID / returned on leave).
+    2. **Join & Merge Own PCD** — extra warning confirmation that merged entries permanently join the shared pool and cannot be separated on leave.
   - **Recover:** Accepts `Recovery Code`, `FB Username`, and `PCD Name` (no PIN required). Restores ownership to the recoverer, kicks any previous owner, clears the old PIN, and prompts to set a new 4-digit PIN.
   - **Display NameTag:** Players appear as their PCD host's FutureBridge username (`displayHostUsername`), or their Minecraft username if not in/owning a configured PCD.
 - **`/futurebridge:stendashboard` (Operators):**
@@ -59,7 +59,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 ```text
 FutureBridge/
 ├── addon/
-│   ├── releases/functional/   # Working BP versions (latest: 1.121926.40) + RP 1.121926.32
+│   ├── releases/functional/   # Working BP versions (latest: 1.121926.41) + RP 1.121926.32
 │   └── releases/nonfunctional/# Archived earlier prototypes
 ├── api/
 │   ├── api/src/

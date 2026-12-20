@@ -1,27 +1,16 @@
-FutureBridge API 0.8.6
+FutureBridge API 0.8.7
 
-Key changes in 0.8.6
+Key changes in 0.8.7
 --------------------
-- Clarified Pool vs Contributive shared PCD semantics:
-  - Pool PCD (shared_mode='pool'): chest entries carry NO player representation
-    (contributed_by_player_id=NULL). Switching a shared PCD to 'pool' clears existing
-    contributed_by_player_id tags; leaving gives no fair-share return.
-  - Contributive PCD (shared_mode='contributive'): chest entries carry player
-    representation (contributed_by_player_id=playerId). Leaving, being kicked, or
-    being blocked returns the departing member's fair-share entries to their own PCD.
-- New POST /v1/pcd/join/preview:
-  - Validates host username, PCD name, 4-digit PIN, and blocklist (rate-limited).
-  - Returns sharedMode, memberCount (incl. primary), ownPcdStatus, ownEntryCount,
-    alreadyInSharedPcd, currentHostPcdName, and currentHostSharedMode.
-- New POST /v1/pcd/merge-own:
-  - Merges a secondary member's dormant own PCD entries into their active shared PCD,
-    tagging contributed_by_player_id strictly if host shared_mode='contributive'.
-- Updated POST /v1/pcd/join:
-  - Supports joinMode 'dormant' | 'merge'.
-  - Cleanly leaves any prior different shared PCD first via restoreDepartingMemberPcd,
-    returning leftPreviousHost and returnedFromPrevious.
-- Updated GET /v1/pendashboard/summary:
-  - Adds ownPcd.entryCount.
-- Updated POST /v1/chests/:playerId/merge:
-  - Tags contributed_by_player_id strictly when effective.isSharedMember &&
-    effective.sharedMode === 'contributive'.
+- Simplified shared PCDs to Pool-only (Contributive mode set aside):
+  - Migration pool-only-shared-pcd-v1:
+    - Drops fb_pcds.shared_mode.
+    - Drops fb_pcd_chest.contributed_by_player_id (removes redundant column;
+      shared pool entries have no per-player ownership tracking).
+    - Converts any legacy fb_pcd_members.join_mode='contributor' rows to 'merge'
+      and narrows join_mode ENUM to ('dormant','merge').
+  - Removed sharedMode / contributedByPlayerId / returnedEntries / returnedFromPrevious
+    from PCD summary, sharing, preview, join, merge-own, leave, chest, and admin inspect payloads.
+  - Auto F-Sync (syncOrigin='fsync') replaces prior unconsumed fsync entries on the Pool PCD.
+  - Preserves join preview (/v1/pcd/join/preview), dormant own-PCD merge (/v1/pcd/merge-own),
+    and automatic departure from any prior shared PCD when joining a new one.

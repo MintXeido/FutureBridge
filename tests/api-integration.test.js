@@ -38,7 +38,7 @@ async function req(pathname, method = 'GET', body = undefined, token = undefined
   return { status: res.status, json };
 }
 
-test('live API + MariaDB 0.8.6 roles, pool/contributive PCD, join preview, merge-own, recover PIN reset, cross-chat, portals, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
+test('live API + MariaDB 0.8.7 pool-only shared PCD, join preview, merge-own, recover PIN reset, cross-chat, portals, and IF-Sync suite', { skip: !RUN_LIVE }, async () => {
   const env = loadEnv();
   const suffix = randomUUID().slice(0, 8);
   const sA = `TestA_${suffix}`, sB = `TestB_${suffix}`, sC = `TestC_${suffix}`;
@@ -54,10 +54,13 @@ test('live API + MariaDB 0.8.6 roles, pool/contributive PCD, join preview, merge
   let adminWasEmpty = false;
 
   try {
-    // 1. Health check reports 0.8.6.
+    // 1. Health check reports 0.8.7 and deprecated contributive columns are dropped.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.8.6');
+    assert.equal(health.json.version, '0.8.7');
+    assert.equal(sql("SHOW COLUMNS FROM fb_pcds LIKE 'shared_mode'"), '');
+    assert.equal(sql("SHOW COLUMNS FROM fb_pcd_chest LIKE 'contributed_by_player_id'"), '');
+    assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
@@ -115,7 +118,7 @@ test('live API + MariaDB 0.8.6 roles, pool/contributive PCD, join preview, merge
     const hostSetupInfo = await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: hostId, confirmHostFbUsername: hostFb }, tA);
     assert.equal(hostSetupInfo.status, 200);
     const hostRecCode = hostSetupInfo.json.recoveryCode;
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, sharedMode: 'pool', currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
 
     // 6. Auto IF-Sync deduplication: repeated syncOrigin:'fsync' replaces prior fsync entries, preserves manual entries.
     const manualMerge = await req(`/v1/chests/${hostId}/merge`, 'POST', {
@@ -318,13 +321,13 @@ test('live API + MariaDB 0.8.6 roles, pool/contributive PCD, join preview, merge
     assert.equal(lookA.json.active, false);
     assert.equal(lookA.json.targetServer.serverId, sB);
 
-    // 12. 0.8.6 Pool vs Contributive semantics, /v1/pcd/join/preview, /v1/pcd/merge-own, leaving prior shared PCD, and recover ownership reclaim.
+    // 12. 0.8.7 Pool-only shared PCDs, /v1/pcd/join/preview, /v1/pcd/merge-own, switching shared PCDs, and recover ownership reclaim.
     // Give member a configured PCD with sharing enabled and 1 item.
     assert.equal((await req('/v1/pcd/setup', 'POST', { playerId: memId, pcdName: `MemV_${suffix}`, pin: '4567' }, tA)).status, 201);
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: memId, enabled: true, sharedMode: 'pool', currentPin: '4567', confirmHostUsername: memRaw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: memId, enabled: true, currentPin: '4567', confirmHostUsername: memRaw }, tA)).status, 200);
     assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `memi-${suffix}`, syncOrigin: 'manual', state: { inventory: [{ typeId: 'minecraft:gold_ingot', amount: 3, slot: 0 }], equipment: [] } }, tA)).status, 201);
 
-    // Prepare a second host (sB player) with a Contributive shared PCD to verify switching shared PCDs cleanly!
+    // Prepare a second host with a shared Pool PCD to verify switching shared PCDs cleanly!
     const h2Raw = `Host2_${suffix}`, h2Fb = `fb_h2_${suffix}`, h2PcdName = `Vault2_${suffix}`;
     const h2Sid = (await req('/v1/onboarding/observe', 'POST', { name: h2Raw, serverId: sA }, tA)).json.sessionId;
     const h2Acc = await req('/v1/consent/accept', 'POST', { sessionId: h2Sid, serverId: sA, documentKey: mand.documentKey, version: mand.version, accepted: true }, tA);
@@ -334,21 +337,19 @@ test('live API + MariaDB 0.8.6 roles, pool/contributive PCD, join preview, merge
     const h2Setup = await req('/v1/pcd/setup', 'POST', { playerId: h2Id, pcdName: h2PcdName, pin: '2222' }, tA);
     assert.equal(h2Setup.status, 201);
     createdPcdIds.push(h2Setup.json.pcdId);
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: h2Id, enabled: true, sharedMode: 'contributive', currentPin: '2222', confirmHostUsername: h2Raw }, tA)).status, 200);
+    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: h2Id, enabled: true, currentPin: '2222', confirmHostUsername: h2Raw }, tA)).status, 200);
 
-    // 12a. Host enables CONTRIBUTIVE mode -> preview reports sharedMode='contributive', memberCount=1, ownEntryCount=1, alreadyInSharedPcd=false.
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, sharedMode: 'contributive', currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
+    // 12a. Preview Host1 reports memberCount=1, ownEntryCount=1, alreadyInSharedPcd=false (no sharedMode).
     const prev1 = await req('/v1/pcd/join/preview', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123' }, tA);
     assert.equal(prev1.status, 200);
-    assert.equal(prev1.json.sharedMode, 'contributive');
+    assert.equal('sharedMode' in prev1.json, false);
     assert.equal(prev1.json.memberCount, 1);
     assert.equal(prev1.json.ownEntryCount, 1);
     assert.equal(prev1.json.alreadyInSharedPcd, false);
 
-    // Join DORMANT first -> own entry stays dormant -> merge-own moves & tags entry with memId.
+    // Join DORMANT first -> own entry stays dormant, own sharing disabled while joined.
     const jDorm = await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123', joinMode: 'dormant' }, tA);
     assert.equal(jDorm.status, 200);
-    assert.equal(jDorm.json.hostSharedMode, 'contributive');
     assert.equal(jDorm.json.movedEntries, 0);
     assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '0');
     const memSumIn = await req(`/v1/pendashboard/summary?sessionId=${memSid}&serverId=${sA}`, 'GET', undefined, tA);
@@ -359,50 +360,35 @@ test('live API + MariaDB 0.8.6 roles, pool/contributive PCD, join preview, merge
     // Secondary user CANNOT regenerate host recovery code!
     assert.equal((await req('/v1/pcd/recovery/regenerate', 'POST', { playerId: memId, confirmHostFbUsername: hostFb }, tA)).status, 403);
 
-    // Merge dormant own PCD later from My PCD -> tagged with memId in contributive host!
-    const mOwn = await req('/v1/pcd/merge-own', 'POST', { playerId: memId }, tA);
-    assert.equal(mOwn.status, 200);
-    assert.equal(mOwn.json.movedEntries, 1);
-    assert.equal(mOwn.json.hostSharedMode, 'contributive');
-    assert.equal(sql(`SELECT COUNT(*) FROM fb_pcd_chest WHERE pcd_id='${hostPcdId}' AND contributed_by_player_id='${memId}'`), '1');
-
     // Preview joining Host2 while already in Host1 -> alreadyInSharedPcd=true with currentHostPcdName!
     const prev2 = await req('/v1/pcd/join/preview', 'POST', { playerId: memId, hostUsername: h2Fb, pcdName: h2PcdName, pin: '2222' }, tA);
     assert.equal(prev2.status, 200);
     assert.equal(prev2.json.alreadyInSharedPcd, true);
     assert.equal(prev2.json.currentHostPcdName, pcdName);
-    assert.equal(prev2.json.currentHostSharedMode, 'contributive');
 
-    // Switching straight from Host1 (contributive) to Host2 (contributive) with joinMode='dormant' cleanly returns Host1 fair-share to own PCD!
+    // Merge dormant own PCD later from My PCD -> moves permanently into Host1 shared pool!
+    const mOwn = await req('/v1/pcd/merge-own', 'POST', { playerId: memId }, tA);
+    assert.equal(mOwn.status, 200);
+    assert.equal(mOwn.json.movedEntries, 1);
+    assert.equal(sql(`SELECT COUNT(*) FROM fb_pcd_chest WHERE pcd_id='${hostPcdId}' AND player_id='${hostId}'`), '2');
+
+    // Switching straight from Host1 to Host2 cleanly records leftPreviousHost!
     const jSwitch = await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: h2Fb, pcdName: h2PcdName, pin: '2222', joinMode: 'dormant' }, tA);
     assert.equal(jSwitch.status, 200);
     assert.equal(jSwitch.json.leftPreviousHost, pcdName);
-    assert.equal(jSwitch.json.returnedFromPrevious, 1);
     assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA)).status, 200);
     assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '1');
-    const memChestBack = await req(`/v1/chests/${memId}`, 'GET', undefined, tA);
-    assert.equal(memChestBack.json.entries.some(e => e.record.typeId === 'minecraft:gold_ingot'), true);
 
-    // 12b. Switching Host1 from contributive -> pool clears any player representation tags.
-    assert.equal((await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123', joinMode: 'merge' }, tA)).status, 200);
-    assert.equal(sql(`SELECT COUNT(*) FROM fb_pcd_chest WHERE pcd_id='${hostPcdId}' AND contributed_by_player_id='${memId}'`), '1');
-    assert.equal((await req('/v1/pcd/sharing', 'POST', { playerId: hostId, enabled: true, sharedMode: 'pool', currentPin: '0123', confirmHostUsername: hostRaw }, tA)).status, 200);
-    assert.equal(sql(`SELECT COUNT(*) FROM fb_pcd_chest WHERE pcd_id='${hostPcdId}' AND contributed_by_player_id IS NOT NULL`), '0');
-    assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA)).json.returnedEntries, 0);
-
-    // 12c. Pool PCD merge & store leave contributed_by_player_id=NULL and return 0 on leave.
+    // 12b. Join merge moves entries permanently into Host1 pool and leave restores own sharing_enabled=1 without moving pool items back.
     assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `mempool-${suffix}`, syncOrigin: 'manual', state: { inventory: [{ typeId: 'minecraft:iron_ingot', amount: 2, slot: 1 }], equipment: [] } }, tA)).status, 201);
     const jPoolMerge = await req('/v1/pcd/join', 'POST', { playerId: memId, hostUsername: hostFb, pcdName, pin: '0123', joinMode: 'merge' }, tA);
     assert.equal(jPoolMerge.status, 200);
-    assert.equal(jPoolMerge.json.hostSharedMode, 'pool');
     assert.equal(jPoolMerge.json.movedEntries, 1);
-    // Manual store while inside a Pool PCD also stores NULL contributor!
-    assert.equal((await req(`/v1/chests/${memId}/merge`, 'POST', { operationId: `mempool2-${suffix}`, syncOrigin: 'manual', state: { inventory: [{ typeId: 'minecraft:emerald', amount: 1, slot: 2 }], equipment: [] } }, tA)).status, 201);
-    assert.equal(sql(`SELECT COUNT(*) FROM fb_pcd_chest WHERE pcd_id='${hostPcdId}' AND contributed_by_player_id IS NOT NULL`), '0');
-    assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA)).json.returnedEntries, 0);
+    assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: memId }, tA)).status, 200);
+    assert.equal(sql(`SELECT sharing_enabled FROM fb_pcds WHERE player_id='${memId}'`), '1');
     const hostChestAfterPool = await req(`/v1/chests/${hostId}`, 'GET', undefined, tA);
-    assert.equal(hostChestAfterPool.json.entries.some(e => e.record.typeId === 'minecraft:iron_ingot' && e.contributedByPlayerId === null), true);
-    assert.equal(hostChestAfterPool.json.entries.some(e => e.record.typeId === 'minecraft:emerald' && e.contributedByPlayerId === null), true);
+    assert.equal(hostChestAfterPool.json.entries.some(e => e.record.typeId === 'minecraft:iron_ingot'), true);
+    assert.equal(hostChestAfterPool.json.entries.some(e => e.record.typeId === 'minecraft:gold_ingot'), true);
 
     // Primary user CANNOT leave their own PCD!
     assert.equal((await req('/v1/pcd/leave', 'POST', { playerId: hostId }, tA)).status, 400);

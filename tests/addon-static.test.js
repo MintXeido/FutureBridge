@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.40');
+const BP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.41');
 const RP_DIR = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.32');
 
 test('BP and RP manifests are valid, paired, and include flat portal plane geometry', () => {
@@ -16,15 +16,15 @@ test('BP and RP manifests are valid, paired, and include flat portal plane geome
 
   assert.equal(bp.format_version, 2);
   assert.equal('version' in bp, false);
-  assert.deepEqual(bp.header.version, [1, 0, 32]);
+  assert.deepEqual(bp.header.version, [1, 0, 33]);
   assert.deepEqual(rp.header.version, [1, 0, 1]);
   assert.equal(bp.dependencies.some(d => d.module_name === '@minecraft/server-admin'), true);
   const rpDep = bp.dependencies.find(d => d.uuid === rp.header.uuid);
   assert.ok(rpDep);
   assert.deepEqual(rpDep.version, [1, 0, 1]);
 
-  assert.match(script, /const MANIFEST_VERSION = "1\.0\.32"/);
-  assert.match(script, /const ADDON_VERSION = "1\.121926\.40"/);
+  assert.match(script, /const MANIFEST_VERSION = "1\.0\.33"/);
+  assert.match(script, /const ADDON_VERSION = "1\.121926\.41"/);
   assert.equal(geo['minecraft:geometry'][0].description.identifier, 'geometry.fb_portal_plane');
 
   for (const color of ['cyan', 'emerald', 'amber', 'rose', 'violet', 'azure']) {
@@ -54,6 +54,11 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   assert.equal(script.includes('frameItemMemory'), false);
   assert.equal(script.includes('minecraft:frame'), false);
 
+  // Contributive mode set aside; ensure picker & mode references are removed.
+  assert.equal(script.includes('Choose Shared PCD Type'), false);
+  assert.equal(/contributive/i.test(script), false);
+  assert.equal(/contributive/i.test(adminUi), false);
+
   for (const token of [
     'transferPlayer', 'kickIfApiDown', 'openStenDashboard', 'futurebridge:stendashboard',
     'promptPcdOwnerConfirmation', '/v1/pcd/pin/verify', 'autoIfSyncState',
@@ -65,7 +70,7 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
     'Only operators can initialize a FutureBridge Portal',
     'BlockPermutation.resolve', 'futurebridge:axis', '4x5 quartz portal frame',
     '/v1/portals/arrival', '/v1/portals/arrival/consume', 'consumePortalArrival', 'player.teleport',
-    'Role: Primary User', 'Role: Secondary User', 'Choose Shared PCD Type',
+    'Role: Primary User', 'Role: Secondary User', 'Enable Shared Pool PCD',
     'promptSetPinAfterRecover', '/v1/pcd/pin/reset-after-recover', 'confirmHostFbUsername',
     'minecraft:nausea', 'minecraft:portal_reverse_particle', 'spawnParticle',
     'crossMessagingState', '/v1/ppi/cross-messaging', '/v1/chat/send', '/v1/chat/poll', 'futurebridge:xchat',
@@ -79,6 +84,11 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   ]) {
     assert.equal(script.includes(token), true, `Expected ${token} in main.js`);
   }
+
+  // Contributive mode set aside; ensure picker & mode references are removed.
+  assert.equal(script.includes('Choose Shared PCD Type'), false);
+  assert.equal(/contributive/i.test(script), false);
+  assert.equal(/contributive/i.test(adminUi), false);
 
   for (const token of [
     '/v1/api-admin/status', '/v1/api-admin/register',
