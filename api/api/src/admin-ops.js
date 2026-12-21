@@ -224,7 +224,7 @@ function createAdminOps({
         configured: !!adminRow,
         dbOk,
         serverCount: Number(srvCount[0]?.c || 0),
-        apiVersion: '0.9.7',
+        apiVersion: '0.9.8',
         uptimeSeconds: Math.floor(process.uptime())
       });
       return true;

@@ -59,8 +59,10 @@ function fmt_date(?string $iso): string {
 function render_head(string $title): void {
     echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
     echo '<title>' . h($title) . ' · FutureBridge</title>';
-    echo '<link rel="stylesheet" href="/assets/styles.css?v=097">';
-    echo '<script src="/assets/app.js?v=097" defer></script>';
+    echo '<link rel="icon" type="image/png" href="/assets/fb-logo.png">';
+    echo '<link rel="apple-touch-icon" href="/assets/fb-logo.png">';
+    echo '<link rel="stylesheet" href="/assets/styles.css?v=098">';
+    echo '<script src="/assets/app.js?v=098" defer></script>';
     echo '</head><body>';
 }
 
@@ -162,7 +164,7 @@ if ($path === '/setup') {
               <span class="step-num"><?= $n ?></span><span><?= h($label) ?></span>
             </div>
           <?php endforeach; ?>
-          <div class="mt-3 dim small" style="margin-top:auto">v0.9.7 (API Setup)</div>
+          <div class="mt-3 dim small" style="margin-top:auto">v0.9.8 (API Setup)</div>
         </div>
         <div class="setup-main">
           <div class="flex justify-between items-center mb-2">
@@ -190,7 +192,7 @@ if ($path === '/setup') {
           <div class="setup-pane" data-step="2">
             <div class="card" style="background:var(--bg-input)">
               <h3 class="card-title mb-2">Environment</h3>
-              <div class="field"><label>API Version</label><input type="text" value="v0.9.7" readonly></div>
+              <div class="field"><label>API Version</label><input type="text" value="v0.9.8" readonly></div>
               <div class="field"><label>Internal API Endpoint</label><input type="text" value="<?= h(api_base_url()) ?>" readonly></div>
               <div class="field"><label>Default Synced Difficulty</label>
                 <select name="difficulty"><option value="peaceful">Peaceful</option><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
@@ -414,7 +416,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     switch ($act) {
         // Settings & Policies
         case 'toggle_force_auto':
-            $r = api_request('/v1/api-admin/settings/force-auto', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            $r = api_request('/v1/api-admin/settings/force-auto-if-sync', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
             break;
         case 'toggle_shared_pcd':
             $r = api_request('/v1/api-admin/settings/shared-pcd', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
@@ -431,11 +433,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         case 'set_difficulty':
             $r = api_request('/v1/api-admin/settings/difficulty', 'POST', ['difficulty' => (string)($_POST['difficulty'] ?? 'normal')], $token);
             break;
-        case 'update_world_sync':
+        case 'update_world_sync_gamerules':
             $r = api_request('/v1/api-admin/settings/world-sync', 'POST', [
-                'enabled' => ($_POST['enabled'] ?? '0') === '1',
-                'weather' => (string)($_POST['weather'] ?? 'clear'),
-                'timeOfDay' => (int)($_POST['time_of_day'] ?? 1000),
+                'gamerulesEnabled' => ($_POST['gamerules_enabled'] ?? '0') === '1',
                 'gamerules' => [
                     'keepinventory' => isset($_POST['gr_keepinventory']),
                     'pvp' => isset($_POST['gr_pvp']),
@@ -443,6 +443,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'mobgriefing' => isset($_POST['gr_mobgriefing']),
                 ],
             ], $token);
+            break;
+        case 'toggle_world_sync_gamerules':
+            $r = api_request('/v1/api-admin/settings/world-sync', 'POST', ['gamerulesEnabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'update_world_sync_weather':
+            $r = api_request('/v1/api-admin/settings/world-sync', 'POST', [
+                'weatherEnabled' => ($_POST['weather_enabled'] ?? '0') === '1',
+                'weather' => (string)($_POST['weather'] ?? 'clear'),
+            ], $token);
+            break;
+        case 'toggle_world_sync_weather':
+            $r = api_request('/v1/api-admin/settings/world-sync', 'POST', ['weatherEnabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'update_world_sync_time':
+            $r = api_request('/v1/api-admin/settings/world-sync', 'POST', [
+                'timeEnabled' => ($_POST['time_enabled'] ?? '0') === '1',
+                'timeOfDay' => (int)($_POST['time_of_day'] ?? 1000),
+            ], $token);
+            break;
+        case 'toggle_world_sync_time':
+            $r = api_request('/v1/api-admin/settings/world-sync', 'POST', ['timeEnabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
             break;
         case 'toggle_panic':
             $r = api_request('/v1/api-admin/settings/panic', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
@@ -474,21 +495,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             break;
         case 'spi_set_home':
-            $r = api_request('/v1/api-admin/spi/set-home', 'POST', ['serverId' => (string)($_POST['server_id'] ?? '')], $token);
+            $r = api_request('/v1/api-admin/spi/action', 'POST', ['action' => 'set_home', 'serverId' => (string)($_POST['server_id'] ?? '')], $token);
             break;
         case 'spi_wake':
-            $r = api_request('/v1/api-admin/spi/wake', 'POST', ['serverId' => (string)($_POST['server_id'] ?? '')], $token);
+            $r = api_request('/v1/api-admin/spi/action', 'POST', ['action' => 'wake', 'serverId' => (string)($_POST['server_id'] ?? '')], $token);
             break;
         case 'spi_revoke':
-            $r = api_request('/v1/api-admin/spi/revoke', 'POST', ['serverId' => (string)($_POST['server_id'] ?? '')], $token);
+            $r = api_request('/v1/api-admin/spi/action', 'POST', ['action' => 'revoke', 'serverId' => (string)($_POST['server_id'] ?? '')], $token);
             break;
         case 'toggle_allowlist':
             $r = api_request('/v1/api-admin/settings/allowlist', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
             break;
         case 'list_mutate':
+            $listName = (string)($_POST['list'] ?? '');
+            $opName = (string)($_POST['op'] ?? '');
+            $mappedAction = ($listName === 'blocklist' ? 'block_' : 'allow_') . ($opName === 'remove' ? 'remove' : 'add');
             $r = api_request('/v1/api-admin/spi/lists', 'POST', [
-                'list' => (string)($_POST['list'] ?? ''),
-                'op' => (string)($_POST['op'] ?? ''),
+                'action' => $mappedAction,
                 'serverId' => trim((string)($_POST['server_id'] ?? '')),
             ], $token);
             break;
@@ -583,7 +606,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ], $token);
             break;
         case 'change_credentials':
-            $r = api_request('/v1/api-admin/credentials', 'POST', [
+            $r = api_request('/v1/api-admin/account/update', 'POST', [
                 'currentPassword' => (string)($_POST['current_password'] ?? ''),
                 'newUsername' => trim((string)($_POST['new_username'] ?? '')),
                 'newPassword' => (string)($_POST['new_password'] ?? ''),
@@ -725,7 +748,7 @@ render_head($pageMeta[1]);
         <span class="status-dot <?= $apiOnline ? 'dot-green' : 'dot-red' ?>"></span>
         <span><?= $apiOnline ? 'API Online' : 'API Offline' ?></span>
       </div>
-      <div class="dim small mt-1">v0.9.7</div>
+      <div class="dim small mt-1">v0.9.8</div>
       <form method="post" action="/logout" class="mt-2">
         <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
         <button type="submit" class="btn btn-ghost btn-sm w-full"><?= ico('logout') ?> Sign Out</button>
@@ -894,13 +917,73 @@ render_head($pageMeta[1]);
       </div>
 
       <div class="subtabs">
-        <?php foreach (['policies'=>'Policies & Modes','freezes'=>'Freezes','resets'=>'Resets & Refactor','datatools'=>'World Sync & Tools'] as $sk => $sl): ?>
+        <?php foreach (['policies'=>'Policies & Modes','freezes'=>'Freezes','resets'=>'Resets & Refactor'] as $sk => $sl): ?>
           <a class="subtab<?= $sub === $sk ? ' active' : '' ?>" href="/dashboard?tab=database&sub=<?= $sk ?>"><?= h($sl) ?></a>
         <?php endforeach; ?>
       </div>
 
-      <div class="grid-main-side">
-        <div class="card">
+      <?php if ($sub === 'freezes'): ?>
+        <div class="card" style="max-width:680px">
+          <div class="card-header"><div class="card-title-wrap"><?= ico('snow') ?><h2 class="card-title">Global Freezes</h2></div></div>
+          <p class="muted small mt-0">Freeze individual FutureBridge data scopes globally. Refactoring and factory resets remain blocked until all scopes are unfrozen.</p>
+          <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): $fr = !empty($freezes[$sc]); ?>
+            <div class="policy-row">
+              <div class="flex items-center gap-2"><strong><?= $sc ?></strong><span class="small muted"><span class="status-dot <?= $fr ? 'dot-red' : 'dot-green' ?>"></span> <?= $fr ? 'Frozen' : 'Active' ?></span></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="database">
+                <input type="hidden" name="return_sub" value="freezes">
+                <input type="hidden" name="action" value="toggle_freeze">
+                <input type="hidden" name="scope" value="<?= $sc ?>">
+                <input type="hidden" name="frozen" value="<?= $fr ? '0' : '1' ?>">
+                <button class="btn btn-sm btn-danger" type="submit"><?= ico('snow') ?> <?= $fr ? 'Unfreeze' : 'Freeze' ?></button>
+              </form>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <?php elseif ($sub === 'resets'): ?>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><div class="card-title-wrap"><?= ico('code') ?><h2 class="card-title">Refactor IDs</h2></div></div>
+            <p class="muted small mt-0">Regenerates UUIDs/keys across the selected scope (useful after a suspected breach). Connected players may need to rejoin.</p>
+            <div class="flex wrap gap-1 mt-2">
+              <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): ?>
+                <form method="post" action="/dashboard" data-confirm="Refactor all <?= $sc ?> IDs? Connected players may need to rejoin.">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                  <input type="hidden" name="return_tab" value="database">
+                  <input type="hidden" name="return_sub" value="resets">
+                  <input type="hidden" name="action" value="refactor_scope">
+                  <input type="hidden" name="scope" value="<?= $sc ?>">
+                  <button class="btn btn-sm" type="submit"><?= ico('refresh') ?> Refactor <?= $sc ?></button>
+                </form>
+              <?php endforeach; ?>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><div class="card-title-wrap"><?= ico('db') ?><h2 class="card-title">Reset / Wipe Data</h2></div><span class="badge"><?= ico('lock') ?> Requires API Password</span></div>
+            <p class="muted small mt-0">Irreversibly wipes selected records or resets the entire database to initial state.</p>
+            <form method="post" action="/dashboard" data-confirm="This reset operation is irreversible. Continue?">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="return_sub" value="resets">
+              <input type="hidden" name="action" value="reset_db">
+              <div class="field"><select name="target">
+                <option value="pds">Wipe PDS Snapshots</option>
+                <option value="pcd">Wipe PCDs &amp; Entries</option>
+                <option value="ppi">Wipe PPIs</option>
+                <option value="spi">Wipe SPIs</option>
+                <option value="factory">Factory Reset Entire DB</option>
+              </select></div>
+              <div class="flex gap-1">
+                <input type="password" name="confirm_password" placeholder="Re-enter API Password" required>
+                <button class="btn btn-danger" type="submit"><?= ico('trash') ?> Execute Reset</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      <?php else: ?>
+        <div class="card" style="max-width:860px">
           <div class="card-header"><div class="card-title-wrap"><?= ico('sliders') ?><h2 class="card-title">Global Policies &amp; Emergency Modes</h2></div></div>
           <?php
           $policyRows = [
@@ -917,6 +1000,7 @@ render_head($pageMeta[1]);
               <form method="post" action="/dashboard">
                 <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                 <input type="hidden" name="return_tab" value="database">
+                <input type="hidden" name="return_sub" value="policies">
                 <input type="hidden" name="action" value="<?= h($actionName) ?>">
                 <input type="hidden" name="enabled" value="<?= $on ? '0' : '1' ?>">
                 <button type="submit" class="toggle-btn<?= $on ? ' on' : '' ?>" title="Toggle <?= h($title) ?>"></button>
@@ -929,8 +1013,9 @@ render_head($pageMeta[1]);
             <form method="post" action="/dashboard" class="flex items-center gap-1">
               <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
               <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="return_sub" value="policies">
               <input type="hidden" name="action" value="set_difficulty">
-              <select name="difficulty" style="width:125px">
+              <select name="difficulty" style="width:136px">
                 <?php foreach (['peaceful','easy','normal','hard'] as $d): ?>
                   <option value="<?= $d ?>"<?= ($settings['difficulty'] ?? 'normal') === $d ? ' selected' : '' ?>><?= ucfirst($d) ?></option>
                 <?php endforeach; ?>
@@ -944,6 +1029,7 @@ render_head($pageMeta[1]);
             <form method="post" action="/dashboard">
               <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
               <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="return_sub" value="policies">
               <input type="hidden" name="action" value="toggle_panic">
               <input type="hidden" name="enabled" value="<?= !empty($settings['panicMode']) ? '0' : '1' ?>">
               <button class="btn btn-sm btn-danger" type="submit"><?= !empty($settings['panicMode']) ? 'Disable Panic' : 'Activate Panic' ?></button>
@@ -955,6 +1041,7 @@ render_head($pageMeta[1]);
             <form method="post" action="/dashboard" class="flex items-center gap-1">
               <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
               <input type="hidden" name="return_tab" value="database">
+              <input type="hidden" name="return_sub" value="policies">
               <input type="hidden" name="action" value="toggle_lockdown">
               <input type="hidden" name="enabled" value="<?= !empty($settings['lockdownMode']) ? '0' : '1' ?>">
               <?php if (!empty($settings['lockdownMode'])): ?><input type="password" name="confirm_password" placeholder="API Password" required style="width:130px"><?php endif; ?>
@@ -962,61 +1049,7 @@ render_head($pageMeta[1]);
             </form>
           </div>
         </div>
-
-        <div class="stack">
-          <div class="card">
-            <div class="card-header"><div class="card-title-wrap"><?= ico('snow') ?><h2 class="card-title">Global Freezes</h2></div></div>
-            <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): $fr = !empty($freezes[$sc]); ?>
-              <div class="policy-row">
-                <div class="flex items-center gap-2"><strong><?= $sc ?></strong><span class="small muted"><span class="status-dot <?= $fr ? 'dot-red' : 'dot-green' ?>"></span> <?= $fr ? 'Frozen' : 'Active' ?></span></div>
-                <form method="post" action="/dashboard">
-                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-                  <input type="hidden" name="return_tab" value="database">
-                  <input type="hidden" name="action" value="toggle_freeze">
-                  <input type="hidden" name="scope" value="<?= $sc ?>">
-                  <input type="hidden" name="frozen" value="<?= $fr ? '0' : '1' ?>">
-                  <button class="btn btn-sm btn-danger" type="submit"><?= ico('snow') ?> <?= $fr ? 'Unfreeze' : 'Freeze' ?></button>
-                </form>
-              </div>
-            <?php endforeach; ?>
-          </div>
-
-          <div class="card">
-            <div class="card-header"><div class="card-title-wrap"><?= ico('code') ?><h2 class="card-title">Refactor IDs</h2></div></div>
-            <div class="flex wrap gap-1">
-              <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): ?>
-                <form method="post" action="/dashboard" data-confirm="Refactor all <?= $sc ?> IDs? Connected players may need to rejoin.">
-                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-                  <input type="hidden" name="return_tab" value="database">
-                  <input type="hidden" name="action" value="refactor_scope">
-                  <input type="hidden" name="scope" value="<?= $sc ?>">
-                  <button class="btn btn-sm" type="submit"><?= ico('refresh') ?> Refactor <?= $sc ?></button>
-                </form>
-              <?php endforeach; ?>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header"><div class="card-title-wrap"><?= ico('db') ?><h2 class="card-title">Reset / Wipe Data</h2></div><span class="badge"><?= ico('lock') ?> Requires API Password</span></div>
-            <form method="post" action="/dashboard" data-confirm="This reset operation is irreversible. Continue?">
-              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-              <input type="hidden" name="return_tab" value="database">
-              <input type="hidden" name="action" value="reset_db">
-              <div class="field"><select name="target">
-                <option value="pds">Wipe PDS Snapshots</option>
-                <option value="pcd">Wipe PCDs &amp; Entries</option>
-                <option value="ppi">Wipe PPIs</option>
-                <option value="spi">Wipe SPIs</option>
-                <option value="factory">Factory Reset Entire DB</option>
-              </select></div>
-              <div class="flex gap-1">
-                <input type="password" name="confirm_password" placeholder="Re-enter API Password" required>
-                <button class="btn btn-danger" type="submit"><?= ico('trash') ?> Execute Reset</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
+      <?php endif; ?>
 
     <?php
     // ==================== TAB 3: SPI ====================
@@ -1063,32 +1096,100 @@ render_head($pageMeta[1]);
             </div>
           <?php elseif ($sub === 'worldsync'):
             $gr = $worldSync['gamerules'] ?? [];
+            $grEn = !empty($worldSync['gamerulesEnabled']);
+            $wxEn = !empty($worldSync['weatherEnabled']);
+            $tmEn = !empty($worldSync['timeEnabled']);
           ?>
-            <div class="card">
-              <div class="card-header"><h2 class="card-title">World Sync (Gamerules, Weather &amp; Time)</h2></div>
-              <form method="post" action="/dashboard">
-                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-                <input type="hidden" name="return_tab" value="spi">
-                <input type="hidden" name="return_sub" value="worldsync">
-                <input type="hidden" name="action" value="update_world_sync">
-                <div class="policy-row">
-                  <div><div class="policy-title">Enable World Sync</div><div class="policy-sub">Synchronizes rules, weather, and time across all enrolled servers on heartbeat.</div></div>
-                  <select name="enabled" style="width:120px"><option value="0"<?= empty($worldSync['enabled']) ? ' selected' : '' ?>>OFF</option><option value="1"<?= !empty($worldSync['enabled']) ? ' selected' : '' ?>>ON</option></select>
+            <div class="stack">
+              <!-- Card 1: Gamerules Sync (independent!) -->
+              <div class="card">
+                <div class="card-header">
+                  <div><h2 class="card-title">Gamerules Sync</h2><p class="card-desc">Synchronize selected Minecraft gamerules across all enrolled servers.</p></div>
+                  <form method="post" action="/dashboard">
+                    <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                    <input type="hidden" name="return_tab" value="spi">
+                    <input type="hidden" name="return_sub" value="worldsync">
+                    <input type="hidden" name="action" value="toggle_world_sync_gamerules">
+                    <input type="hidden" name="enabled" value="<?= $grEn ? '0' : '1' ?>">
+                    <button class="toggle-btn<?= $grEn ? ' on' : '' ?>" type="submit" title="Toggle Gamerules Sync"></button>
+                  </form>
                 </div>
-                <div class="grid-2 mt-2">
-                  <div class="field"><label>Synced Weather</label>
-                    <select name="weather"><?php foreach (['clear','rain','thunder'] as $w): ?><option value="<?= $w ?>"<?= ($worldSync['weather'] ?? 'clear') === $w ? ' selected' : '' ?>><?= ucfirst($w) ?></option><?php endforeach; ?></select>
+                <form method="post" action="/dashboard">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                  <input type="hidden" name="return_tab" value="spi">
+                  <input type="hidden" name="return_sub" value="worldsync">
+                  <input type="hidden" name="action" value="update_world_sync_gamerules">
+                  <input type="hidden" name="gamerules_enabled" value="<?= $grEn ? '1' : '0' ?>">
+                  <div class="grid-2 mt-1">
+                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_keepinventory"<?= !empty($gr['keepinventory']) ? ' checked' : '' ?> style="width:auto"> keepInventory</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_pvp"<?= ($gr['pvp'] ?? true) ? ' checked' : '' ?> style="width:auto"> pvp</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_dodaylightcycle"<?= ($gr['dodaylightcycle'] ?? true) ? ' checked' : '' ?> style="width:auto"> doDaylightCycle</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_mobgriefing"<?= ($gr['mobgriefing'] ?? true) ? ' checked' : '' ?> style="width:auto"> mobGriefing</label>
                   </div>
-                  <div class="field"><label>Time of Day (0–24000)</label><input type="number" name="time_of_day" min="0" max="24000" value="<?= (int)($worldSync['timeOfDay'] ?? 1000) ?>"></div>
+                  <button class="btn btn-primary btn-sm mt-2" type="submit">Save Gamerules</button>
+                </form>
+              </div>
+
+              <!-- Card 2: Weather Sync (independent!) -->
+              <div class="card">
+                <div class="card-header">
+                  <div><h2 class="card-title">Weather Sync</h2><p class="card-desc">Enforce consistent weather across connected Bedrock servers.</p></div>
+                  <form method="post" action="/dashboard">
+                    <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                    <input type="hidden" name="return_tab" value="spi">
+                    <input type="hidden" name="return_sub" value="worldsync">
+                    <input type="hidden" name="action" value="toggle_world_sync_weather">
+                    <input type="hidden" name="enabled" value="<?= $wxEn ? '0' : '1' ?>">
+                    <button class="toggle-btn<?= $wxEn ? ' on' : '' ?>" type="submit" title="Toggle Weather Sync"></button>
+                  </form>
                 </div>
-                <div class="grid-2 mt-1">
-                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_keepinventory"<?= !empty($gr['keepinventory']) ? ' checked' : '' ?> style="width:auto"> keepInventory</label>
-                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_pvp"<?= ($gr['pvp'] ?? true) ? ' checked' : '' ?> style="width:auto"> pvp</label>
-                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_dodaylightcycle"<?= ($gr['dodaylightcycle'] ?? true) ? ' checked' : '' ?> style="width:auto"> doDaylightCycle</label>
-                  <label class="flex items-center gap-2"><input type="checkbox" name="gr_mobgriefing"<?= ($gr['mobgriefing'] ?? true) ? ' checked' : '' ?> style="width:auto"> mobGriefing</label>
+                <form method="post" action="/dashboard" class="flex items-center gap-2">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                  <input type="hidden" name="return_tab" value="spi">
+                  <input type="hidden" name="return_sub" value="worldsync">
+                  <input type="hidden" name="action" value="update_world_sync_weather">
+                  <input type="hidden" name="weather_enabled" value="<?= $wxEn ? '1' : '0' ?>">
+                  <select name="weather" style="max-width:200px"><?php foreach (['clear','rain','thunder'] as $w): ?><option value="<?= $w ?>"<?= ($worldSync['weather'] ?? 'clear') === $w ? ' selected' : '' ?>><?= ucfirst($w) ?></option><?php endforeach; ?></select>
+                  <button class="btn btn-primary btn-sm" type="submit">Save Weather</button>
+                </form>
+              </div>
+
+              <!-- Card 3: Time Sync (independent!) -->
+              <div class="card">
+                <div class="card-header">
+                  <div><h2 class="card-title">Time Sync</h2><p class="card-desc">Synchronize time-of-day ticks (0–24000) across enrolled servers.</p></div>
+                  <form method="post" action="/dashboard">
+                    <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                    <input type="hidden" name="return_tab" value="spi">
+                    <input type="hidden" name="return_sub" value="worldsync">
+                    <input type="hidden" name="action" value="toggle_world_sync_time">
+                    <input type="hidden" name="enabled" value="<?= $tmEn ? '0' : '1' ?>">
+                    <button class="toggle-btn<?= $tmEn ? ' on' : '' ?>" type="submit" title="Toggle Time Sync"></button>
+                  </form>
                 </div>
-                <button class="btn btn-primary mt-2" type="submit">Save World Sync Settings</button>
-              </form>
+                <form method="post" action="/dashboard" class="flex items-center gap-2">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                  <input type="hidden" name="return_tab" value="spi">
+                  <input type="hidden" name="return_sub" value="worldsync">
+                  <input type="hidden" name="action" value="update_world_sync_time">
+                  <input type="hidden" name="time_enabled" value="<?= $tmEn ? '1' : '0' ?>">
+                  <input type="number" name="time_of_day" min="0" max="24000" value="<?= (int)($worldSync['timeOfDay'] ?? 1000) ?>" style="max-width:180px">
+                  <button class="btn btn-primary btn-sm" type="submit">Save Time</button>
+                </form>
+                <div class="flex gap-1 wrap mt-2">
+                  <?php foreach ([['Day',1000],['Noon',6000],['Sunset',12000],['Night',18000]] as [$lbl,$ticks]): ?>
+                    <form method="post" action="/dashboard">
+                      <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                      <input type="hidden" name="return_tab" value="spi">
+                      <input type="hidden" name="return_sub" value="worldsync">
+                      <input type="hidden" name="action" value="update_world_sync_time">
+                      <input type="hidden" name="time_enabled" value="1">
+                      <input type="hidden" name="time_of_day" value="<?= $ticks ?>">
+                      <button class="btn btn-sm btn-ghost" type="submit"><?= $lbl ?> (<?= $ticks ?>)</button>
+                    </form>
+                  <?php endforeach; ?>
+                </div>
+              </div>
             </div>
           <?php else: ?>
             <div class="card">

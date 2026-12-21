@@ -28,7 +28,7 @@ const {
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
 
-const API_VERSION = '0.9.7';
+const API_VERSION = '0.9.8';
 const MAX_CHAT_RING = 150;
 const CHAT_TTL_MS = 2 * 60 * 1000;
 const PENDING_KICK_TTL_MS = 5 * 60 * 1000;
@@ -1106,7 +1106,10 @@ const ALLOWED_GAMERULES = new Set([
   'showcoordinates', 'dofiretick', 'dotiledrops', 'drowningdamage'
 ]);
 async function getWorldSyncConfig(conn = pool) {
-  const enabled = (await getSetting('world_sync_enabled', false, conn)) === true;
+  const legacyEnabled = (await getSetting('world_sync_enabled', false, conn)) === true;
+  const gamerulesEnabled = (await getSetting('world_gamerules_sync_enabled', legacyEnabled, conn)) === true;
+  const weatherEnabled = (await getSetting('world_weather_sync_enabled', legacyEnabled, conn)) === true;
+  const timeEnabled = (await getSetting('world_time_sync_enabled', legacyEnabled, conn)) === true;
   const rawRules = await getSetting('world_gamerules', {}, conn);
   const gamerules = {};
   if (rawRules && typeof rawRules === 'object' && !Array.isArray(rawRules)) {
@@ -1119,11 +1122,22 @@ async function getWorldSyncConfig(conn = pool) {
   const weather = VALID_WEATHERS.has(weatherRaw) ? weatherRaw : 'clear';
   const rawTime = Number(await getSetting('world_time_of_day', 1000, conn));
   const timeOfDay = Number.isFinite(rawTime) ? Math.max(0, Math.min(24000, Math.floor(rawTime))) : 1000;
-  return { enabled, gamerules, weather, timeOfDay };
+  return {
+    enabled: gamerulesEnabled || weatherEnabled || timeEnabled,
+    gamerulesEnabled,
+    weatherEnabled,
+    timeEnabled,
+    gamerules,
+    weather,
+    timeOfDay
+  };
 }
 async function setWorldSyncConfig(patch, conn = pool) {
   const current = await getWorldSyncConfig(conn);
   if (typeof patch.enabled === 'boolean') await setSetting('world_sync_enabled', patch.enabled, conn);
+  if (typeof patch.gamerulesEnabled === 'boolean') await setSetting('world_gamerules_sync_enabled', patch.gamerulesEnabled, conn);
+  if (typeof patch.weatherEnabled === 'boolean') await setSetting('world_weather_sync_enabled', patch.weatherEnabled, conn);
+  if (typeof patch.timeEnabled === 'boolean') await setSetting('world_time_sync_enabled', patch.timeEnabled, conn);
   if (patch.gamerules && typeof patch.gamerules === 'object' && !Array.isArray(patch.gamerules)) {
     const merged = { ...current.gamerules };
     for (const [k, v] of Object.entries(patch.gamerules)) {
@@ -1141,7 +1155,9 @@ async function setWorldSyncConfig(patch, conn = pool) {
     const t = Number(patch.timeOfDay);
     if (Number.isFinite(t)) await setSetting('world_time_of_day', Math.max(0, Math.min(24000, Math.floor(t))), conn);
   }
-  return await getWorldSyncConfig(conn);
+  const updated = await getWorldSyncConfig(conn);
+  await setSetting('world_sync_enabled', updated.enabled, conn);
+  return updated;
 }
 async function getPlayerFreezeStatus(playerId, conn = pool) {
   if (!playerId) return { ppiFrozen: false, pcdFrozen: false, frozen: false };
@@ -2842,8 +2858,8 @@ async function handler(req, res) {
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
-  // Super Ender Chest (global, automatic per player — zero account setup required!)
-  const secMatch = url.pathname.match(/^\/v1\/super-ender-chest\/([a-f0-9-]{36})$/i);
+  // Master Ender Chest (global, automatic per player — zero account setup required; keeps legacy alias)
+  const secMatch = url.pathname.match(/^\/v1\/(?:master|super)-ender-chest\/([a-f0-9-]{36})$/i);
   if (secMatch) {
     const caller = await authorizeAnySpiServer(req);
     if (!caller) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
