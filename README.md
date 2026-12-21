@@ -13,10 +13,10 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.9.8` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.8.zip`](releases/FutureBridge-API-0.9.8.zip)) |
+| **API** | `0.9.14` | Node.js 22 + MariaDB + GitHub Releases update checker + SMTP notifier; Master Ender Chest temporarily disabled for Open Beta ([`api/`](api/), [`releases/FutureBridge-API-0.9.14.zip`](releases/FutureBridge-API-0.9.14.zip)) |
 | **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; redesigned dark UI with `/setup`, `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
-| **Behavior Pack** | `1.121926.53` | Manifest `1.0.45`, `@minecraft/server` `2.13.0-beta` ([`addon/releases/functional/FutureBridge-Addon-1.121926.53/`](addon/releases/functional/FutureBridge-Addon-1.121926.53/)) |
-| **Resource Pack** | `1.121926.40` | Manifest `1.0.9`, flat portals, Master Ender Chest, sync/error HUD + 29 Bedrock locales ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
+| **Behavior Pack** | `1.121926.61` | Manifest `1.0.53`, `@minecraft/server` `2.13.0-beta`, players-only transfers; Master Ender Chest temporarily disabled (recipe removed, hidden from menu) ([`addon/releases/functional/FutureBridge-Addon-1.121926.61/`](addon/releases/functional/FutureBridge-Addon-1.121926.61/)) |
+| **Resource Pack** | `1.121926.47` | Manifest `1.0.16`, flat portals, sync/error HUD + 29 locales; Master Ender Chest assets retained for post-Beta ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
 
 ---
 

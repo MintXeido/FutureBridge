@@ -1,0 +1,20 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "futurebridge:master_ender_chest_proxy",
+      "materials": {
+        "default": "entity_alphatest"
+      },
+      "textures": {
+        "default": "textures/blocks/fb_master_ender_chest"
+      },
+      "geometry": {
+        "default": "geometry.fb_invisible"
+      },
+      "render_controllers": [
+        "controller.render.default"
+      ]
+    }
+  }
+}

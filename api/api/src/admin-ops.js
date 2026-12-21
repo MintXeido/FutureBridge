@@ -66,7 +66,12 @@ function createAdminOps({
   getLockdownMode,
   setLockdownMode,
   revokeServerAccess,
-  enqueuePlayerKick
+  enqueuePlayerKick,
+  apiVersion = '0.9.13',
+  checkForUpdates,
+  getCachedUpdateSummary,
+  isSmtpConfigured = () => false,
+  sendEmail = async () => ({ sent: false, reason: 'smtp_not_configured' })
 }) {
   async function getApiAdminRow(conn = pool) {
     const [rows] = await conn.query(
@@ -224,7 +229,7 @@ function createAdminOps({
         configured: !!adminRow,
         dbOk,
         serverCount: Number(srvCount[0]?.c || 0),
-        apiVersion: '0.9.8',
+        apiVersion: '0.9.13',
         uptimeSeconds: Math.floor(process.uptime())
       });
       return true;
@@ -302,6 +307,14 @@ function createAdminOps({
         [requestId, desiredUsername, email, reason]
       );
       await auditEvent('operator_account_request', 'pending');
+      const admRow = await getApiAdminRow();
+      if (admRow?.email) {
+        void sendEmail({
+          to: admRow.email,
+          subject: '[FutureBridge] New Operator Account Request',
+          text: `Username: ${desiredUsername}\nEmail: ${email}\nReason: ${reason}\n\nReview in API Account -> Access & Requests.`
+        });
+      }
       sendJson(res, 201, { status: 'submitted', requestId, message: 'Request submitted! The FutureBridge API administrator will review your request.' });
       return true;
     }
@@ -449,6 +462,9 @@ function createAdminOps({
         lastPdsSaveAt: lastSnap[0]?.created_at || null,
         uptimeSeconds: Math.floor(process.uptime()),
         recentActivity: recentAudit,
+        updateSummary: typeof getCachedUpdateSummary === 'function' ? getCachedUpdateSummary() : { updateAvailable: false, latestTag: null, status: 'unchecked' },
+        smtpConfigured: isSmtpConfigured(),
+        apiVersion,
         servers: servers.map(s => ({ ...s, isHomeServer: !!s.isHomeServer }))
       });
       return true;
@@ -646,13 +662,42 @@ function createAdminOps({
       const [rows] = q
         ? await pool.execute(`${basePpi} AND (p.player_id LIKE ? OR p.fb_username LIKE ?) ORDER BY p.created_at DESC LIMIT 200`, [now, like, like])
         : await pool.execute(`${basePpi} ORDER BY p.created_at DESC LIMIT 200`, [now]);
+      const [blockRows] = await pool.query('SELECT player_id AS playerId, server_id AS serverId, reason, blocked_by AS blockedBy, created_at AS createdAt FROM fb_ppi_blocks ORDER BY created_at DESC').catch(() => [[]]);
+      const blockMap = new Map();
+      for (const br of blockRows) {
+        if (!blockMap.has(br.playerId)) blockMap.set(br.playerId, []);
+        blockMap.get(br.playerId).push(br);
+      }
       sendJson(res, 200, {
-        ppis: rows.map(r => ({
-          ...r, frozen: !!r.frozen, autoIfSync: !!r.autoIfSync, crossMessaging: !!r.crossMessaging,
-          hasActiveExport: !!r.activeExportExpiresAtMs,
-          activeExportExpiresAtMs: r.activeExportExpiresAtMs ? Number(r.activeExportExpiresAtMs) : null
-        }))
+        ppis: rows.map(r => {
+          const blocks = blockMap.get(r.playerId) || [];
+          return {
+            ...r, frozen: !!r.frozen, autoIfSync: !!r.autoIfSync, crossMessaging: !!r.crossMessaging,
+            hasActiveExport: !!r.activeExportExpiresAtMs,
+            activeExportExpiresAtMs: r.activeExportExpiresAtMs ? Number(r.activeExportExpiresAtMs) : null,
+            blocks,
+            fullBlocked: blocks.some(b => b.serverId === '*')
+          };
+        })
       });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/spi/blocks') {
+      const serverFilter = String(url.searchParams.get('serverId') || '').trim();
+      const [rows] = serverFilter
+        ? await pool.execute(
+            `SELECT b.block_id AS blockId, b.player_id AS playerId, b.server_id AS serverId, b.reason, b.blocked_by AS blockedBy, b.created_at AS createdAt, p.fb_username AS fbUsername
+             FROM fb_ppi_blocks b LEFT JOIN fb_ppi p ON p.player_id=b.player_id
+             WHERE b.server_id IN (?, '*') ORDER BY b.created_at DESC`,
+            [serverFilter]
+          )
+        : await pool.query(
+            `SELECT b.block_id AS blockId, b.player_id AS playerId, b.server_id AS serverId, b.reason, b.blocked_by AS blockedBy, b.created_at AS createdAt, p.fb_username AS fbUsername
+             FROM fb_ppi_blocks b LEFT JOIN fb_ppi p ON p.player_id=b.player_id
+             ORDER BY b.created_at DESC LIMIT 200`
+          );
+      sendJson(res, 200, { blocks: rows });
       return true;
     }
 
@@ -688,6 +733,14 @@ function createAdminOps({
       const b = await readJson(req);
       if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
       const panicMode = await setPanicMode(b.enabled);
+      const admRow = await getApiAdminRow();
+      if (admRow?.email) {
+        void sendEmail({
+          to: admRow.email,
+          subject: `[FutureBridge] Panic Mode ${panicMode ? 'ACTIVATED' : 'Disabled'}`,
+          text: `Panic Mode was ${panicMode ? 'activated' : 'disabled'} by ${admin.username}.`
+        });
+      }
       sendJson(res, 200, { status: 'updated', panicMode });
       return true;
     }
@@ -699,6 +752,14 @@ function createAdminOps({
         return true;
       }
       const lockdownMode = await setLockdownMode(b.enabled, `api-admin:${admin.username}`);
+      const admRow = await getApiAdminRow();
+      if (admRow?.email) {
+        void sendEmail({
+          to: admRow.email,
+          subject: `[FutureBridge] Lockdown Mode ${lockdownMode ? 'ACTIVATED' : 'Lifted'}`,
+          text: `Lockdown Mode was ${lockdownMode ? 'activated' : 'lifted'} by ${admin.username}.`
+        });
+      }
       sendJson(res, 200, { status: 'updated', lockdownMode });
       return true;
     }
@@ -792,8 +853,23 @@ function createAdminOps({
       return true;
     }
 
-    // 2d. Web Dashboard API Account management (change username, password, or rotate API key!)
+    // 2d. Main API Account credentials are STRICTLY terminal-only (operators cannot reset/change/delete via web/API!).
     if (req.method === 'POST' && url.pathname === '/v1/api-admin/account/update') {
+      sendJson(res, 403, {
+        error: 'terminal_only',
+        message: 'For security, the main API account cannot be reset, changed, or deleted from the dashboard. Use the API server terminal (node api/src/reset-admin-cli.js).'
+      });
+      return true;
+    }
+    if (req.method === 'DELETE' && url.pathname === '/v1/api-admin/account') {
+      sendJson(res, 403, {
+        error: 'terminal_only',
+        message: 'The main API account cannot be deleted from the dashboard. Use the API server terminal.'
+      });
+      return true;
+    }
+    /* unreachable legacy block removed */
+    if (false) {
       const b = await readJson(req);
       if (!(await verifyAdminPassword(String(b.currentPassword || '')))) {
         sendJson(res, 401, { error: 'invalid_api_password', message: 'Current API password is incorrect.' });
@@ -1089,6 +1165,38 @@ function createAdminOps({
         sendJson(res, 200, { status: 'pending_24h', playerId: b.playerId, scheduledForMs: now + DELETION_GRACE_MS });
         return true;
       }
+      if (b.action === 'kick') {
+        if (typeof enqueuePlayerKick === 'function') {
+          enqueuePlayerKick(b.playerId, String(b.reason || 'You were kicked by a FutureBridge operator.').slice(0, 180));
+        }
+        await auditEvent('api_ppi_kick', 'ok', { playerId: b.playerId });
+        sendJson(res, 200, { status: 'kicked', playerId: b.playerId, message: 'Kick queued for player on their current server.' });
+        return true;
+      }
+      if (b.action === 'block_server' || b.action === 'block_full') {
+        const targetServer = b.action === 'block_full' ? '*' : String(b.serverId || '').trim();
+        if (b.action === 'block_server' && !/^[a-zA-Z0-9_-]{1,80}$/.test(targetServer)) {
+          sendJson(res, 400, { error: 'Expected valid serverId to block.' });
+          return true;
+        }
+        const reason = String(b.reason || (targetServer === '*' ? 'Blocked across all FutureBridge servers.' : `Blocked from ${targetServer}.`)).trim().slice(0, 255);
+        await pool.execute(
+          `INSERT INTO fb_ppi_blocks(block_id, player_id, server_id, reason, blocked_by) VALUES (?,?,?,?,?)
+           ON DUPLICATE KEY UPDATE reason=VALUES(reason), blocked_by=VALUES(blocked_by), created_at=CURRENT_TIMESTAMP(3)`,
+          [randomUUID(), b.playerId, targetServer, reason, admin.username]
+        );
+        if (typeof enqueuePlayerKick === 'function') enqueuePlayerKick(b.playerId, reason);
+        await auditEvent(b.action === 'block_full' ? 'api_ppi_full_block' : 'api_ppi_server_block', targetServer, { playerId: b.playerId, serverId: targetServer === '*' ? null : targetServer });
+        sendJson(res, 200, { status: 'blocked', playerId: b.playerId, serverId: targetServer, reason, message: targetServer === '*' ? 'Player fully blocked from ALL registered servers.' : `Player blocked from ${targetServer}.` });
+        return true;
+      }
+      if (b.action === 'unblock') {
+        const targetServer = String(b.serverId || '*').trim();
+        await pool.execute('DELETE FROM fb_ppi_blocks WHERE player_id=? AND server_id=?', [b.playerId, targetServer]);
+        await auditEvent('api_ppi_unblock', targetServer, { playerId: b.playerId, serverId: targetServer === '*' ? null : targetServer });
+        sendJson(res, 200, { status: 'unblocked', playerId: b.playerId, serverId: targetServer, message: targetServer === '*' ? 'Removed global Full Block.' : `Unblocked player from ${targetServer}.` });
+        return true;
+      }
       if (b.action === 'refactor_id') {
         if (rows[0].frozen || (await getFreezeMap()).PPI) {
           sendJson(res, 409, { error: 'ppi_frozen', message: 'Unfreeze PPI before refactoring ID.' });
@@ -1108,6 +1216,18 @@ function createAdminOps({
         sendJson(res, 200, { status: 'refactored', oldPlayerId: b.playerId, newPlayerId: newId, requiresRejoin: true, rejoinScope: 'player' });
         return true;
       }
+    }
+
+    // Phase 1 Updater: On-demand (6h cached) GitHub Releases check (zero background polling)
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/updates/check') {
+      const force = url.searchParams.get('force') === '1';
+      if (typeof checkForUpdates !== 'function') {
+        sendJson(res, 503, { error: 'updater_unavailable' });
+        return true;
+      }
+      const report = await checkForUpdates({ force });
+      sendJson(res, 200, report);
+      return true;
     }
 
     // API Account Profile & Preferences
@@ -1152,9 +1272,23 @@ function createAdminOps({
         return true;
       }
       const nextStatus = b.decision === 'approve' ? 'approved' : 'denied';
+      const [reqRows] = await pool.execute('SELECT desired_username, email FROM fb_operator_requests WHERE request_id=? LIMIT 1', [b.requestId]);
       await pool.execute('UPDATE fb_operator_requests SET status=?, reviewed_by=?, reviewed_at=CURRENT_TIMESTAMP(3) WHERE request_id=?', [nextStatus, admin.username, b.requestId]);
       await auditEvent('operator_request_decided', nextStatus);
+      if (reqRows[0]?.email) {
+        void sendEmail({
+          to: reqRows[0].email,
+          subject: `[FutureBridge] Operator Request ${nextStatus.toUpperCase()}`,
+          text: `Hi ${reqRows[0].desired_username},\n\nYour FutureBridge operator account request has been ${nextStatus} by ${admin.username}.`
+        });
+      }
       sendJson(res, 200, { status: nextStatus, requestId: b.requestId });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/operator-requests/clear-denied') {
+      const [del] = await pool.execute("DELETE FROM fb_operator_requests WHERE status='denied'");
+      await auditEvent('operator_requests_cleared', `denied_${del.affectedRows || 0}`);
+      sendJson(res, 200, { status: 'cleared', removedCount: Number(del.affectedRows || 0), message: `Cleared ${Number(del.affectedRows || 0)} denied request(s).` });
       return true;
     }
 
@@ -1426,6 +1560,19 @@ function createAdminOps({
         await pool.execute('UPDATE fb_pcds SET pin_hash=NULL WHERE pcd_id=?', [pcd.pcd_id]);
         await auditEvent('api_pcd_pin_reset', 'ok', { pcdId: pcd.pcd_id, playerId: pcd.player_id });
         sendJson(res, 200, { status: 'pin_reset', pcdId: pcd.pcd_id, message: 'PIN cleared. Remind the player to set a new 4-digit PIN in My Cloud.' });
+        return true;
+      }
+      if (action === 'delete_grace') {
+        const scheduledForMs = Date.now() + DELETION_GRACE_MS;
+        await pool.execute("UPDATE fb_pcds SET status='unowned_pending_delete', unowned_delete_at_ms=? WHERE pcd_id=?", [scheduledForMs, pcd.pcd_id]);
+        await auditEvent('api_pcd_delete_grace', 'pending_24h', { pcdId: pcd.pcd_id, playerId: pcd.player_id });
+        sendJson(res, 200, { status: 'pending_24h', pcdId: pcd.pcd_id, scheduledForMs, message: 'PCD scheduled for deletion in 24 hours (can be cancelled before expiry).' });
+        return true;
+      }
+      if (action === 'cancel_delete') {
+        await pool.execute("UPDATE fb_pcds SET status='active', unowned_delete_at_ms=NULL WHERE pcd_id=?", [pcd.pcd_id]);
+        await auditEvent('api_pcd_delete_cancel', 'ok', { pcdId: pcd.pcd_id, playerId: pcd.player_id });
+        sendJson(res, 200, { status: 'restored', pcdId: pcd.pcd_id, message: 'Scheduled deletion cancelled; PCD is active again.' });
         return true;
       }
       if (action === 'delete_now') {

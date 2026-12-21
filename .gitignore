@@ -6,6 +6,7 @@ minecraft/cocoa/*
 minecraft/gildma/*
 
 backups/
+vps/
 *.sql
 node_modules/
 .DS_Store

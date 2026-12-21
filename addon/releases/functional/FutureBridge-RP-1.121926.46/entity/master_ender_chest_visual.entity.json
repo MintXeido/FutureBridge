@@ -1,0 +1,28 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "futurebridge:master_ender_chest_visual",
+      "materials": {
+        "default": "entity"
+      },
+      "textures": {
+        "default": "textures/blocks/fb_master_ender_chest"
+      },
+      "geometry": {
+        "default": "geometry.entity_master_ender_chest"
+      },
+      "animations": {
+        "open": "animation.entity_master_ender_chest.open",
+        "close": "animation.entity_master_ender_chest.close",
+        "ctrl": "controller.animation.entity_master_ender_chest"
+      },
+      "scripts": {
+        "animate": ["ctrl"]
+      },
+      "render_controllers": [
+        "controller.render.default"
+      ]
+    }
+  }
+}

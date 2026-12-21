@@ -1,0 +1,74 @@
+{
+  "format_version": "1.21.40",
+  "minecraft:block": {
+    "description": {
+      "identifier": "futurebridge:master_ender_chest",
+      "menu_category": {
+        "category": "items"
+      },
+      "states": {
+        "futurebridge:open": [false, true]
+      },
+      "traits": {
+        "minecraft:placement_direction": {
+          "enabled_states": ["minecraft:cardinal_direction"],
+          "y_rotation_offset": 180
+        }
+      }
+    },
+    "components": {
+      "minecraft:collision_box": {
+        "origin": [-7, 0, -7],
+        "size": [14, 14, 14]
+      },
+      "minecraft:selection_box": {
+        "origin": [-7, 0, -7],
+        "size": [14, 14, 14]
+      },
+      "minecraft:light_emission": 10,
+      "minecraft:destructible_by_mining": {
+        "seconds_to_destroy": 25.0,
+        "item_specific_speeds": [
+          { "item": { "tags": "q.all_tags('minecraft:is_pickaxe', 'minecraft:netherite_tier')" }, "destroy_speed": 1.6 },
+          { "item": { "tags": "q.all_tags('minecraft:is_pickaxe', 'minecraft:diamond_tier')" }, "destroy_speed": 2.2 },
+          { "item": { "tags": "q.all_tags('minecraft:is_pickaxe', 'minecraft:iron_tier')" }, "destroy_speed": 3.5 },
+          { "item": { "tags": "q.all_tags('minecraft:is_pickaxe', 'minecraft:stone_tier')" }, "destroy_speed": 5.0 }
+        ]
+      },
+      "minecraft:destructible_by_explosion": {
+        "explosion_resistance": 600.0
+      },
+      "minecraft:loot": "loot_tables/blocks/master_ender_chest.json",
+      "minecraft:geometry": "geometry.fb_master_ender_chest",
+      "minecraft:material_instances": {
+        "*": {
+          "texture": "fb_master_ender_chest",
+          "render_method": "opaque"
+        }
+      },
+      "minecraft:map_color": "#1E8F6B"
+    },
+    "permutations": [
+      {
+        "condition": "q.block_state('minecraft:cardinal_direction') == 'north'",
+        "components": { "minecraft:transformation": { "rotation": [0, 0, 0] } }
+      },
+      {
+        "condition": "q.block_state('minecraft:cardinal_direction') == 'south'",
+        "components": { "minecraft:transformation": { "rotation": [0, 180, 0] } }
+      },
+      {
+        "condition": "q.block_state('minecraft:cardinal_direction') == 'west'",
+        "components": { "minecraft:transformation": { "rotation": [0, 90, 0] } }
+      },
+      {
+        "condition": "q.block_state('minecraft:cardinal_direction') == 'east'",
+        "components": { "minecraft:transformation": { "rotation": [0, -90, 0] } }
+      },
+      {
+        "condition": "q.block_state('futurebridge:open') == true",
+        "components": { "minecraft:geometry": "geometry.fb_invisible" }
+      }
+    ]
+  }
+}

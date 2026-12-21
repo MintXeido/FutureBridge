@@ -1,0 +1,27 @@
+{
+  "format_version": "1.20.10",
+  "minecraft:recipe_shaped": {
+    "description": {
+      "identifier": "futurebridge:master_ender_chest_recipe"
+    },
+    "tags": ["crafting_table"],
+    "pattern": [
+      "ADA",
+      "CEC",
+      "ADA"
+    ],
+    "key": {
+      "A": { "item": "minecraft:amethyst_shard" },
+      "D": { "item": "minecraft:diamond" },
+      "C": { "item": "minecraft:crying_obsidian" },
+      "E": { "item": "minecraft:ender_chest" }
+    },
+    "unlock": [
+      { "item": "minecraft:ender_chest" }
+    ],
+    "result": {
+      "item": "futurebridge:master_ender_chest",
+      "count": 1
+    }
+  }
+}

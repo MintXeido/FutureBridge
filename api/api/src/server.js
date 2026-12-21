@@ -27,8 +27,11 @@ const {
   stripRawPlayerName
 } = require('./identity');
 const { createAdminOps } = require('./admin-ops');
+const { checkForUpdates, getCachedUpdateSummary } = require('./updater');
+const { isSmtpConfigured, sendEmail } = require('./mailer');
 
-const API_VERSION = '0.9.8';
+const API_VERSION = '0.9.14';
+const MASTER_ENDER_CHEST_ENABLED = false;
 const MAX_CHAT_RING = 150;
 const CHAT_TTL_MS = 2 * 60 * 1000;
 const PENDING_KICK_TTL_MS = 5 * 60 * 1000;
@@ -490,6 +493,17 @@ const schema = [
   reviewed_at TIMESTAMP(3) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   KEY idx_op_req_status(status, created_at)
+) ENGINE=InnoDB`,
+`CREATE TABLE IF NOT EXISTS fb_ppi_blocks (
+  block_id CHAR(36) PRIMARY KEY,
+  player_id CHAR(36) NOT NULL,
+  server_id VARCHAR(80) NOT NULL,
+  reason VARCHAR(255) NULL,
+  blocked_by VARCHAR(64) NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_ppi_block(player_id, server_id),
+  KEY idx_ppi_block_srv(server_id),
+  CONSTRAINT fk_ppi_block_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id) ON DELETE CASCADE
 ) ENGINE=InnoDB`
 ];
 
@@ -650,6 +664,15 @@ async function initDb() {
   if (String(chestColMap097.get('player_id')?.Null || '').toUpperCase() === 'NO') {
     await pool.query('ALTER TABLE fb_pcd_chest MODIFY COLUMN player_id CHAR(36) NULL');
   }
+
+  // Extend fb_super_ender_chest with distributed lease lock columns for dupe-safe drag-and-drop proxy entity sync.
+  const [secCols0911] = await pool.query('SHOW COLUMNS FROM fb_super_ender_chest');
+  const secNames0911 = new Set(secCols0911.map(c => c.Field));
+  if (!secNames0911.has('lock_server_id')) await pool.query('ALTER TABLE fb_super_ender_chest ADD COLUMN lock_server_id VARCHAR(80) NULL AFTER revision');
+  if (!secNames0911.has('lock_token')) await pool.query('ALTER TABLE fb_super_ender_chest ADD COLUMN lock_token CHAR(36) NULL AFTER lock_server_id');
+  if (!secNames0911.has('lock_expires_ms')) await pool.query('ALTER TABLE fb_super_ender_chest ADD COLUMN lock_expires_ms BIGINT NULL AFTER lock_token');
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0911-mec-lease-and-entity-rollback')");
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0912-ppi-blocks-and-live-freeze')");
 
   // Extend fb_api_admin with profile/preference metadata columns for the redesigned API Account tab.
   const [admCols097] = await pool.query('SHOW COLUMNS FROM fb_api_admin');
@@ -1173,6 +1196,36 @@ async function getPlayerFreezeStatus(playerId, conn = pool) {
     frozen: ppiFrozen || pcdFrozen || !!gFreezes.PPI || !!gFreezes.PCD
   };
 }
+async function getFrozenPlayerIds(conn = pool) {
+  const gFreezes = await adminOps.getFreezeMap(conn);
+  if (gFreezes.PPI || gFreezes.PCD) {
+    const [all] = await conn.query("SELECT player_id FROM fb_ppi WHERE status<>'deleted'");
+    return all.map(r => r.player_id);
+  }
+  const set = new Set();
+  const [ppiF] = await conn.query('SELECT player_id FROM fb_ppi WHERE frozen=1');
+  for (const r of ppiF) set.add(r.player_id);
+  const [pcdOwners] = await conn.query('SELECT player_id FROM fb_pcds WHERE frozen=1 AND player_id IS NOT NULL');
+  for (const r of pcdOwners) set.add(r.player_id);
+  const [pcdMems] = await conn.query("SELECT m.player_id FROM fb_pcd_members m JOIN fb_pcds p ON p.pcd_id=m.pcd_id WHERE p.frozen=1 AND m.status='active'");
+  for (const r of pcdMems) set.add(r.player_id);
+  return [...set];
+}
+async function getPlayerBlockForServer(playerId, serverId, conn = pool) {
+  if (!playerId) return null;
+  const [rows] = await conn.execute(
+    "SELECT server_id AS serverId, reason FROM fb_ppi_blocks WHERE player_id=? AND server_id IN (?, '*') ORDER BY (server_id='*') DESC LIMIT 1",
+    [playerId, serverId || '']
+  );
+  return rows[0] || null;
+}
+async function getBlockedPlayersForServer(serverId, conn = pool) {
+  const [rows] = await conn.execute(
+    "SELECT player_id AS playerId, server_id AS scope, reason FROM fb_ppi_blocks WHERE server_id IN (?, '*')",
+    [serverId || '']
+  );
+  return rows;
+}
 async function getPortalsEnabled(conn = pool) {
   return (await getSetting('portals_enabled', true, conn)) !== false;
 }
@@ -1515,7 +1568,8 @@ async function handler(req, res) {
     const statuses = documents.map(d => ({ ...d, mandatory: !!d.mandatory, accepted: acceptedSet.has(`${d.documentKey}\u0000${d.version}`) }));
     const mandatory = statuses.find(d => d.mandatory);
     const freezeStatus = playerId ? await getPlayerFreezeStatus(playerId) : { ppiFrozen: false, pcdFrozen: false, frozen: false };
-    return sendJson(res, 200, { playerId: playerId || null, mandatoryConsent: !!playerId && !!mandatory && mandatory.accepted, requiredDocument: mandatory ? { documentKey: mandatory.documentKey, version: mandatory.version, title: mandatory.title } : null, documents: statuses, history: accepted, freezeStatus });
+    const blockInfo = playerId ? await getPlayerBlockForServer(playerId, loaded.session.server_id) : null;
+    return sendJson(res, 200, { playerId: playerId || null, mandatoryConsent: !!playerId && !!mandatory && mandatory.accepted, requiredDocument: mandatory ? { documentKey: mandatory.documentKey, version: mandatory.version, title: mandatory.title } : null, documents: statuses, history: accepted, freezeStatus, blockInfo });
   }
   if (req.method === 'POST' && url.pathname === '/v1/consent/accept') {
     try {
@@ -2721,7 +2775,7 @@ async function handler(req, res) {
       } else {
         await pool.execute("UPDATE fb_presence SET state='inactive', current_server_id=NULL, last_left_at=CURRENT_TIMESTAMP(3), last_seen_at=CURRENT_TIMESTAMP(3) WHERE player_id=? AND current_server_id=?", [playerId, b.serverId]);
       }
-      return sendJson(res, 200, { ...(await getPresence(playerId)), freezeStatus: await getPlayerFreezeStatus(playerId) });
+      return sendJson(res, 200, { ...(await getPresence(playerId)), freezeStatus: await getPlayerFreezeStatus(playerId), blockInfo: await getPlayerBlockForServer(playerId, b.serverId) });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   const presenceMatch = url.pathname.match(/^\/v1\/presence\/([a-f0-9-]{36})$/i);
@@ -2858,70 +2912,141 @@ async function handler(req, res) {
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
-  // Master Ender Chest (global, automatic per player — zero account setup required; keeps legacy alias)
-  const secMatch = url.pathname.match(/^\/v1\/(?:master|super)-ender-chest\/([a-f0-9-]{36})$/i);
+  // Master Ender Chest (temporarily disabled for Open Beta; DB table preserved for post-Beta re-enable)
+  const secMatch = url.pathname.match(/^\/v1\/(?:master|super)-ender-chest\/([a-f0-9-]{36})(?:\/(open|close))?$/i);
   if (secMatch) {
+    if (!MASTER_ENDER_CHEST_ENABLED) {
+      return sendJson(res, 403, { error: 'master_ender_chest_disabled', message: 'Master Ender Chest is temporarily disabled for Open Beta.' });
+    }
     const caller = await authorizeAnySpiServer(req);
     if (!caller) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     const playerId = await resolvePlayerKey(secMatch[1]);
-    if (!playerId) return sendJson(res, 404, { error: 'player_not_found' });
-    if (req.method === 'GET') {
-      const [rows] = await pool.execute('SELECT items_json, revision, updated_at FROM fb_super_ender_chest WHERE player_id=? LIMIT 1', [playerId]);
-      const items = rows.length ? (typeof rows[0].items_json === 'string' ? JSON.parse(rows[0].items_json || '[]') : (rows[0].items_json || [])) : [];
-      return sendJson(res, 200, { playerId, items: Array.isArray(items) ? items : [], revision: rows.length ? Number(rows[0].revision) : 0 });
+    const subAction = secMatch[2] || '';
+    if (!playerId) return sendJson(res, 404, { error: 'ppi_required', message: 'An active PPI is required to use the Master Ender Chest.' });
+    if (!(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
+    const parseSecItems = (raw) => {
+      if (!raw) return [];
+      const arr = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
+      return Array.isArray(arr) ? arr : [];
+    };
+    const sanitizeSecItems = (arr) => arr.slice(0, 54).map(it => stripRawPlayerName(it)).filter(it => it && typeof it.typeId === 'string' && Number.isInteger(it.amount) && it.amount >= 1 && it.amount <= 64);
+    const LEASE_MS = 45 * 1000;
+
+    if (req.method === 'GET' && !subAction) {
+      const [rows] = await pool.execute('SELECT items_json, revision, lock_server_id, lock_expires_ms FROM fb_super_ender_chest WHERE player_id=? LIMIT 1', [playerId]);
+      const items = rows.length ? parseSecItems(rows[0].items_json) : [];
+      const locked = !!(rows[0]?.lock_expires_ms && Number(rows[0].lock_expires_ms) > Date.now());
+      return sendJson(res, 200, { playerId, items, revision: rows.length ? Number(rows[0].revision) : 0, locked, lockServerId: locked ? rows[0].lock_server_id : null });
     }
-    if (req.method === 'PUT') {
-      const b = await readJson(req);
-      if (!Array.isArray(b.items)) return sendJson(res, 400, { error: 'Expected items array' });
-      if (b.items.length > 54) return sendJson(res, 400, { error: 'Super Ender Chest holds up to 54 stacks' });
-      const cleaned = b.items.slice(0, 54).map(it => stripRawPlayerName(it)).filter(it => it && typeof it.typeId === 'string' && Number.isInteger(it.amount) && it.amount >= 1 && it.amount <= 64);
+    if (req.method === 'POST' && subAction === 'open') {
       const freeze = await getPlayerFreezeStatus(playerId);
       if (freeze.frozen) return sendJson(res, 423, { error: 'account_frozen', message: 'Your profile or cloud is frozen.' });
+      const now = Date.now();
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.execute('INSERT IGNORE INTO fb_super_ender_chest(player_id, items_json, revision) VALUES (?, \'[]\', 0)', [playerId]);
+        const [rows] = await conn.execute('SELECT items_json, revision, lock_server_id, lock_token, lock_expires_ms FROM fb_super_ender_chest WHERE player_id=? FOR UPDATE', [playerId]);
+        const row = rows[0];
+        if (row.lock_token && Number(row.lock_expires_ms) > now && row.lock_server_id && row.lock_server_id !== caller.serverId) {
+          await conn.rollback();
+          return sendJson(res, 409, { error: 'chest_locked_elsewhere', message: `Your Master Ender Chest is currently open on ${row.lock_server_id}.` });
+        }
+        const lockToken = randomUUID();
+        const expiresAt = now + LEASE_MS;
+        await conn.execute('UPDATE fb_super_ender_chest SET lock_server_id=?, lock_token=?, lock_expires_ms=? WHERE player_id=?', [caller.serverId || 'unknown', lockToken, expiresAt, playerId]);
+        await conn.commit();
+        return sendJson(res, 200, { status: 'opened', playerId, items: parseSecItems(row.items_json), revision: Number(row.revision || 0), lockToken, expiresAt });
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+    }
+    if (req.method === 'PUT' && !subAction) {
+      const b = await readJson(req);
+      if (!Array.isArray(b.items)) return sendJson(res, 400, { error: 'Expected items array' });
+      if (b.items.length > 54) return sendJson(res, 400, { error: 'Master Ender Chest holds up to 54 stacks' });
+      const freeze = await getPlayerFreezeStatus(playerId);
+      if (freeze.frozen) return sendJson(res, 423, { error: 'account_frozen', message: 'Your profile or cloud is frozen.' });
+      const cleaned = sanitizeSecItems(b.items);
+      const now = Date.now();
+      const [rows] = await pool.execute('SELECT lock_token, lock_expires_ms FROM fb_super_ender_chest WHERE player_id=? LIMIT 1', [playerId]);
+      if (rows.length && rows[0].lock_token && Number(rows[0].lock_expires_ms) > now && b.lockToken && rows[0].lock_token !== b.lockToken) {
+        return sendJson(res, 409, { error: 'lock_mismatch', message: 'Chest lease expired or owned by another session.' });
+      }
+      const nextExp = b.lockToken ? now + LEASE_MS : null;
       await pool.execute(
-        `INSERT INTO fb_super_ender_chest(player_id, items_json, revision) VALUES (?,?,1)
-         ON DUPLICATE KEY UPDATE items_json=VALUES(items_json), revision=revision+1`,
-        [playerId, JSON.stringify(cleaned)]
+        `INSERT INTO fb_super_ender_chest(player_id, items_json, revision, lock_server_id, lock_token, lock_expires_ms) VALUES (?,?,1,?,?,?)
+         ON DUPLICATE KEY UPDATE items_json=VALUES(items_json), revision=revision+1, lock_expires_ms=COALESCE(VALUES(lock_expires_ms), lock_expires_ms)`,
+        [playerId, JSON.stringify(cleaned), caller.serverId || 'unknown', b.lockToken || null, nextExp]
       );
       const [after] = await pool.execute('SELECT revision FROM fb_super_ender_chest WHERE player_id=? LIMIT 1', [playerId]);
       return sendJson(res, 200, { status: 'saved', playerId, count: cleaned.length, revision: Number(after[0]?.revision || 1) });
     }
+    if (req.method === 'POST' && subAction === 'close') {
+      const b = await readJson(req).catch(() => ({}));
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const [rows] = await conn.execute('SELECT lock_token FROM fb_super_ender_chest WHERE player_id=? FOR UPDATE', [playerId]);
+        if (rows.length && rows[0].lock_token && b.lockToken && rows[0].lock_token !== b.lockToken) {
+          await conn.rollback();
+          return sendJson(res, 409, { error: 'lock_mismatch' });
+        }
+        if (Array.isArray(b.items)) {
+          const cleaned = sanitizeSecItems(b.items);
+          await conn.execute('UPDATE fb_super_ender_chest SET items_json=?, revision=revision+1, lock_server_id=NULL, lock_token=NULL, lock_expires_ms=NULL WHERE player_id=?', [JSON.stringify(cleaned), playerId]);
+        } else {
+          await conn.execute('UPDATE fb_super_ender_chest SET lock_server_id=NULL, lock_token=NULL, lock_expires_ms=NULL WHERE player_id=?', [playerId]);
+        }
+        await conn.commit();
+        return sendJson(res, 200, { status: 'closed', playerId });
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+    }
   }
 
-  // Cross-Entity Transportation (tamed pets, companions & nearby entities moving with player)
+  // Cross-Entity Transportation disabled for Open Beta (players-only transfers).
   if (req.method === 'POST' && url.pathname === '/v1/entities/queue') {
     const caller = await authorizeAnySpiServer(req);
     if (!caller) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-    const b = await readJson(req);
-    if (!validUuid(b.ownerPlayerId) || !validId(b.targetServerId, 80) || !Array.isArray(b.entities)) {
-      return sendJson(res, 400, { error: 'Expected ownerPlayerId, targetServerId, and entities array' });
-    }
-    const expiresAtMs = Date.now() + 10 * 60 * 1000;
-    const queuedIds = [];
-    for (const ent of b.entities.slice(0, 8)) {
-      if (!ent || typeof ent.typeId !== 'string' || !ent.typeId.includes(':')) continue;
-      const tid = randomUUID();
-      await pool.execute(
-        'INSERT INTO fb_entity_transfers(transfer_id, owner_player_id, source_server_id, target_server_id, entity_json, status, expires_at_ms) VALUES (?,?,?,?,?,\'pending\',?)',
-        [tid, b.ownerPlayerId, caller.serverId || 'unknown', b.targetServerId, JSON.stringify(ent), expiresAtMs]
-      );
-      queuedIds.push(tid);
-    }
-    await pool.execute('DELETE FROM fb_entity_transfers WHERE expires_at_ms < ?', [Date.now()]);
-    return sendJson(res, 201, { status: 'queued', count: queuedIds.length, transferIds: queuedIds, expiresAtMs });
+    return sendJson(res, 403, { error: 'entity_transfer_disabled', message: 'Companion and entity teleportation is disabled for Open Beta.' });
   }
   if (req.method === 'GET' && url.pathname === '/v1/entities/pending') {
     const caller = await authorizeAnySpiServer(req);
     if (!caller) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     const ownerPlayerId = url.searchParams.get('ownerPlayerId');
     const targetServerId = url.searchParams.get('serverId') || caller.serverId;
+    const anyServer = url.searchParams.get('anyServer') === '1';
     if (!validUuid(ownerPlayerId)) return sendJson(res, 400, { error: 'Expected ownerPlayerId' });
-    const [rows] = await pool.execute(
-      "SELECT transfer_id AS transferId, source_server_id AS sourceServerId, entity_json AS entity FROM fb_entity_transfers WHERE owner_player_id=? AND target_server_id=? AND status='pending' AND expires_at_ms>? ORDER BY created_at ASC LIMIT 8",
-      [ownerPlayerId, targetServerId, Date.now()]
-    );
+    const [rows] = anyServer
+      ? await pool.execute(
+          "SELECT transfer_id AS transferId, source_server_id AS sourceServerId, target_server_id AS targetServerId, entity_json AS entity FROM fb_entity_transfers WHERE owner_player_id=? AND status='pending' AND expires_at_ms>? ORDER BY created_at ASC LIMIT 12",
+          [ownerPlayerId, Date.now()]
+        )
+      : await pool.execute(
+          "SELECT transfer_id AS transferId, source_server_id AS sourceServerId, target_server_id AS targetServerId, entity_json AS entity FROM fb_entity_transfers WHERE owner_player_id=? AND target_server_id=? AND status='pending' AND expires_at_ms>? ORDER BY created_at ASC LIMIT 12",
+          [ownerPlayerId, targetServerId, Date.now()]
+        );
     return sendJson(res, 200, {
-      entities: rows.map(r => ({ transferId: r.transferId, sourceServerId: r.sourceServerId, entity: typeof r.entity === 'string' ? JSON.parse(r.entity) : r.entity }))
+      entities: rows.map(r => ({ transferId: r.transferId, sourceServerId: r.sourceServerId, targetServerId: r.targetServerId, entity: typeof r.entity === 'string' ? JSON.parse(r.entity) : r.entity }))
     });
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/entities/rollback') {
+    const caller = await authorizeAnySpiServer(req);
+    if (!caller) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+    const b = await readJson(req);
+    if (!validUuid(b.ownerPlayerId)) return sendJson(res, 400, { error: 'Expected ownerPlayerId' });
+    const sourceServer = typeof b.sourceServerId === 'string' && b.sourceServerId.trim() ? b.sourceServerId.trim() : caller.serverId;
+    const [rows] = await pool.execute(
+      "SELECT transfer_id AS transferId, entity_json AS entity FROM fb_entity_transfers WHERE owner_player_id=? AND source_server_id=? AND status='pending' AND expires_at_ms>? ORDER BY created_at ASC LIMIT 12",
+      [b.ownerPlayerId, sourceServer, Date.now()]
+    );
+    const rolled = [];
+    for (const r of rows) {
+      const [upd] = await pool.execute("UPDATE fb_entity_transfers SET status='claimed' WHERE transfer_id=? AND status='pending'", [r.transferId]);
+      if (upd.affectedRows) {
+        rolled.push({ transferId: r.transferId, entity: typeof r.entity === 'string' ? JSON.parse(r.entity) : r.entity });
+        await pool.execute('DELETE FROM fb_entity_transfers WHERE transfer_id=?', [r.transferId]);
+      }
+    }
+    return sendJson(res, 200, { status: 'rolled_back', count: rolled.length, entities: rolled });
   }
   if (req.method === 'POST' && url.pathname === '/v1/entities/claim') {
     const caller = await authorizeAnySpiServer(req);
@@ -3037,7 +3162,9 @@ async function handler(req, res) {
       portalsEnabled: await getPortalsEnabled(),
       worldSync: await getWorldSyncConfig(),
       homeServer: await getHomeServer(),
-      pendingKicks: getPendingKicksForServer(serverId)
+      pendingKicks: getPendingKicksForServer(serverId),
+      frozenPlayerIds: await getFrozenPlayerIds(),
+      blockedPlayers: await getBlockedPlayersForServer(serverId)
     });
   }
   if (spiServerMatch && req.method === 'GET' && !spiServerMatch[2]) {
@@ -3214,7 +3341,12 @@ const adminOps = createAdminOps({
   getServerAllowlist, setServerAllowlist: v => setSetting('server_allowlist', v),
   getServerBlocklist, setServerBlocklist: v => setSetting('server_blocklist', v),
   getPanicMode, setPanicMode: async v => { await setSetting('panic_mode', !!v); await auditEvent(v ? 'panic_enabled' : 'panic_disabled', 'admin'); return !!v; },
-  getLockdownMode, setLockdownMode, revokeServerAccess, enqueuePlayerKick
+  getLockdownMode, setLockdownMode, revokeServerAccess, enqueuePlayerKick,
+  apiVersion: API_VERSION,
+  checkForUpdates: (opts) => checkForUpdates(API_VERSION, opts),
+  getCachedUpdateSummary,
+  isSmtpConfigured,
+  sendEmail
 });
 
 if (!USERNAME_HASH_KEY) {

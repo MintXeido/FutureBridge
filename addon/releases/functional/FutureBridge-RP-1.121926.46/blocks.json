@@ -1,0 +1,9 @@
+{
+  "format_version": [1, 1, 0],
+  "futurebridge:portal_cyan": { "sound": "glass", "textures": "fb_portal_cyan" },
+  "futurebridge:portal_emerald": { "sound": "glass", "textures": "fb_portal_emerald" },
+  "futurebridge:portal_amber": { "sound": "glass", "textures": "fb_portal_amber" },
+  "futurebridge:portal_rose": { "sound": "glass", "textures": "fb_portal_rose" },
+  "futurebridge:portal_violet": { "sound": "glass", "textures": "fb_portal_violet" },
+  "futurebridge:portal_azure": { "sound": "glass", "textures": "fb_portal_azure" }
+}
