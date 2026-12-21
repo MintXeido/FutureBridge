@@ -1,5 +1,10 @@
 # FutureBridge
 
+> [!WARNING]
+> **Pre-Release Notice — Not Ready for Production**
+>
+> FutureBridge is currently under active development and **is not yet ready for production use**. Features may be unstable or change without notice, and the project **still requires further security hardening, audits, and revisions** before being deployed on live public servers. Use only in isolated testing environments with regular backups.
+
 FutureBridge is a Minecraft Bedrock cross-server player identity, consent, Player Cloud Data (PCD), and portal synchronization system connecting multiple Bedrock Dedicated Servers (currently **CocoaSMP** and **Gildma**).
 
 It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-256 username lookup digests — **never Minecraft XUIDs** and **never raw Minecraft usernames in the database**.
@@ -8,10 +13,10 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.9.2` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.2.zip`](releases/FutureBridge-API-0.9.2.zip)) |
-| **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
-| **Behavior Pack** | `1.121926.46` | Manifest `1.0.38`, `@minecraft/server` `2.11.0` ([`addon/releases/functional/FutureBridge-Addon-1.121926.46/`](addon/releases/functional/FutureBridge-Addon-1.121926.46/)) |
-| **Resource Pack** | `1.121926.34` | Manifest `1.0.3`, flat portals, fixed top-right `"Syncing..."` dot + 29 Bedrock locales ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
+| **API** | `0.9.8` | Node.js 22 + MariaDB ([`api/`](api/), [`releases/FutureBridge-API-0.9.8.zip`](releases/FutureBridge-API-0.9.8.zip)) |
+| **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; redesigned dark UI with `/setup`, `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
+| **Behavior Pack** | `1.121926.53` | Manifest `1.0.45`, `@minecraft/server` `2.13.0-beta` ([`addon/releases/functional/FutureBridge-Addon-1.121926.53/`](addon/releases/functional/FutureBridge-Addon-1.121926.53/)) |
+| **Resource Pack** | `1.121926.40` | Manifest `1.0.9`, flat portals, Master Ender Chest, sync/error HUD + 29 Bedrock locales ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
 
 ---
 
