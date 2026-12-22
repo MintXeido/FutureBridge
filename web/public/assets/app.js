@@ -1,6 +1,26 @@
 (() => {
   'use strict';
 
+  // Mobile sidebar drawer toggle
+  const menuBtn = document.getElementById('fb-mobile-menu');
+  const backdrop = document.getElementById('fb-sidebar-backdrop');
+  const closeNav = () => document.body.classList.remove('nav-open');
+  menuBtn?.addEventListener('click', () => document.body.classList.toggle('nav-open'));
+  backdrop?.addEventListener('click', closeNav);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNav(); });
+
+  // Setup wizard architecture selector (Communal vs Individual)
+  const archRadios = document.querySelectorAll('input[name="architecture_mode"]');
+  const archDbFields = document.getElementById('arch-individual-fields');
+  if (archRadios.length && archDbFields) {
+    const syncArch = () => {
+      const checked = document.querySelector('input[name="architecture_mode"]:checked');
+      archDbFields.hidden = !(checked instanceof HTMLInputElement && checked.value === 'individual');
+    };
+    archRadios.forEach((r) => r.addEventListener('change', syncArch));
+    syncArch();
+  }
+
   // Confirm destructive actions
   document.addEventListener('submit', (e) => {
     const form = e.target;
@@ -77,6 +97,32 @@
     const btnPrev = document.getElementById('setup-prev');
     const btnNext = document.getElementById('setup-next');
     const btnFinish = document.getElementById('setup-finish');
+    const inlineErr = document.getElementById('setup-inline-err');
+
+    const showErr = (msg) => {
+      if (!inlineErr) return;
+      inlineErr.textContent = msg;
+      inlineErr.hidden = !msg;
+    };
+
+    const validateAccountStep = () => {
+      const userEl = wizard.querySelector('input[name="username"]');
+      const pwEl = wizard.querySelector('input[name="password"]');
+      const emailEl = wizard.querySelector('input[name="email"]');
+      const username = userEl instanceof HTMLInputElement ? userEl.value.trim() : '';
+      const pw = pwEl instanceof HTMLInputElement ? pwEl.value : '';
+      const email = emailEl instanceof HTMLInputElement ? emailEl.value.trim() : '';
+      if (!/^[A-Za-z0-9_.-]{3,64}$/.test(username)) {
+        return 'Username must be 3–64 characters using letters, numbers, underscores, dots, or hyphens.';
+      }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return 'Please enter a valid email address (or leave Email blank).';
+      }
+      if (pw.length > 0 && (pw.length < 8 || pw.length > 128)) {
+        return 'Password must be 8–128 characters (or leave blank to auto-generate).';
+      }
+      return '';
+    };
 
     const render = () => {
       panes.forEach((p) => { p.classList.toggle('active', Number(p.getAttribute('data-step')) === step); });
@@ -86,18 +132,36 @@
         it.classList.toggle('done', s < step);
       });
       if (label) label.textContent = `Step ${step} of ${total}`;
-      if (btnPrev) btnPrev.style.visibility = step === 1 ? 'hidden' : 'visible';
-      if (btnNext) btnNext.style.display = step < total ? 'inline-flex' : 'none';
-      if (btnFinish) btnFinish.style.display = step === total ? 'inline-flex' : 'none';
+      if (btnPrev) btnPrev.classList.toggle('is-invisible', step === 1);
+      if (btnNext) btnNext.hidden = step >= total;
+      if (btnFinish) btnFinish.hidden = step < total;
     };
 
-    btnPrev?.addEventListener('click', () => { if (step > 1) { step--; render(); } });
-    btnNext?.addEventListener('click', () => { if (step < total) { step++; render(); } });
+    btnPrev?.addEventListener('click', () => { showErr(''); if (step > 1) { step--; render(); } });
+    btnNext?.addEventListener('click', () => {
+      if (step === 5) {
+        const err = validateAccountStep();
+        if (err) { showErr(err); return; }
+      }
+      showErr('');
+      if (step < total) { step++; render(); }
+    });
     items.forEach((it) => {
       it.addEventListener('click', () => {
         const s = Number(it.getAttribute('data-step'));
-        if (s >= 1 && s <= total) { step = s; render(); }
+        if (s >= 1 && s <= total) { showErr(''); step = s; render(); }
       });
+    });
+    wizard.addEventListener('submit', (e) => {
+      const err = validateAccountStep();
+      if (err) {
+        e.preventDefault();
+        step = 5;
+        render();
+        showErr(err);
+      } else {
+        showErr('');
+      }
     });
     render();
   }

@@ -8,23 +8,32 @@
  */
 const mysql = require('mysql2/promise');
 const { sha256, hashSecret, generateApiKey, generateAdminPassword } = require('./identity');
+const { readArchitectureState, clearArchitectureState } = require('./db');
 
 async function main() {
   const args = process.argv.slice(2);
+  const arch = readArchitectureState();
+  const stenDb = process.env.DB_STEN_NAME || arch?.stenDatabase || process.env.MARIADB_DATABASE || process.env.DB_NAME || 'futurebridge';
   const pool = mysql.createPool({
-    host: process.env.MARIADB_HOST || '127.0.0.1',
-    port: Number(process.env.MARIADB_PORT || 3306),
-    user: process.env.MARIADB_USER,
-    password: process.env.MARIADB_PASSWORD,
-    database: process.env.MARIADB_DATABASE,
+    host: process.env.MARIADB_HOST || process.env.DB_HOST || '127.0.0.1',
+    port: Number(process.env.MARIADB_PORT || process.env.DB_PORT || 3306),
+    user: process.env.MARIADB_USER || process.env.DB_USER,
+    password: process.env.MARIADB_PASSWORD || process.env.DB_PASSWORD,
+    database: stenDb,
     connectionLimit: 1
   });
 
   try {
-    if (args[0] === '--clear') {
+    if (args[0] === '--clear' || args[0] === '--unlock-architecture') {
       await pool.query('DELETE FROM fb_api_admin');
       await pool.query('DELETE FROM fb_api_sessions');
-      console.log('Cleared fb_api_admin and active sessions. Next in-game My API access will show the Register form.');
+      if (args[0] === '--unlock-architecture') {
+        await pool.query("DELETE FROM fb_settings WHERE setting_key='architecture_mode'");
+        clearArchitectureState();
+        console.log('Cleared fb_api_admin, sessions, and architecture lock. Next /setup lets you choose Communal or Individual.');
+        return;
+      }
+      console.log('Cleared fb_api_admin and active sessions. Next /setup or My API access will show registration.');
       return;
     }
 

@@ -13,14 +13,28 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
-| **API** | `0.9.14` | Node.js 22 + MariaDB + GitHub Releases update checker + SMTP notifier; Master Ender Chest temporarily disabled for Open Beta ([`api/`](api/), [`releases/FutureBridge-API-0.9.14.zip`](releases/FutureBridge-API-0.9.14.zip)) |
-| **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; redesigned dark UI with `/setup`, `/login`, `/register`, `/dashboard` ([`web/`](web/)) |
-| **Behavior Pack** | `1.121926.61` | Manifest `1.0.53`, `@minecraft/server` `2.13.0-beta`, players-only transfers; Master Ender Chest temporarily disabled (recipe removed, hidden from menu) ([`addon/releases/functional/FutureBridge-Addon-1.121926.61/`](addon/releases/functional/FutureBridge-Addon-1.121926.61/)) |
-| **Resource Pack** | `1.121926.47` | Manifest `1.0.16`, flat portals, sync/error HUD + 29 locales; Master Ender Chest assets retained for post-Beta ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
+| **API** | `0.9.18` | Node.js 22 + MariaDB, **Communal vs Individual (`PEN` + `STEN`)** dual-DB router locked at `/setup`, rate-limited SPI/admin endpoints, S-to-A & A-to-S SPI setup, `spi-cli.js` ([`api/`](api/), [`releases/FutureBridge-API-0.9.18.zip`](releases/FutureBridge-API-0.9.18.zip)) |
+| **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; **mobile-responsive drawer UI**, `/setup` Communal/Individual selector, **Database → Architecture & `/db`** (DBeaver SSH-tunnel guide + optional Adminer `--profile db-console`), hardened redirects ([`web/`](web/)) |
+| **Behavior Pack** | `1.121926.64` | Manifest `1.0.56`, `@minecraft/server` `2.13.0-beta`, redesigned 2-mode `/futurebridge:setup` (**S-to-A Setup** w/ auto-poll & **A-to-S Setup** token-only), players-only transfers ([`addon/releases/functional/FutureBridge-Addon-1.121926.64/`](addon/releases/functional/FutureBridge-Addon-1.121926.64/)) |
+| **Resource Pack** | `1.121926.48` | Manifest `1.0.17`, flat portals, sync/error HUD + 29 locales (`+12` new keys, `en_US`/`es_ES`/`es_MX` complete) ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
 
 ---
 
 ## Key Features
+
+### PEN / STEN Database Architecture (`0.9.18`)
+FutureBridge supports two database layouts chosen during **API `/setup`** (locked permanently afterward unless unlocked via **Factory Reset** with architecture unlock or `node api/src/reset-admin-cli.js --unlock-architecture`):
+- **Communal (default):** Single MariaDB database containing both **PEN** and **STEN** tables. Simplest and lowest-RAM option.
+- **Individual (dual-DB):** Strictly two separate MariaDB databases with **zero cross-database foreign keys**:
+  - **PEN (`futurebridge_pen`, 19 tables):** `fb_ppi`, `fb_identities`, `fb_pcds`, `fb_pcd_members`, `fb_pcd_chest`, `fb_pcd_ops`, `fb_pcd_cooldowns`, `fb_pcd_mgmt_requests`, `fb_presence`, `fb_consent_docs`, `fb_consents`, `fb_onboarding`, `fb_deletion_requests`, `fb_export_tokens`, `fb_state_snapshots`, `fb_server_state`, `fb_ppi_blocks`, `fb_super_ender_chest`, `fb_entity_transfers`.
+  - **STEN (`futurebridge_sten`, 13 tables):** `fb_sten_servers`, `fb_spi_requests`, `fb_portals`, `fb_portal_arrivals`, `fb_api_admin`, `fb_api_sessions`, `fb_operator_requests`, `fb_audit_log`, `fb_settings`, `fb_freeze_state`, `fb_rate_limits`, `fb_migrations`.
+
+### Database Access (DBeaver & Optional `/db` Console)
+- **Recommended (DBeaver):** Keep MariaDB bound to `127.0.0.1:3306` and connect over an SSH tunnel: `ssh -L 3307:127.0.0.1:3306 <user>@<vps-host>`.
+- **Optional web console (`<api_url>/db`):** Disabled by default (`FB_DB_ADMINER_ENABLED=false`). To enable Adminer behind HTTPS/Caddy basic auth:
+  ```bash
+  FB_DB_ADMINER_ENABLED=true docker compose --profile web --profile db-console up -d
+  ```
 
 ### Privacy & Identity (No XUID)
 - Opaque UUID-based FutureBridge Player IDs (`fb_ppi`) shared across enrolled servers.

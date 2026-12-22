@@ -42,6 +42,9 @@ services:
       DB_HOST: futurebridge-mariadb
       DB_PORT: 3306
       DB_NAME: ${MARIADB_DATABASE:-futurebridge}
+      DB_PEN_NAME: ${DB_PEN_NAME:-}
+      DB_STEN_NAME: ${DB_STEN_NAME:-}
+      FB_DB_MODE: ${FB_DB_MODE:-}
       DB_USER: ${MARIADB_USER:-futurebridge}
       DB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in the root .env}
       IDENTITY_BRIDGE_TOKEN: ${IDENTITY_BRIDGE_TOKEN:?Set IDENTITY_BRIDGE_TOKEN in the root .env}
@@ -53,6 +56,8 @@ services:
       SPI_ENROLLMENT_TOKEN: ${SPI_ENROLLMENT_TOKEN:-}
       LEGACY_DATA_FILE: /data/snapshots.json
       FB_WEB_DASHBOARD_URL: http://futurebridge-web:80
+      FB_DB_ADMINER_ENABLED: ${FB_DB_ADMINER_ENABLED:-false}
+      FB_DB_ADMINER_URL: http://futurebridge-adminer:8080
       FB_SERVER_WAKE_WEBHOOK_URL: ${FB_SERVER_WAKE_WEBHOOK_URL:-}
       FB_SERVER_WAKE_WEBHOOK_TOKEN: ${FB_SERVER_WAKE_WEBHOOK_TOKEN:-}
     ports:
@@ -80,6 +85,25 @@ services:
       FB_API_INTERNAL_URL: http://futurebridge-api:3000
     ports:
       - "127.0.0.1:8089:80"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - futurebridge
+
+  futurebridge-adminer:
+    image: adminer:4
+    container_name: futurebridge-adminer
+    profiles: ["db-console"]
+    restart: unless-stopped
+    depends_on:
+      futurebridge-mariadb:
+        condition: service_healthy
+    environment:
+      ADMINER_DEFAULT_SERVER: futurebridge-mariadb
+      ADMINER_DESIGN: pepa-linha-dark
     logging:
       driver: json-file
       options:

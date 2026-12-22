@@ -1,5 +1,6 @@
 'use strict';
 const mysql = require('mysql2/promise');
+const { readArchitectureState } = require('./db');
 
 // Usage:
 //   node api/src/panic-cli.js panic on|off
@@ -8,10 +9,12 @@ const mysql = require('mysql2/promise');
 async function main() {
   const mode = (process.argv[2] || 'status').toLowerCase();
   const state = (process.argv[3] || '').toLowerCase();
+  const arch = readArchitectureState();
+  const stenDb = process.env.DB_STEN_NAME || arch?.stenDatabase || process.env.DB_NAME || 'futurebridge';
   const pool = mysql.createPool({
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),
-    database: process.env.DB_NAME || 'futurebridge',
+    database: stenDb,
     user: process.env.DB_USER || 'futurebridge',
     password: process.env.DB_PASSWORD || ''
   });

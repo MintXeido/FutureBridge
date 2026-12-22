@@ -29,8 +29,12 @@ const {
 const { createAdminOps } = require('./admin-ops');
 const { checkForUpdates, getCachedUpdateSummary } = require('./updater');
 const { isSmtpConfigured, sendEmail } = require('./mailer');
+const { parseProperties, sendJson, readJson, bearerToken, authorized, createWebDashboardProxy } = require('./http-utils');
+const { initDb } = require('./schema');
+const { createDatabaseRouter, clearArchitectureState } = require('./db');
 
-const API_VERSION = '0.9.14';
+const API_VERSION = '0.9.18';
+const SPI_REQUEST_TTL_MS = 5 * 60 * 1000;
 const MASTER_ENDER_CHEST_ENABLED = false;
 const MAX_CHAT_RING = 150;
 const CHAT_TTL_MS = 2 * 60 * 1000;
@@ -76,6 +80,8 @@ function pruneChatRing(now = Date.now()) {
   }
 }
 const WEB_DASHBOARD_URL = (process.env.FB_WEB_DASHBOARD_URL || '').replace(/\/$/, '');
+const DB_ADMINER_URL = (process.env.FB_DB_ADMINER_URL || '').replace(/\/$/, '');
+const DB_ADMINER_ENABLED = process.env.FB_DB_ADMINER_ENABLED === 'true';
 const SERVER_WAKE_WEBHOOK_URL = (process.env.FB_SERVER_WAKE_WEBHOOK_URL || '').trim();
 const SERVER_WAKE_WEBHOOK_TOKEN = (process.env.FB_SERVER_WAKE_WEBHOOK_TOKEN || '').trim();
 const USERNAME_HASH_KEY = process.env.FB_USERNAME_HASH_KEY || '';
@@ -122,49 +128,6 @@ const IDENTITY_BRIDGE_TOKEN = process.env.IDENTITY_BRIDGE_TOKEN || '';
 const STEN_ADMIN_TOKEN = process.env.STEN_ADMIN_TOKEN || '';
 const SPI_ENROLLMENT_TOKEN = process.env.SPI_ENROLLMENT_TOKEN || '';
 
-function parseProperties(filePath) {
-  const raw = fs.readFileSync(filePath, 'utf8');
-  const values = {};
-  for (const [index, rawLine] of raw.split(/\r?\n/).entries()) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-    const splitAt = line.indexOf('=');
-    if (splitAt < 1) throw new Error(`Invalid api.properties line ${index + 1}: expected key=value`);
-    const key = line.slice(0, splitAt).trim();
-    const value = line.slice(splitAt + 1).trim();
-    if (Object.hasOwn(values, key)) throw new Error(`Duplicate api.properties property: ${key}`);
-    values[key] = value;
-  }
-  const allowed = new Set(['api-port','allow-list','api-name','custom-consents','database-host','database-port','database-name','database-user','database-pool-size']);
-  for (const key of Object.keys(values)) if (!allowed.has(key)) throw new Error(`Unsupported api.properties property: ${key}`);
-  const int = (key, fallback, min, max) => {
-    const value = values[key] === undefined || values[key] === '' ? fallback : Number(values[key]);
-    if (!Number.isInteger(value) || value < min || value > max) throw new Error(`Invalid ${key}; expected integer ${min}-${max}`);
-    return value;
-  };
-  const bool = (key, fallback) => {
-    const value = values[key] === undefined ? fallback : values[key].toLowerCase();
-    if (value !== 'true' && value !== 'false') throw new Error(`Invalid ${key}; expected true or false`);
-    return value === 'true';
-  };
-  const string = (key, fallback, max) => {
-    const value = values[key] === undefined ? fallback : values[key];
-    if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`Invalid ${key}; expected a non-empty string up to ${max} characters`);
-    return value.trim();
-  };
-  return {
-    port: int('api-port', 3000, 1, 65535),
-    allowList: bool('allow-list', false),
-    apiName: string('api-name', 'FutureBridge', 120),
-    customConsents: bool('custom-consents', true),
-    databaseHost: string('database-host', 'futurebridge-mariadb', 255),
-    databasePort: int('database-port', 3306, 1, 65535),
-    databaseName: string('database-name', 'futurebridge', 64),
-    databaseUser: string('database-user', 'futurebridge', 128),
-    databasePoolSize: int('database-pool-size', 10, 1, 100)
-  };
-}
-
 let CONFIG;
 try {
   CONFIG = parseProperties(PROPERTIES_FILE);
@@ -174,17 +137,7 @@ try {
 }
 
 const PORT = CONFIG.port;
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || CONFIG.databaseHost,
-  port: Number(process.env.DB_PORT || CONFIG.databasePort),
-  user: process.env.DB_USER || CONFIG.databaseUser,
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || CONFIG.databaseName,
-  waitForConnections: true,
-  connectionLimit: Math.max(2, Number(process.env.DB_POOL_LIMIT || CONFIG.databasePoolSize || 6)),
-  queueLimit: 0,
-  charset: 'utf8mb4'
-});
+const pool = createDatabaseRouter(CONFIG);
 
 function loadAllowlist() {
   let parsed;
@@ -205,551 +158,6 @@ function isServerAllowed(serverId) {
   if (!CONFIG.allowList) return true;
   const entries = loadAllowlist();
   return entries.some(entry => entry.serverId === serverId && entry.enabled === true);
-}
-
-const TABLE_RENAMES = [
-  ['player_profiles', 'fb_ppi'],
-  ['player_identities', 'fb_identities'],
-  ['player_consents', 'fb_consents'],
-  ['consent_documents', 'fb_consent_docs'],
-  ['onboarding_sessions', 'fb_onboarding'],
-  ['sten_servers', 'fb_sten_servers'],
-  ['player_pcds', 'fb_pcds'],
-  ['pcd_chest_entries', 'fb_pcd_chest'],
-  ['pcd_memberships', 'fb_pcd_members'],
-  ['pcd_operations', 'fb_pcd_ops'],
-  ['pcd_command_cooldowns', 'fb_pcd_cooldowns'],
-  ['player_presence', 'fb_presence'],
-  ['player_deletion_requests', 'fb_deletion_requests'],
-  ['data_export_tokens', 'fb_export_tokens'],
-  ['auth_rate_limits', 'fb_rate_limits'],
-  ['player_state_snapshots', 'fb_state_snapshots'],
-  ['player_server_state', 'fb_server_state'],
-  ['security_audit_log', 'fb_audit_log']
-];
-
-const schema = [
-`CREATE TABLE IF NOT EXISTS fb_ppi (
-  player_id CHAR(36) PRIMARY KEY, display_name VARCHAR(80) NULL,
-  fb_username VARCHAR(32) NULL,
-  auto_if_sync TINYINT(1) NOT NULL DEFAULT 1,
-  status ENUM('active','restricted','deleted') NOT NULL DEFAULT 'active',
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uq_fb_username(fb_username)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_identities (
-  provider VARCHAR(40) NOT NULL, subject VARCHAR(191) NOT NULL, player_id CHAR(36) NOT NULL,
-  display_name VARCHAR(80) NULL, server_id VARCHAR(80) NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY(provider, subject), KEY idx_identity_player(player_id),
-  CONSTRAINT fk_identity_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_sten_servers (
-  server_id VARCHAR(80) PRIMARY KEY, display_name VARCHAR(120) NOT NULL,
-  status ENUM('registered','pending_approval','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered',
-  endpoint VARCHAR(255) NULL, transfer_host VARCHAR(255) NULL, transfer_port INT NULL,
-  server_provider VARCHAR(80) NULL, mc_version VARCHAR(40) NULL, approval_token_hash CHAR(64) NULL,
-  metadata JSON NULL, auth_token_hash CHAR(64) NULL, last_seen_at TIMESTAMP(3) NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_pcds (
-  pcd_id CHAR(36) PRIMARY KEY, player_id CHAR(36) NOT NULL,
-  pcd_name VARCHAR(40) NULL, pcd_name_key VARCHAR(40) NULL,
-  pin_hash VARCHAR(128) NULL, recovery_code_hash VARCHAR(128) NULL,
-  is_configured TINYINT(1) NOT NULL DEFAULT 0,
-  sharing_enabled TINYINT(1) NOT NULL DEFAULT 0,
-  status ENUM('active','dormant','unowned_pending_delete','deleted') NOT NULL DEFAULT 'active',
-  unowned_delete_at_ms BIGINT NULL,
-  revision INT NOT NULL DEFAULT 0,
-  locked_by_server VARCHAR(80) NULL, lock_expires_ms BIGINT NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uq_pcd_owner(player_id),
-  KEY idx_pcd_name_key(pcd_name_key),
-  CONSTRAINT fk_pcd_owner FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_pcd_members (
-  pcd_id CHAR(36) NOT NULL, player_id CHAR(36) NOT NULL,
-  role ENUM('member') NOT NULL DEFAULT 'member',
-  status ENUM('active','blocked') NOT NULL DEFAULT 'active',
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY(pcd_id, player_id),
-  KEY idx_member_player(player_id, status),
-  CONSTRAINT fk_member_pcd FOREIGN KEY(pcd_id) REFERENCES fb_pcds(pcd_id),
-  CONSTRAINT fk_member_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_presence (
-  player_id CHAR(36) PRIMARY KEY, current_server_id VARCHAR(80) NULL,
-  state ENUM('active','inactive') NOT NULL DEFAULT 'inactive',
-  last_joined_at TIMESTAMP(3) NULL,
-  last_seen_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  last_left_at TIMESTAMP(3) NULL,
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  KEY idx_presence_server_state(current_server_id, state),
-  CONSTRAINT fk_presence_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_pcd_chest (
-  entry_id CHAR(36) PRIMARY KEY, pcd_id CHAR(36) NULL, player_id CHAR(36) NOT NULL,
-  item_kind ENUM('inventory','equipment') NOT NULL, item_record JSON NOT NULL,
-  source_server VARCHAR(80) NOT NULL DEFAULT 'unknown', claim_token CHAR(36) NULL,
-  claim_owner VARCHAR(100) NULL, claim_expires_ms BIGINT NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  KEY idx_chest_player(player_id), KEY idx_chest_pcd(pcd_id), KEY idx_chest_claim(player_id, claim_expires_ms),
-  CONSTRAINT fk_chest_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id),
-  CONSTRAINT fk_chest_pcd FOREIGN KEY(pcd_id) REFERENCES fb_pcds(pcd_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_pcd_ops (
-  player_id CHAR(36) NOT NULL, operation_id VARCHAR(120) NOT NULL, result JSON NOT NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), PRIMARY KEY(player_id, operation_id),
-  CONSTRAINT fk_operation_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_consent_docs (
-  document_key VARCHAR(80) NOT NULL, version VARCHAR(40) NOT NULL,
-  title VARCHAR(160) NOT NULL, body MEDIUMTEXT NOT NULL,
-  is_mandatory TINYINT(1) NOT NULL DEFAULT 0, is_active TINYINT(1) NOT NULL DEFAULT 0,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY(document_key, version), KEY idx_consent_active(is_active,is_mandatory)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_consents (
-  provider VARCHAR(40) NOT NULL, subject VARCHAR(191) NOT NULL,
-  document_key VARCHAR(80) NOT NULL, version VARCHAR(40) NOT NULL,
-  accepted_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  acceptance_source VARCHAR(40) NOT NULL DEFAULT 'minecraft-addon',
-  server_id VARCHAR(80) NULL, display_name VARCHAR(80) NULL,
-  PRIMARY KEY(provider,subject,document_key,version),
-  KEY idx_consent_subject(provider,subject), KEY idx_consent_document(document_key,version)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_onboarding (
-  session_id CHAR(36) PRIMARY KEY, username_hash CHAR(64) NOT NULL, display_name VARCHAR(80) NULL, player_id CHAR(36) NULL,
-  server_id VARCHAR(80) NOT NULL, observed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  expires_at_ms BIGINT NOT NULL, KEY idx_onboarding_name(username_hash,server_id,expires_at_ms), KEY idx_onboarding_player(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_pcd_cooldowns (
-  player_id CHAR(36) PRIMARY KEY, last_started_ms BIGINT NOT NULL DEFAULT 0,
-  active_until_ms BIGINT NOT NULL DEFAULT 0, last_command ENUM('store','restore') NULL,
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  CONSTRAINT fk_cooldown_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_deletion_requests (
-  player_id CHAR(36) PRIMARY KEY,
-  status ENUM('pending','cancelled','completed') NOT NULL DEFAULT 'pending',
-  requested_at_ms BIGINT NOT NULL,
-  scheduled_for_ms BIGINT NOT NULL,
-  cancelled_at_ms BIGINT NULL,
-  completed_at_ms BIGINT NULL,
-  KEY idx_deletion_pending(status, scheduled_for_ms)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_export_tokens (
-  token_hash CHAR(64) PRIMARY KEY,
-  player_id CHAR(36) NOT NULL,
-  created_at_ms BIGINT NOT NULL,
-  expires_at_ms BIGINT NOT NULL,
-  accessed_count INT NOT NULL DEFAULT 0,
-  KEY idx_export_expires(expires_at_ms),
-  CONSTRAINT fk_export_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_rate_limits (
-  scope_key VARCHAR(160) PRIMARY KEY,
-  failed_count INT NOT NULL DEFAULT 0,
-  locked_until_ms BIGINT NOT NULL DEFAULT 0,
-  window_started_ms BIGINT NOT NULL DEFAULT 0
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_state_snapshots (
-  snapshot_id CHAR(36) PRIMARY KEY,
-  player_id CHAR(36) NOT NULL,
-  pcd_id CHAR(36) NOT NULL,
-  source_server VARCHAR(80) NOT NULL,
-  schema_version INT NOT NULL DEFAULT 3,
-  operation_id VARCHAR(120) NOT NULL,
-  state_json JSON NOT NULL,
-  is_latest TINYINT(1) NOT NULL DEFAULT 1,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uq_state_op(player_id, operation_id),
-  KEY idx_state_player_latest(player_id, is_latest),
-  CONSTRAINT fk_state_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_server_state (
-  player_id CHAR(36) NOT NULL,
-  server_id VARCHAR(80) NOT NULL,
-  state_json JSON NOT NULL,
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY(player_id, server_id),
-  CONSTRAINT fk_server_state_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_audit_log (
-  id BIGINT AUTO_INCREMENT PRIMARY KEY,
-  event_type VARCHAR(60) NOT NULL,
-  player_id CHAR(36) NULL,
-  pcd_id CHAR(36) NULL,
-  server_id VARCHAR(80) NULL,
-  outcome VARCHAR(32) NOT NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  KEY idx_audit_player(player_id, created_at)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_portals (
-  portal_id CHAR(36) PRIMARY KEY,
-  pattern_key VARCHAR(120) NOT NULL,
-  server_id VARCHAR(80) NOT NULL,
-  dimension_id VARCHAR(80) NOT NULL,
-  origin_x INT NOT NULL,
-  origin_y INT NOT NULL,
-  origin_z INT NOT NULL,
-  axis ENUM('x','z') NOT NULL,
-  color_key VARCHAR(24) NOT NULL DEFAULT 'cyan',
-  active TINYINT(1) NOT NULL DEFAULT 0,
-  target_server_id VARCHAR(80) NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uq_portal_loc(server_id, dimension_id, origin_x, origin_y, origin_z),
-  KEY idx_portal_pattern(pattern_key)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_migrations (
-  migration_key VARCHAR(120) PRIMARY KEY, completed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_api_sessions (
-  token_hash CHAR(64) PRIMARY KEY, username VARCHAR(80) NOT NULL, expires_at_ms BIGINT NOT NULL,
-  KEY idx_api_sess_exp(expires_at_ms)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_freeze_state (
-  scope ENUM('PDS','PCD','PPI','SPI') PRIMARY KEY, frozen TINYINT(1) NOT NULL DEFAULT 0,
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_settings (
-  setting_key VARCHAR(80) PRIMARY KEY, value_json JSON NOT NULL,
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_pcd_mgmt_requests (
-  request_id CHAR(36) PRIMARY KEY, pcd_id CHAR(36) NOT NULL, owner_player_id CHAR(36) NOT NULL,
-  requested_by VARCHAR(80) NOT NULL, status ENUM('pending','approved','declined') NOT NULL DEFAULT 'pending',
-  created_at_ms BIGINT NOT NULL, resolved_at_ms BIGINT NULL,
-  KEY idx_mgmt_req_owner(owner_player_id, status),
-  CONSTRAINT fk_mgmt_req_pcd FOREIGN KEY(pcd_id) REFERENCES fb_pcds(pcd_id) ON DELETE CASCADE
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_cross_chat (
-  msg_id BIGINT AUTO_INCREMENT PRIMARY KEY,
-  source_server_id VARCHAR(80) NOT NULL,
-  target_server_id VARCHAR(80) NOT NULL,
-  sender_display VARCHAR(80) NOT NULL,
-  message_text VARCHAR(256) NOT NULL,
-  created_at_ms BIGINT NOT NULL,
-  KEY idx_xchat_target(target_server_id, msg_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_portal_arrivals (
-  player_id CHAR(36) PRIMARY KEY,
-  target_server_id VARCHAR(80) NOT NULL,
-  dimension_id VARCHAR(80) NOT NULL,
-  origin_x INT NOT NULL,
-  origin_y INT NOT NULL,
-  origin_z INT NOT NULL,
-  axis ENUM('x','z') NOT NULL,
-  expires_at_ms BIGINT NOT NULL,
-  KEY idx_arrival_exp(expires_at_ms)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_api_admin (
-  singleton_id TINYINT PRIMARY KEY DEFAULT 1,
-  api_username VARCHAR(64) NOT NULL,
-  api_key_hash CHAR(64) NOT NULL,
-  api_key_prefix VARCHAR(16) NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  display_name VARCHAR(80) NULL,
-  email VARCHAR(160) NULL,
-  role VARCHAR(40) NOT NULL DEFAULT 'Operator',
-  prefs_json JSON NULL,
-  last_login_at TIMESTAMP(3) NULL,
-  last_login_ip VARCHAR(64) NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_super_ender_chest (
-  player_id CHAR(36) PRIMARY KEY,
-  items_json JSON NOT NULL,
-  revision INT NOT NULL DEFAULT 0,
-  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  CONSTRAINT fk_sec_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_entity_transfers (
-  transfer_id CHAR(36) PRIMARY KEY,
-  owner_player_id CHAR(36) NOT NULL,
-  source_server_id VARCHAR(80) NOT NULL,
-  target_server_id VARCHAR(80) NOT NULL,
-  entity_json JSON NOT NULL,
-  status ENUM('pending','claimed','spawned','expired') NOT NULL DEFAULT 'pending',
-  expires_at_ms BIGINT NOT NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  KEY idx_entity_target(target_server_id, owner_player_id, status),
-  KEY idx_entity_exp(expires_at_ms)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_operator_requests (
-  request_id CHAR(36) PRIMARY KEY,
-  desired_username VARCHAR(64) NOT NULL,
-  email VARCHAR(160) NOT NULL,
-  reason VARCHAR(500) NOT NULL,
-  status ENUM('pending','approved','denied') NOT NULL DEFAULT 'pending',
-  reviewed_by VARCHAR(64) NULL,
-  reviewed_at TIMESTAMP(3) NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  KEY idx_op_req_status(status, created_at)
-) ENGINE=InnoDB`,
-`CREATE TABLE IF NOT EXISTS fb_ppi_blocks (
-  block_id CHAR(36) PRIMARY KEY,
-  player_id CHAR(36) NOT NULL,
-  server_id VARCHAR(80) NOT NULL,
-  reason VARCHAR(255) NULL,
-  blocked_by VARCHAR(64) NULL,
-  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uq_ppi_block(player_id, server_id),
-  KEY idx_ppi_block_srv(server_id),
-  CONSTRAINT fk_ppi_block_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id) ON DELETE CASCADE
-) ENGINE=InnoDB`
-];
-
-async function initDb() {
-  let lastError;
-  for (let attempt = 1; attempt <= 30; attempt++) {
-    try { await pool.query('SELECT 1'); lastError = null; break; }
-    catch (error) {
-      lastError = error;
-      if (attempt === 30) break;
-      console.warn(`[FutureBridge API] Waiting for MariaDB (${attempt}/30): ${error.code || error.message}`);
-      await new Promise(resolve => setTimeout(resolve, 2000));
-    }
-  }
-  if (lastError) throw lastError;
-
-  // Rename legacy tables non-destructively to the unified fb_ prefix.
-  const [existingRows] = await pool.query('SHOW TABLES');
-  const existingTables = new Set(existingRows.map(r => Object.values(r)[0]));
-  for (const [oldName, newName] of TABLE_RENAMES) {
-    if (existingTables.has(oldName) && !existingTables.has(newName)) {
-      await pool.query(`RENAME TABLE \`${oldName}\` TO \`${newName}\``);
-      existingTables.delete(oldName);
-      existingTables.add(newName);
-      console.log(`[FutureBridge DB] Renamed ${oldName} -> ${newName}`);
-    }
-  }
-
-  for (const statement of schema) await pool.query(statement);
-
-  // Drop deprecated legacy_snapshots table.
-  await pool.query('DROP TABLE IF EXISTS legacy_snapshots');
-
-  // Ensure new 0.7.0 columns exist on existing renamed tables.
-  const [ppiCols] = await pool.query('SHOW COLUMNS FROM fb_ppi');
-  const ppiNames = new Set(ppiCols.map(c => c.Field));
-  if (!ppiNames.has('fb_username')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN fb_username VARCHAR(32) NULL AFTER display_name');
-  if (!ppiNames.has('auto_if_sync')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN auto_if_sync TINYINT(1) NOT NULL DEFAULT 1 AFTER fb_username');
-  if (!ppiNames.has('cross_messaging')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN cross_messaging TINYINT(1) NOT NULL DEFAULT 1 AFTER auto_if_sync');
-  if (!ppiNames.has('sync_messages')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN sync_messages TINYINT(1) NOT NULL DEFAULT 0 AFTER cross_messaging');
-  if (!ppiNames.has('allow_op_management')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 1 AFTER auto_if_sync');
-  if (!ppiNames.has('frozen')) await pool.query('ALTER TABLE fb_ppi ADD COLUMN frozen TINYINT(1) NOT NULL DEFAULT 0 AFTER allow_op_management');
-  const [ppiIndexes] = await pool.query('SHOW INDEX FROM fb_ppi');
-  if (!ppiIndexes.some(i => i.Key_name === 'uq_fb_username')) await pool.query('ALTER TABLE fb_ppi ADD UNIQUE KEY uq_fb_username(fb_username)');
-
-  const [pcdCols08] = await pool.query('SHOW COLUMNS FROM fb_pcds');
-  const pcdNames08 = new Set(pcdCols08.map(c => c.Field));
-  if (!pcdNames08.has('allow_op_management')) await pool.query('ALTER TABLE fb_pcds ADD COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 0 AFTER sharing_enabled');
-  if (pcdNames08.has('shared_mode')) await pool.query('ALTER TABLE fb_pcds DROP COLUMN shared_mode');
-  if (!pcdNames08.has('frozen')) await pool.query('ALTER TABLE fb_pcds ADD COLUMN frozen TINYINT(1) NOT NULL DEFAULT 0 AFTER allow_op_management');
-
-  const [chestCols08] = await pool.query('SHOW COLUMNS FROM fb_pcd_chest');
-  const chestNames08 = new Set(chestCols08.map(c => c.Field));
-  if (!chestNames08.has('frozen')) await pool.query('ALTER TABLE fb_pcd_chest ADD COLUMN frozen TINYINT(1) NOT NULL DEFAULT 0 AFTER claim_expires_ms');
-  if (!chestNames08.has('sync_origin')) await pool.query("ALTER TABLE fb_pcd_chest ADD COLUMN sync_origin ENUM('manual','fsync') NOT NULL DEFAULT 'manual' AFTER source_server");
-  if (chestNames08.has('contributed_by_player_id')) await pool.query('ALTER TABLE fb_pcd_chest DROP COLUMN contributed_by_player_id');
-
-  const [memCols082] = await pool.query('SHOW COLUMNS FROM fb_pcd_members');
-  const memNames082 = new Set(memCols082.map(c => c.Field));
-  if (!memNames082.has('join_mode')) {
-    await pool.query("ALTER TABLE fb_pcd_members ADD COLUMN join_mode ENUM('dormant','merge') NOT NULL DEFAULT 'dormant' AFTER status");
-  } else {
-    const jmCol = memCols082.find(c => c.Field === 'join_mode');
-    if (jmCol && String(jmCol.Type || '').includes('contributor')) {
-      await pool.query("UPDATE fb_pcd_members SET join_mode='merge' WHERE join_mode='contributor'");
-      await pool.query("ALTER TABLE fb_pcd_members MODIFY COLUMN join_mode ENUM('dormant','merge') NOT NULL DEFAULT 'dormant'");
-    }
-  }
-  if (!memNames082.has('prev_sharing_enabled')) await pool.query('ALTER TABLE fb_pcd_members ADD COLUMN prev_sharing_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER join_mode');
-
-  for (const scope of ['PDS', 'PCD', 'PPI', 'SPI']) {
-    await pool.execute('INSERT IGNORE INTO fb_freeze_state(scope, frozen) VALUES (?,0)', [scope]);
-  }
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('op-management-and-admin-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('api-admin-db-credentials-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-join-modes-and-recover-v2')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-server-pair-v2')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-arrival-teleport-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pcd-shared-mode-and-cross-chat-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('force_auto_if_sync', 'true')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('shared_pcd_enabled', 'true')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('allowlist_enabled', ?)", [JSON.stringify(!!CONFIG.allowList)]);
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('server_allowlist', '[]')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('server_blocklist', '[]')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('panic_mode', 'false')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('lockdown_mode', 'false')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('pool-only-shared-pcd-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('force-auto-if-sync-and-pcd-fb-confirm-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-policy-shared-toggle-wake-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('spi-lists-approval-panic-lockdown-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('cross_messaging_enabled', 'true')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('lightweight-hetzner-vps-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('beta-ux-policies-mgmt-req-v1')");
-  // Default Allow Operator Management on new PCDs AND PPIs to enabled (1).
-  await pool.query('ALTER TABLE fb_pcds MODIFY COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 1');
-  await pool.query('ALTER TABLE fb_ppi MODIFY COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 1');
-  const [ppiDefaultMig] = await pool.execute("SELECT 1 FROM fb_migrations WHERE migration_key='ppi-op-mgmt-default-on-v1' LIMIT 1");
-  if (!ppiDefaultMig.length) {
-    await pool.query("UPDATE fb_ppi SET allow_op_management=1 WHERE status<>'deleted'");
-    await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('ppi-op-mgmt-default-on-v1')");
-  }
-  await pool.query('DROP TABLE IF EXISTS fb_cross_chat');
-
-  const [stenCols089] = await pool.query("SHOW COLUMNS FROM fb_sten_servers");
-  const stenColMap = new Map(stenCols089.map(c => [c.Field, c]));
-  const stType = String(stenColMap.get('status')?.Type || '');
-  if (!stType.includes('pending_approval') || !stType.includes('starting')) {
-    await pool.query("ALTER TABLE fb_sten_servers MODIFY COLUMN status ENUM('registered','pending_approval','online','starting','stopping','offline','suspended') NOT NULL DEFAULT 'registered'");
-  }
-  if (!stenColMap.has('server_provider')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN server_provider VARCHAR(80) NULL AFTER transfer_port');
-  if (!stenColMap.has('mc_version')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN mc_version VARCHAR(40) NULL AFTER server_provider');
-  if (!stenColMap.has('approval_token_hash')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN approval_token_hash CHAR(64) NULL AFTER mc_version');
-
-  const [stenCols] = await pool.query('SHOW COLUMNS FROM fb_sten_servers');
-  const stenNames = new Set(stenCols.map(c => c.Field));
-  if (!stenNames.has('auth_token_hash')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN auth_token_hash CHAR(64) NULL AFTER metadata');
-  if (!stenNames.has('transfer_host')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN transfer_host VARCHAR(255) NULL AFTER endpoint');
-  if (!stenNames.has('transfer_port')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN transfer_port INT NULL AFTER transfer_host');
-  if (!stenNames.has('is_home_server')) await pool.query('ALTER TABLE fb_sten_servers ADD COLUMN is_home_server TINYINT(1) NOT NULL DEFAULT 0 AFTER mc_version');
-
-  const [expCols] = await pool.query('SHOW COLUMNS FROM fb_export_tokens');
-  const expNames = new Set(expCols.map(c => c.Field));
-  if (!expNames.has('token_enc')) await pool.query('ALTER TABLE fb_export_tokens ADD COLUMN token_enc TEXT NULL AFTER token_hash');
-  // Deduplicate existing active export rows so each player holds at most 1 active export.
-  const [dupExports] = await pool.query('SELECT player_id, token_hash FROM fb_export_tokens WHERE expires_at_ms>? ORDER BY player_id, created_at_ms DESC', [Date.now()]);
-  const seenExp = new Set();
-  for (const r of dupExports) {
-    if (seenExp.has(r.player_id)) await pool.execute('DELETE FROM fb_export_tokens WHERE token_hash=?', [r.token_hash]);
-    else seenExp.add(r.player_id);
-  }
-
-  const [arrCols] = await pool.query('SHOW COLUMNS FROM fb_portal_arrivals');
-  const arrNames = new Set(arrCols.map(c => c.Field));
-  if (!arrNames.has('is_home_respawn')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN is_home_respawn TINYINT(1) NOT NULL DEFAULT 0 AFTER axis');
-  if (!arrNames.has('arrival_mode')) await pool.query("ALTER TABLE fb_portal_arrivals ADD COLUMN arrival_mode ENUM('portal','home','coords','player') NOT NULL DEFAULT 'portal' AFTER is_home_respawn");
-  if (!arrNames.has('target_player_name')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN target_player_name VARCHAR(64) NULL AFTER arrival_mode');
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('home_respawn_enabled', 'true')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('home_join_only', 'true')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('difficulty', '\"normal\"')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('portals_enabled', 'true')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('portal_flow_blocked', '[]')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('world_sync_enabled', 'false')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('world_gamerules', '{}')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('world_weather', '\"clear\"')");
-  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('world_time_of_day', '1000')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('home-server-single-export-death-chat-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('difficulty-portals-ctp-homeonly-v1')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v097-sec-entity-worldsync-unownedpcd-v1')");
-
-  // Allow NULL player_id on fb_pcds and fb_pcd_chest so empty/unowned PCDs can exist under the no-ownership policy.
-  const [pcdCols097] = await pool.query('SHOW COLUMNS FROM fb_pcds');
-  const pcdColMap097 = new Map(pcdCols097.map(c => [c.Field, c]));
-  if (String(pcdColMap097.get('player_id')?.Null || '').toUpperCase() === 'NO') {
-    await pool.query('ALTER TABLE fb_pcds MODIFY COLUMN player_id CHAR(36) NULL');
-  }
-  const [chestCols097] = await pool.query('SHOW COLUMNS FROM fb_pcd_chest');
-  const chestColMap097 = new Map(chestCols097.map(c => [c.Field, c]));
-  if (String(chestColMap097.get('player_id')?.Null || '').toUpperCase() === 'NO') {
-    await pool.query('ALTER TABLE fb_pcd_chest MODIFY COLUMN player_id CHAR(36) NULL');
-  }
-
-  // Extend fb_super_ender_chest with distributed lease lock columns for dupe-safe drag-and-drop proxy entity sync.
-  const [secCols0911] = await pool.query('SHOW COLUMNS FROM fb_super_ender_chest');
-  const secNames0911 = new Set(secCols0911.map(c => c.Field));
-  if (!secNames0911.has('lock_server_id')) await pool.query('ALTER TABLE fb_super_ender_chest ADD COLUMN lock_server_id VARCHAR(80) NULL AFTER revision');
-  if (!secNames0911.has('lock_token')) await pool.query('ALTER TABLE fb_super_ender_chest ADD COLUMN lock_token CHAR(36) NULL AFTER lock_server_id');
-  if (!secNames0911.has('lock_expires_ms')) await pool.query('ALTER TABLE fb_super_ender_chest ADD COLUMN lock_expires_ms BIGINT NULL AFTER lock_token');
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0911-mec-lease-and-entity-rollback')");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0912-ppi-blocks-and-live-freeze')");
-
-  // Extend fb_api_admin with profile/preference metadata columns for the redesigned API Account tab.
-  const [admCols097] = await pool.query('SHOW COLUMNS FROM fb_api_admin');
-  const admNames097 = new Set(admCols097.map(c => c.Field));
-  if (!admNames097.has('display_name')) await pool.query('ALTER TABLE fb_api_admin ADD COLUMN display_name VARCHAR(80) NULL AFTER password_hash');
-  if (!admNames097.has('email')) await pool.query('ALTER TABLE fb_api_admin ADD COLUMN email VARCHAR(160) NULL AFTER display_name');
-  if (!admNames097.has('role')) await pool.query("ALTER TABLE fb_api_admin ADD COLUMN role VARCHAR(40) NOT NULL DEFAULT 'Operator' AFTER email");
-  if (!admNames097.has('prefs_json')) await pool.query('ALTER TABLE fb_api_admin ADD COLUMN prefs_json JSON NULL AFTER role');
-  if (!admNames097.has('last_login_at')) await pool.query('ALTER TABLE fb_api_admin ADD COLUMN last_login_at TIMESTAMP(3) NULL AFTER prefs_json');
-  if (!admNames097.has('last_login_ip')) await pool.query('ALTER TABLE fb_api_admin ADD COLUMN last_login_ip VARCHAR(64) NULL AFTER last_login_at');
-
-  // Auto-assign random non-empty PCD names to any existing PCD missing one.
-  const [unnamedPcds] = await pool.query("SELECT pcd_id FROM fb_pcds WHERE status<>'deleted' AND (pcd_name IS NULL OR TRIM(pcd_name)='')");
-  for (const r of unnamedPcds) {
-    const pName = generatePcdName();
-    await pool.execute('UPDATE fb_pcds SET pcd_name=?, pcd_name_key=? WHERE pcd_id=?', [pName, pName.toLowerCase(), r.pcd_id]);
-  }
-  // Ensure an existing enrolled server becomes home if none is marked yet.
-  const [hasHomeRows] = await pool.query('SELECT COUNT(*) AS c FROM fb_sten_servers WHERE is_home_server=1');
-  if (Number(hasHomeRows[0]?.c || 0) === 0) {
-    const [firstSrv] = await pool.query('SELECT server_id FROM fb_sten_servers ORDER BY created_at ASC, server_id ASC LIMIT 1');
-    if (firstSrv.length) await pool.execute('UPDATE fb_sten_servers SET is_home_server=1 WHERE server_id=?', [firstSrv[0].server_id]);
-  }
-
-  // Clean/rename migration keys per 0.7.0 naming standard.
-  await pool.query("DELETE FROM fb_migrations WHERE migration_key='snapshots-json-to-mariadb-v1'");
-  await pool.query("UPDATE IGNORE fb_migrations SET migration_key='bridge-identity-v1' WHERE migration_key='xuid-free-identity-v1'");
-  await pool.query("DELETE FROM fb_migrations WHERE migration_key='xuid-free-identity-v1'");
-  await pool.query("UPDATE IGNORE fb_migrations SET migration_key='bridge-identity-v2' WHERE migration_key='xuid-free-identity-v2'");
-  await pool.query("DELETE FROM fb_migrations WHERE migration_key='xuid-free-identity-v2'");
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('bridge-identity-v1'),('bridge-identity-v2'),('fb-table-prefix-v1'),('portals-and-ifsync-v1')");
-
-  // Ensure display_name remains redacted on all persistent tables.
-  await pool.query('UPDATE fb_onboarding SET display_name=NULL WHERE display_name IS NOT NULL');
-  await pool.query('UPDATE fb_ppi SET display_name=NULL WHERE display_name IS NOT NULL');
-  await pool.query('UPDATE fb_identities SET display_name=NULL WHERE display_name IS NOT NULL');
-  await pool.query('UPDATE fb_consents SET display_name=NULL WHERE display_name IS NOT NULL');
-
-  // Auto-resolve any missing/blank FB usernames on active profiles so PCD logic never breaks.
-  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('auto-fb-username-and-single-rejoin-v1')");
-  const [missingNames] = await pool.query("SELECT player_id FROM fb_ppi WHERE status<>'deleted' AND (fb_username IS NULL OR TRIM(fb_username)='')");
-  for (const row of missingNames) {
-    try { await ensureAssignedFbUsername(row.player_id); } catch (e) { console.warn(`[PEN] Auto-assign FB username skipped for ${row.player_id}: ${e.message}`); }
-  }
-
-  await seedMandatoryConsent();
-  await refreshOfflineServers();
-  await runTempDataCleanup();
-  await runDeletionSweeper();
-}
-
-async function seedMandatoryConsent() {
-  const version = '2026-12-20-beta-1';
-  const [rows] = await pool.execute('SELECT document_key FROM fb_consent_docs WHERE document_key=? AND version=?', ['mandatory-core', version]);
-  if (rows.length) return;
-  const body = [
-    'FutureBridge Mandatory Consent — Privacy Policy & Terms of Service (Beta 2026-12-20)',
-    '',
-    'PRIVACY POLICY SUMMARY:',
-    '- No Minecraft XUIDs are ever collected or used. Usernames are never stored raw; only a keyed HMAC-SHA-256 digest is saved for lookup.',
-    '- Stored data: opaque FutureBridge Player ID, custom FB username, consent version/timestamp, Cloud data (inventory, hotbar, armor, offhand, books, bundles, shulkers), extended player state, presence, portal links, and ephemeral cross-chat (purged after 2 minutes).',
-    '- Cloud PINs and recovery codes are stored only as salted scrypt hashes. Operator Management is opt-in per Profile and Cloud.',
-    '- Data export links expire after 12 hours. Deletion requests have a 24-hour grace period (48 hours for unowned shared Clouds).',
-    '',
-    'TERMS OF SERVICE SUMMARY:',
-    '- Do NOT exploit bugs, duplicate items, bypass Force Auto IF-Sync, cheat, brute-force credentials, harass/spam in cross-chat, or interfere with FutureBridge servers/APIs.',
-    '- Shared Pool Clouds have NO per-player ownership tracking; merging your dormant Cloud into a shared Pool Cloud is permanent.',
-    '- Keep your PIN, recovery code, and export links private. Operators may temporarily freeze accounts/Clouds or reset PINs upon request for safety.',
-    '- Beta disclaimer: provided as-is during beta testing. Full documents: PRIVACY_POLICY.md & TERMS_OF_SERVICE.md.',
-    '',
-    'You may decline and remain in Visitor Mode while keeping access to /futurebridge:pendashboard to export or delete your data.'
-  ].join('\n');
-  await pool.execute("UPDATE fb_consent_docs SET is_active=0 WHERE document_key='mandatory-core' AND is_mandatory=1 AND version<>?", [version]);
-  await pool.execute(
-    'INSERT IGNORE INTO fb_consent_docs(document_key,version,title,body,is_mandatory,is_active) VALUES (?,?,?,?,1,1)',
-    ['mandatory-core', version, 'FutureBridge Privacy Policy & Terms of Service (Beta)', body]
-  );
 }
 
 async function refreshOfflineServers() {
@@ -1068,23 +476,6 @@ async function recalculatePortalPair(serverA, serverB) {
   return { status: 'pending_pair', active: false, pairKey, colorKey };
 }
 
-function sendJson(res, status, body) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(body));
-}
-function readJson(req) {
-  return new Promise((resolve, reject) => {
-    let body = ''; let size = 0;
-    req.on('data', chunk => { size += chunk.length; if (size > 1024 * 1024) { reject(new Error('Request body too large')); req.destroy(); return; } body += chunk; });
-    req.on('end', () => { try { resolve(JSON.parse(body)); } catch { reject(new Error('Invalid JSON')); } });
-    req.on('error', reject);
-  });
-}
-function bearerToken(req) {
-  const match = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || ''));
-  return match ? match[1] : '';
-}
-function authorized(req, token) { return !!token && safeTokenEqual(bearerToken(req), token); }
 async function getSetting(key, fallback, conn = pool) {
   try {
     const [rows] = await conn.execute('SELECT value_json FROM fb_settings WHERE setting_key=? LIMIT 1', [key]);
@@ -1397,30 +788,8 @@ async function wakeServerById(serverId, requestedBy = 'portal') {
   return { status: 'starting', serverId, serverName: rows[0].display_name, webhookTriggered };
 }
 
-function proxyToWebDashboard(req, res) {
-  if (!WEB_DASHBOARD_URL) return false;
-  const target = new URL(req.url, WEB_DASHBOARD_URL);
-  const proxyReq = http.request({
-    hostname: target.hostname,
-    port: target.port || 80,
-    path: target.pathname + target.search,
-    method: req.method,
-    headers: {
-      ...req.headers,
-      host: target.host,
-      'x-forwarded-host': req.headers.host || '',
-      'x-forwarded-proto': req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')
-    }
-  }, proxyRes => {
-    res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
-    proxyRes.pipe(res);
-  });
-  proxyReq.on('error', () => {
-    if (!res.headersSent) sendJson(res, 502, { error: 'web_dashboard_unavailable', message: 'FutureBridge web dashboard is starting or unavailable.' });
-  });
-  req.pipe(proxyReq);
-  return true;
-}
+const proxyToWebDashboard = createWebDashboardProxy(WEB_DASHBOARD_URL);
+const proxyToAdminer = createWebDashboardProxy(DB_ADMINER_ENABLED ? DB_ADMINER_URL : '', '/db');
 
 async function verifyPcdOwnerCredentials(res, playerId, currentPin, confirmHostFbUsername, limitScope) {
   if (!validPin(currentPin) || typeof confirmHostFbUsername !== 'string' || !confirmHostFbUsername.trim()) {
@@ -1459,14 +828,25 @@ async function handler(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
   if (WEB_DASHBOARD_URL && (
-    url.pathname === '/login' || url.pathname === '/register' || url.pathname === '/logout' ||
+    url.pathname === '/login' || url.pathname === '/register' || url.pathname === '/setup' || url.pathname === '/logout' ||
     url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/') || url.pathname.startsWith('/assets/')
   )) {
     return proxyToWebDashboard(req, res);
   }
 
+  // Optional password-protected Adminer web DB console at /db (OFF unless FB_DB_ADMINER_ENABLED=true)
+  if (url.pathname === '/db' || url.pathname.startsWith('/db/')) {
+    if (!DB_ADMINER_ENABLED || !DB_ADMINER_URL) {
+      return sendJson(res, 404, {
+        error: 'db_console_disabled',
+        message: 'The web DB console (/db) is disabled. Enable the adminer profile or connect via DBeaver over an SSH tunnel to 127.0.0.1:3306.'
+      });
+    }
+    return proxyToAdminer(req, res);
+  }
+
   if (req.method === 'GET' && url.pathname === '/health') {
-    await pool.query('SELECT 1');
+    await pool.ping();
     const panicMode = await getPanicMode();
     const lockdownMode = await getLockdownMode();
     const allowListEnabled = await getAllowlistEnabled();
@@ -1474,7 +854,8 @@ async function handler(req, res) {
       status: lockdownMode ? 'lockdown' : (panicMode ? 'panic' : 'ok'),
       service: 'futurebridge-api', version: API_VERSION, name: CONFIG.apiName,
       storage: 'mariadb', modules: ['PEN','PPI','PCD','STEN','SPI','PORTALS'],
-      features: { allowList: allowListEnabled, customConsents: CONFIG.customConsents, panicMode, lockdownMode, usernameHashKeyConfigured: !!USERNAME_HASH_KEY, usernameHashKeyVersion: USERNAME_HASH_KEY_VERSION }
+      ...pool.getArchitectureInfo(),
+      features: { allowList: allowListEnabled, customConsents: CONFIG.customConsents, panicMode, lockdownMode, dbAdminerEnabled: DB_ADMINER_ENABLED, usernameHashKeyConfigured: !!USERNAME_HASH_KEY, usernameHashKeyVersion: USERNAME_HASH_KEY_VERSION }
     });
   }
 
@@ -3071,6 +2452,197 @@ async function handler(req, res) {
   }
 
   // SPI enrollment & heartbeats
+  // S-to-A Setup: Server submits a registration request (auto-approves if allowlist ON & listed; else 5-min pending request)
+  if (req.method === 'POST' && url.pathname === '/v1/spi/request') {
+    try {
+      const ipScope = `spi_req:${String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim().slice(0, 64)}`;
+      const limit = await checkRateLimit(ipScope);
+      if (!limit.allowed) {
+        return sendJson(res, 429, { error: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds, message: 'Too many SPI enrollment requests. Please wait.' });
+      }
+      await recordRateLimitFailure(ipScope);
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || typeof b.serverName !== 'string' || !b.serverName.trim()) {
+        return sendJson(res, 400, { error: 'invalid_spi_profile', message: 'Valid Server ID and Display Name are required.' });
+      }
+      const serverId = b.serverId.trim();
+      const serverName = b.serverName.trim().slice(0, 120);
+      const provider = typeof b.serverProvider === 'string' && b.serverProvider.trim() ? b.serverProvider.trim().slice(0, 80) : null;
+      const mcVersion = typeof b.mcVersion === 'string' && b.mcVersion.trim() ? b.mcVersion.trim().slice(0, 40) : null;
+      const wantHome = b.isHomeServer === true;
+
+      // Always reject explicitly blocklisted servers.
+      const blocklist = await getServerBlocklist();
+      if (blocklist.includes(serverId)) {
+        return sendJson(res, 403, { error: 'server_blocked', message: `Server "${serverId}" is blocked by the API administrator.` });
+      }
+      const [existing] = await pool.execute('SELECT status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [serverId]);
+      if (existing.length && existing[0].status === 'suspended') {
+        return sendJson(res, 403, { error: 'server_suspended', message: 'This server is suspended.' });
+      }
+
+      // Auto-approve ONLY when allowlist is enabled AND this serverId is explicitly allowlisted.
+      const allowlistEnabled = await getAllowlistEnabled();
+      const allowlist = allowlistEnabled ? await getServerAllowlist() : [];
+      if (allowlistEnabled && allowlist.includes(serverId)) {
+        const serverToken = randomBytes(32).toString('base64url');
+        await pool.execute(
+          "INSERT INTO fb_sten_servers(server_id,display_name,status,endpoint,metadata,server_provider,mc_version,auth_token_hash,approval_token_hash,last_seen_at) VALUES (?,?,'registered',NULL,NULL,?,?,?,NULL,NULL) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),status='registered',server_provider=COALESCE(VALUES(server_provider),server_provider),mc_version=COALESCE(VALUES(mc_version),mc_version),auth_token_hash=VALUES(auth_token_hash),approval_token_hash=NULL,updated_at=CURRENT_TIMESTAMP(3)",
+          [serverId, serverName, provider, mcVersion, sha256(serverToken)]
+        );
+        const [homeCheck] = await pool.query('SELECT COUNT(*) AS c FROM fb_sten_servers WHERE is_home_server=1');
+        const autoHome = wantHome || Number(homeCheck[0]?.c || 0) === 0;
+        if (autoHome) await setHomeServer(serverId);
+        await pool.execute('DELETE FROM fb_spi_requests WHERE server_id=?', [serverId]);
+        await auditEvent('spi_stoa_auto_approved', 'allowlist', { serverId });
+        return sendJson(res, 201, {
+          status: 'approved',
+          autoApproved: true,
+          serverId,
+          serverName,
+          serverProvider: provider,
+          mcVersion,
+          isHomeServer: autoHome,
+          apiName: CONFIG.apiName,
+          serverToken
+        });
+      }
+
+      // Purge expired pending requests and replace any prior pending request for this serverId.
+      const now = Date.now();
+      await pool.execute("DELETE FROM fb_spi_requests WHERE status='pending' AND expires_at_ms<=?", [now]);
+      await pool.execute("DELETE FROM fb_spi_requests WHERE server_id=? AND status='pending'", [serverId]);
+      const requestId = randomUUID();
+      const pollToken = randomBytes(24).toString('base64url');
+      const expiresAtMs = now + SPI_REQUEST_TTL_MS;
+      await pool.execute(
+        "INSERT INTO fb_spi_requests(request_id,server_id,display_name,server_provider,mc_version,is_home_server,poll_token_hash,status,expires_at_ms) VALUES (?,?,?,?,?,?,?,'pending',?)",
+        [requestId, serverId, serverName, provider, mcVersion, wantHome ? 1 : 0, sha256(pollToken), expiresAtMs]
+      );
+      await auditEvent('spi_stoa_requested', 'pending', { serverId });
+      return sendJson(res, 202, {
+        status: 'pending_approval',
+        requestId,
+        pollToken,
+        expiresAtMs,
+        ttlSeconds: 300,
+        serverId,
+        serverName,
+        message: 'Request submitted. Approve it in the Web Dashboard (SPI -> Requests) or terminal within 5 minutes.'
+      });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: 'spi_request_failed', message: e.message }); }
+  }
+
+  // S-to-A Polling: returns pending | approved (delivers serverToken once & deletes request) | declined | expired
+  if (req.method === 'POST' && url.pathname === '/v1/spi/request/status') {
+    try {
+      const ipScope = `spi_poll:${String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim().slice(0, 64)}`;
+      const limit = await checkRateLimit(ipScope);
+      if (!limit.allowed) {
+        return sendJson(res, 429, { error: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds });
+      }
+      const b = await readJson(req);
+      if (!validUuid(b.requestId) || typeof b.pollToken !== 'string' || !b.pollToken) {
+        await recordRateLimitFailure(ipScope);
+        return sendJson(res, 400, { error: 'Expected requestId and pollToken' });
+      }
+      const [rows] = await pool.execute(
+        'SELECT request_id, server_id, display_name, server_provider, mc_version, is_home_server, poll_token_hash, issued_token_enc, status, expires_at_ms FROM fb_spi_requests WHERE request_id=? LIMIT 1',
+        [b.requestId]
+      );
+      if (!rows.length) {
+        await recordRateLimitFailure(ipScope);
+        return sendJson(res, 404, { status: 'expired', error: 'request_not_found' });
+      }
+      const row = rows[0];
+      if (!safeTokenEqual(sha256(b.pollToken), String(row.poll_token_hash))) {
+        await recordRateLimitFailure(ipScope);
+        return sendJson(res, 401, { error: 'invalid_poll_token' });
+      }
+      const now = Date.now();
+      if (row.status === 'pending' && Number(row.expires_at_ms) <= now) {
+        await pool.execute('DELETE FROM fb_spi_requests WHERE request_id=?', [row.request_id]);
+        return sendJson(res, 200, { status: 'expired', serverId: row.server_id });
+      }
+      if (row.status === 'pending') {
+        return sendJson(res, 200, { status: 'pending', serverId: row.server_id, expiresAtMs: Number(row.expires_at_ms), remainingSeconds: Math.max(0, Math.ceil((Number(row.expires_at_ms) - now) / 1000)) });
+      }
+      if (row.status === 'declined') {
+        await pool.execute('DELETE FROM fb_spi_requests WHERE request_id=?', [row.request_id]);
+        return sendJson(res, 200, { status: 'declined', serverId: row.server_id });
+      }
+      if (row.status === 'approved' && row.issued_token_enc) {
+        const serverToken = decryptExportToken(row.issued_token_enc);
+        await pool.execute('DELETE FROM fb_spi_requests WHERE request_id=?', [row.request_id]);
+        if (!serverToken) return sendJson(res, 500, { status: 'expired', error: 'token_decrypt_failed' });
+        return sendJson(res, 200, {
+          status: 'approved',
+          serverId: row.server_id,
+          serverName: row.display_name,
+          serverProvider: row.server_provider || '',
+          mcVersion: row.mc_version || '',
+          isHomeServer: !!row.is_home_server,
+          apiName: CONFIG.apiName,
+          serverToken
+        });
+      }
+      await pool.execute('DELETE FROM fb_spi_requests WHERE request_id=?', [row.request_id]);
+      return sendJson(res, 200, { status: 'expired', serverId: row.server_id });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: 'spi_request_status_failed' }); }
+  }
+
+  // A-to-S Setup: Redeem a pre-created SPI enrollment token (NO time limit; deletes token once redeemed!)
+  if (req.method === 'POST' && url.pathname === '/v1/spi/enroll-with-token') {
+    try {
+      const ipScope = `spi_enroll:${String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim().slice(0, 64)}`;
+      const limit = await checkRateLimit(ipScope);
+      if (!limit.allowed) {
+        return sendJson(res, 429, { error: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds, message: 'Too many invalid enrollment token attempts. Please wait.' });
+      }
+      const b = await readJson(req);
+      const code = String(b.enrollmentToken || '').trim();
+      if (!code || code.length < 6) {
+        await recordRateLimitFailure(ipScope);
+        return sendJson(res, 400, { error: 'invalid_token', message: 'A valid enrollment token is required.' });
+      }
+      const [rows] = await pool.execute(
+        "SELECT server_id, display_name, server_provider, mc_version, is_home_server, status FROM fb_sten_servers WHERE status='pending_approval' AND approval_token_hash=? LIMIT 1",
+        [sha256(code)]
+      );
+      if (!rows.length) {
+        await recordRateLimitFailure(ipScope);
+        return sendJson(res, 404, { error: 'token_not_found', message: 'Enrollment token is invalid or has already been redeemed.' });
+      }
+      await clearRateLimit(ipScope);
+      const srv = rows[0];
+      const blocklist = await getServerBlocklist();
+      if (blocklist.includes(srv.server_id)) {
+        return sendJson(res, 403, { error: 'server_blocked', message: `Server "${srv.server_id}" is blocklisted.` });
+      }
+      const serverToken = randomBytes(32).toString('base64url');
+      // Delete approval_token_hash immediately so the token can NEVER be viewed or reused again.
+      await pool.execute(
+        "UPDATE fb_sten_servers SET status='online', auth_token_hash=?, approval_token_hash=NULL, last_seen_at=CURRENT_TIMESTAMP(3) WHERE server_id=?",
+        [sha256(serverToken), srv.server_id]
+      );
+      const [homeCheck] = await pool.query('SELECT COUNT(*) AS c FROM fb_sten_servers WHERE is_home_server=1');
+      const autoHome = !!srv.is_home_server || Number(homeCheck[0]?.c || 0) === 0;
+      if (autoHome) await setHomeServer(srv.server_id);
+      await auditEvent('spi_atos_enrolled', 'ok', { serverId: srv.server_id });
+      return sendJson(res, 200, {
+        status: 'registered',
+        serverId: srv.server_id,
+        serverName: srv.display_name,
+        serverProvider: srv.server_provider || '',
+        mcVersion: srv.mc_version || '',
+        isHomeServer: autoHome,
+        apiName: CONFIG.apiName,
+        serverToken,
+        tokenConsumed: true
+      });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: 'spi_enroll_token_failed' }); }
+  }
+
   if (req.method === 'POST' && url.pathname === '/v1/spi/register') {
     if (!SPI_ENROLLMENT_TOKEN) return sendJson(res, 503, { error: 'spi_enrollment_disabled' });
     try {
@@ -3302,9 +2874,21 @@ async function handler(req, res) {
   return sendJson(res, 404, { error: 'Not found' });
 }
 
+const initSchemaFn = () => initDb({
+  pool,
+  config: CONFIG,
+  ensureAssignedFbUsername,
+  refreshOfflineServers,
+  runTempDataCleanup,
+  runDeletionSweeper
+});
+
 const adminOps = createAdminOps({
   pool, sendJson, readJson, bearerToken, hashUsername, verifyPlayerMcUsername,
   ensurePlayerPcd, auditEvent, runDeletionSweeper, authorizeAnySpiServer,
+  checkRateLimit, recordRateLimitFailure, clearRateLimit,
+  initSchema: initSchemaFn,
+  clearArchitectureState,
   getForceAutoIfSync, setForceAutoIfSync, getSharedPcdEnabled, setSharedPcdEnabled,
   getCrossMessagingEnabled, setCrossMessagingEnabled: v => setSetting('cross_messaging_enabled', !!v),
   getHomeRespawnEnabled, setHomeRespawnEnabled: v => setSetting('home_respawn_enabled', !!v), setHomeServer,
@@ -3312,6 +2896,7 @@ const adminOps = createAdminOps({
   getDifficulty, setDifficulty: v => setSetting('difficulty', v),
   getWorldSyncConfig, setWorldSyncConfig,
   generatePcdName,
+  encryptExportToken,
   getPortalsEnabled, setPortalsEnabled: v => { portalVersion++; return setSetting('portals_enabled', !!v); },
   getPortalFlowBlocked, setPortalFlowBlocked: v => { portalVersion++; return setSetting('portal_flow_blocked', v); },
   bumpPortalVersion: () => { portalVersion++; },
@@ -3360,7 +2945,12 @@ const server = http.createServer((req, res) => {
   });
 });
 
-initDb().then(() => {
+initSchemaFn().then(async () => {
+  // Lock architecture mode automatically if an admin account already exists.
+  try {
+    const [adm] = await pool.query('SELECT singleton_id FROM fb_api_admin WHERE singleton_id=1 LIMIT 1');
+    if (adm.length && !pool.locked) pool.setLocked(true);
+  } catch {}
   if (CONFIG.allowList) loadAllowlist();
   // Lightweight Hetzner VPS intervals: offline status refreshes on demand; cleanup runs every 30 min; deletion sweeper every 15 min.
   setInterval(() => {
@@ -3369,5 +2959,5 @@ initDb().then(() => {
   setInterval(() => {
     void runDeletionSweeper().catch(e => console.error('[PEN/Privacy] Sweeper error:', e.message));
   }, 15 * 60 * 1000).unref();
-  server.listen(PORT, '0.0.0.0', () => console.log(`FutureBridge API ${API_VERSION} (${CONFIG.apiName}) listening on ${PORT}; MariaDB connected; allow-list=${CONFIG.allowList}; custom-consents=${CONFIG.customConsents}; hmacKeyVersion=${USERNAME_HASH_KEY_VERSION}; PEN/PPI/PCD/STEN/SPI/PORTALS initialized`));
+  server.listen(PORT, '0.0.0.0', () => console.log(`FutureBridge API ${API_VERSION} (${CONFIG.apiName}) listening on ${PORT}; MariaDB connected (${pool.mode}${pool.isIndividual ? ` pen=${pool.penDatabase} sten=${pool.stenDatabase}` : ` db=${pool.penDatabase}`}); allow-list=${CONFIG.allowList}; custom-consents=${CONFIG.customConsents}; hmacKeyVersion=${USERNAME_HASH_KEY_VERSION}; PEN/PPI/PCD/STEN/SPI/PORTALS initialized`));
 }).catch(e => { console.error('[FutureBridge API] Startup failed:', e); process.exit(1); });
