@@ -149,4 +149,5 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   const latestScript = fs.readFileSync(path.resolve(__dirname, '../addon/releases/functional/FutureBridge-Addon-1.121926.64/scripts/main.js'), 'utf8');
   assert.doesNotMatch(latestScript, /isServerConfigured/, 'isServerConfigured is undefined in main.js; use bridgeConfig/isEnrolled');
   assert.match(latestScript, /visitorModeApplies\(player\)[\s\S]{0,120}portalCountdowns\.delete\(player\.id\)/, 'Portal loop must block players in Visitor Mode');
+  assert.match(latestScript, /isAutoIsync\s*&&\s*hadLocalFsync\s*&&\s*hasCloudFsync/, 'Auto I-Sync must only clear local items if THIS server previously verified a leave F-Sync');
 });

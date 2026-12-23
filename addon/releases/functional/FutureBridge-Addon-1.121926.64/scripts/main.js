@@ -747,6 +747,16 @@ function applyExtendedPlayerState(player, globalState) {
   return applied;
 }
 
+const FSYNC_DIRTY_PREFIX = "fb_fsync_dirty:";
+function isFsyncDirty(playerId) {
+  if (!playerId) return false;
+  try { return world.getDynamicProperty(FSYNC_DIRTY_PREFIX + playerId) === true; } catch { return false; }
+}
+function setFsyncDirty(playerId, dirty) {
+  if (!playerId) return;
+  try { world.setDynamicProperty(FSYNC_DIRTY_PREFIX + playerId, dirty ? true : undefined); } catch {}
+}
+
 function clearAllLocalItems(player) {
   let cleared = 0;
   try {
@@ -1669,6 +1679,7 @@ async function storePlayerData(player, session, { syncOrigin = "manual" } = {}) 
 
     // Only clear local inventory & equipment AFTER merge AND read-back verification succeed.
     const cleared = clearStoredLocalItems(player, state);
+    setFsyncDirty(session.playerId, false);
     console.warn(`[FutureBridge Chest] MERGE verified & cleared local; ${logPlayerRef(player, session)}; pcdId=${merged.pcdId || "unknown"}; operationId=${operationId}; added=${merged.addedCount}; cleared=${cleared}; revision=${chest.revision}; available=${chest.availableCount}`);
     if (syncMessagesState.get(player.id) === true) tellRaw(player, "fb.msg.store_ok", [merged.addedCount, cleared]);
     return true;
@@ -1794,9 +1805,18 @@ async function restoreCloudChest(player, session, { isAutoIsync = false } = {}) 
       if (e?.frozen) { skippedFrozen++; continue; }
       rawEntries.push(e);
     }
-    if (isAutoIsync && rawEntries.some(e => e?.syncOrigin === "fsync")) {
+    // Only clear local items when THIS server itself previously verified a leave F-Sync upload for this player.
+    // On a newly connected server (or if leave F-Sync failed), existing local items are unsynced and MUST be merged, never wiped!
+    const hadLocalFsync = isFsyncDirty(session.playerId);
+    const hasCloudFsync = rawEntries.some(e => e?.syncOrigin === "fsync");
+    if (isAutoIsync && hadLocalFsync && hasCloudFsync) {
       const clearedLocal = clearAllLocalItems(player);
+      setFsyncDirty(session.playerId, false);
       console.warn(`[FutureBridge IF-Sync] Cleared ${clearedLocal} stale local slot(s) before Auto I-Sync restore; ${logPlayerRef(player, session)}; fsyncEntries=${rawEntries.filter(e => e?.syncOrigin === "fsync").length}`);
+    } else if (isAutoIsync && !hadLocalFsync && rawEntries.length > 0) {
+      console.warn(`[FutureBridge IF-Sync] Preserving local items and merging ${rawEntries.length} cloud entry/entries; ${logPlayerRef(player, session)} (no prior local F-Sync on ${currentServerId()}).`);
+    } else if (isAutoIsync && hadLocalFsync && !hasCloudFsync) {
+      setFsyncDirty(session.playerId, false);
     }
     // Two-pass order: place equipment & items targeting empty original slots first so fallback
     // items never steal another item's original slot.
@@ -1975,14 +1995,21 @@ if (world.beforeEvents?.playerLeave) {
       system.run(() => {
         void (async () => {
           try {
+            let mergeOk = false;
             if (state.inventory.length || state.equipment.length) {
-              await apiRequest(`${chestPath(session)}/merge`, HttpRequestMethod.Post, { operationId: opId, syncOrigin: "fsync", state });
+              const mr = await apiRequest(`${chestPath(session)}/merge`, HttpRequestMethod.Post, { operationId: opId, syncOrigin: "fsync", state });
+              mergeOk = mr && mr.status >= 200 && mr.status < 300;
+              if (mergeOk) setFsyncDirty(session.playerId, true);
+              else console.warn(`[FutureBridge IF-Sync] Leave F-Sync merge HTTP ${mr?.status} — local items NOT marked dirty; ${logPlayerRef(player, session)}.`);
+            } else {
+              setFsyncDirty(session.playerId, false);
+              mergeOk = true;
             }
             await apiRequest('/v1/state/save', HttpRequestMethod.Post, {
               playerId: session.playerId, operationId: opId,
               sourceServer: currentServerId(), globalState, serverState
             });
-            console.warn(`[FutureBridge IF-Sync] F-Sync completed on leave for ${logPlayerRef(player, session)}.`);
+            console.warn(`[FutureBridge IF-Sync] F-Sync completed on leave for ${logPlayerRef(player, session)}; dirty=${mergeOk && (state.inventory.length + state.equipment.length) > 0}.`);
           } catch (error) {
             console.warn(`[FutureBridge IF-Sync] F-Sync failed on leave for ${logPlayerRef(player, session)}: ${error}`);
           }
