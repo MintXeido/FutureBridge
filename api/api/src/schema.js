@@ -80,6 +80,8 @@ const schema = [
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_presence (
   player_id CHAR(36) PRIMARY KEY, current_server_id VARCHAR(80) NULL,
+  last_server_id VARCHAR(80) NULL,
+  last_position_json JSON NULL,
   state ENUM('active','inactive') NOT NULL DEFAULT 'inactive',
   last_joined_at TIMESTAMP(3) NULL,
   last_seen_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -387,6 +389,16 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
   const [ppiIndexes] = await pool.query('SHOW INDEX FROM fb_ppi');
   if (!ppiIndexes.some(i => i.Key_name === 'uq_fb_username')) await pool.query('ALTER TABLE fb_ppi ADD UNIQUE KEY uq_fb_username(fb_username)');
 
+  const [presCols] = await pool.query('SHOW COLUMNS FROM fb_presence');
+  const presNames = new Set(presCols.map(c => c.Field));
+  if (!presNames.has('last_server_id')) {
+    await pool.query('ALTER TABLE fb_presence ADD COLUMN last_server_id VARCHAR(80) NULL AFTER current_server_id');
+    await pool.query('UPDATE fb_presence SET last_server_id=current_server_id WHERE last_server_id IS NULL AND current_server_id IS NOT NULL');
+  }
+  if (!presNames.has('last_position_json')) {
+    await pool.query('ALTER TABLE fb_presence ADD COLUMN last_position_json JSON NULL AFTER last_server_id');
+  }
+
   const [pcdCols08] = await pool.query('SHOW COLUMNS FROM fb_pcds');
   const pcdNames08 = new Set(pcdCols08.map(c => c.Field));
   if (!pcdNames08.has('allow_op_management')) await pool.query('ALTER TABLE fb_pcds ADD COLUMN allow_op_management TINYINT(1) NOT NULL DEFAULT 0 AFTER sharing_enabled');
@@ -480,6 +492,8 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
   if (!arrNames.has('target_player_name')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN target_player_name VARCHAR(64) NULL AFTER arrival_mode');
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('home_respawn_enabled', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('home_join_only', 'true')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('last_session_join', 'false')");
+  await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('force_newcomers_home', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('difficulty', '\"normal\"')");
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('portals_enabled', 'true')");
   await pool.execute("INSERT IGNORE INTO fb_settings(setting_key, value_json) VALUES ('portal_flow_blocked', '[]')");

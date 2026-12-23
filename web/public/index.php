@@ -454,6 +454,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         case 'toggle_home_join_only':
             $r = api_request('/v1/api-admin/settings/home-join-only', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
             break;
+        case 'toggle_last_session_join':
+            $r = api_request('/v1/api-admin/settings/last-session-join', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
+        case 'toggle_force_newcomers_home':
+            $r = api_request('/v1/api-admin/settings/force-newcomers-home', 'POST', ['enabled' => ($_POST['enabled'] ?? '0') === '1'], $token);
+            break;
         case 'set_difficulty':
             $r = api_request('/v1/api-admin/settings/difficulty', 'POST', ['difficulty' => (string)($_POST['difficulty'] ?? 'normal')], $token);
             break;
@@ -1483,7 +1489,35 @@ docker compose --profile web --profile db-console up -d</div>
                 <button class="toggle-btn<?= ($settings['homeJoinOnly'] ?? true) !== false ? ' on' : '' ?>" type="submit"></button>
               </form>
             </div>
-            <p class="muted small mt-0">When ON, non-operators who try to manually join a non-home server without a portal or /ctp transfer are kicked back to the Home Server.</p>
+            <p class="muted small mt-0">When ON, players whose last played server was the Home Server cannot manually join a non-home server (portals exempt). Enabling this automatically disables <strong>Last Session Join</strong>.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title-wrap"><?= ico('refresh') ?><h2 class="card-title">Last Session Join</h2></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="spi">
+                <input type="hidden" name="action" value="toggle_last_session_join">
+                <input type="hidden" name="enabled" value="<?= !empty($settings['lastSessionJoin']) ? '0' : '1' ?>">
+                <button class="toggle-btn<?= !empty($settings['lastSessionJoin']) ? ' on' : '' ?>" type="submit"></button>
+              </form>
+            </div>
+            <p class="muted small mt-0">When ON, joining any server automatically sends the player back to the last server &amp; position they played on (skipped if already joining that same server or arriving via portal). Enabling this automatically disables <strong>Home-Only Direct Join Lock</strong>.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title-wrap"><?= ico('user') ?><h2 class="card-title">Force Newcomers to Home</h2></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="spi">
+                <input type="hidden" name="action" value="toggle_force_newcomers_home">
+                <input type="hidden" name="enabled" value="<?= ($settings['forceNewcomersHome'] ?? true) !== false ? '0' : '1' ?>">
+                <button class="toggle-btn<?= ($settings['forceNewcomersHome'] ?? true) !== false ? ' on' : '' ?>" type="submit"></button>
+              </form>
+            </div>
+            <p class="muted small mt-0">Default <strong>ON</strong>. Unrecognized players (those without a PPI yet) are forced to join the Home Server when trying to enter any other registered server.</p>
           </div>
 
           <?php if ($sub === 'requests'): ?>

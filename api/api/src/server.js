@@ -435,11 +435,30 @@ async function resolvePlayerKey(key) {
 }
 
 async function getPresence(playerId) {
-  const [rows] = await pool.execute('SELECT player_id AS playerId, current_server_id AS currentServerId, state, last_joined_at AS lastJoinedAt, last_seen_at AS lastSeenAt, last_left_at AS lastLeftAt FROM fb_presence WHERE player_id=? LIMIT 1', [playerId]);
-  if (!rows.length) return { playerId, currentServerId: null, state: 'inactive', stale: false, lastJoinedAt: null, lastSeenAt: null, lastLeftAt: null };
+  const [rows] = await pool.execute('SELECT player_id AS playerId, current_server_id AS currentServerId, last_server_id AS lastServerId, last_position_json AS lastPositionJson, state, last_joined_at AS lastJoinedAt, last_seen_at AS lastSeenAt, last_left_at AS lastLeftAt FROM fb_presence WHERE player_id=? LIMIT 1', [playerId]);
+  if (!rows.length) return { playerId, currentServerId: null, lastServerId: null, lastPosition: null, state: 'inactive', stale: false, lastJoinedAt: null, lastSeenAt: null, lastLeftAt: null };
   const row = rows[0];
+  let lastPosition = null;
+  if (row.lastPositionJson) {
+    try { lastPosition = typeof row.lastPositionJson === 'string' ? JSON.parse(row.lastPositionJson) : row.lastPositionJson; } catch { lastPosition = null; }
+  }
   const lastSeenMs = row.lastSeenAt ? new Date(row.lastSeenAt).getTime() : 0;
-  return { ...row, stale: row.state === 'active' && lastSeenMs > 0 && Date.now() - lastSeenMs > SERVER_OFFLINE_TIMEOUT_MS };
+  return {
+    playerId: row.playerId, currentServerId: row.currentServerId, lastServerId: row.lastServerId,
+    lastPosition, state: row.state, lastJoinedAt: row.lastJoinedAt, lastSeenAt: row.lastSeenAt, lastLeftAt: row.lastLeftAt,
+    stale: row.state === 'active' && lastSeenMs > 0 && Date.now() - lastSeenMs > SERVER_OFFLINE_TIMEOUT_MS
+  };
+}
+
+function normalizeLastPosition(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const z = Number(raw.z);
+  const dim = typeof raw.dimensionId === 'string' && /^[a-z0-9_:-]{1,64}$/i.test(raw.dimensionId) ? raw.dimensionId : 'minecraft:overworld';
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  if (Math.abs(x) > 30000000 || Math.abs(z) > 30000000 || y < -1024 || y > 4096) return null;
+  return { x: Number(x.toFixed(3)), y: Number(y.toFixed(3)), z: Number(z.toFixed(3)), dimensionId: dim };
 }
 
 async function getChest(playerId) {
@@ -508,6 +527,24 @@ async function getHomeRespawnEnabled(conn = pool) {
 }
 async function getHomeJoinOnly(conn = pool) {
   return (await getSetting('home_join_only', true, conn)) !== false;
+}
+async function getLastSessionJoin(conn = pool) {
+  return (await getSetting('last_session_join', false, conn)) === true;
+}
+async function getForceNewcomersHome(conn = pool) {
+  return (await getSetting('force_newcomers_home', true, conn)) !== false;
+}
+async function setHomeJoinOnlySetting(enabled) {
+  const v = !!enabled;
+  await setSetting('home_join_only', v);
+  if (v) await setSetting('last_session_join', false);
+  return v;
+}
+async function setLastSessionJoinSetting(enabled) {
+  const v = !!enabled;
+  await setSetting('last_session_join', v);
+  if (v) await setSetting('home_join_only', false);
+  return v;
 }
 async function getDifficulty(conn = pool) {
   const v = String(await getSetting('difficulty', 'normal', conn) || 'normal').toLowerCase();
@@ -950,7 +987,12 @@ async function handler(req, res) {
     const mandatory = statuses.find(d => d.mandatory);
     const freezeStatus = playerId ? await getPlayerFreezeStatus(playerId) : { ppiFrozen: false, pcdFrozen: false, frozen: false };
     const blockInfo = playerId ? await getPlayerBlockForServer(playerId, loaded.session.server_id) : null;
-    return sendJson(res, 200, { playerId: playerId || null, mandatoryConsent: !!playerId && !!mandatory && mandatory.accepted, requiredDocument: mandatory ? { documentKey: mandatory.documentKey, version: mandatory.version, title: mandatory.title } : null, documents: statuses, history: accepted, freezeStatus, blockInfo });
+    const presence = playerId ? await getPresence(playerId) : null;
+    const homeJoinOnly = await getHomeJoinOnly();
+    const lastSessionJoin = await getLastSessionJoin();
+    const forceNewcomersHome = await getForceNewcomersHome();
+    const homeServer = await getHomeServer();
+    return sendJson(res, 200, { playerId: playerId || null, mandatoryConsent: !!playerId && !!mandatory && mandatory.accepted, requiredDocument: mandatory ? { documentKey: mandatory.documentKey, version: mandatory.version, title: mandatory.title } : null, documents: statuses, history: accepted, freezeStatus, blockInfo, lastServerId: presence?.lastServerId || presence?.currentServerId || null, lastPosition: presence?.lastPosition || null, homeJoinOnly, lastSessionJoin, forceNewcomersHome, homeServer });
   }
   if (req.method === 'POST' && url.pathname === '/v1/consent/accept') {
     try {
@@ -2024,8 +2066,8 @@ async function handler(req, res) {
       const ids = b.playerIds.filter(id => validUuid(id)).slice(0, 200);
       for (const pid of ids) {
         await pool.execute(
-          "INSERT INTO fb_presence(player_id, current_server_id, state, last_seen_at) VALUES (?,?,'active',CURRENT_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE current_server_id=VALUES(current_server_id), state='active', last_seen_at=CURRENT_TIMESTAMP(3)",
-          [pid, b.serverId]
+          "INSERT INTO fb_presence(player_id, current_server_id, last_server_id, state, last_seen_at) VALUES (?,?,?,'active',CURRENT_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE current_server_id=VALUES(current_server_id), last_server_id=VALUES(last_server_id), state='active', last_seen_at=CURRENT_TIMESTAMP(3)",
+          [pid, b.serverId, b.serverId]
         );
       }
       return sendJson(res, 200, { status: 'updated', count: ids.length, pendingKicks: getPendingKicksForServer(b.serverId, ids) });
@@ -2146,15 +2188,20 @@ async function handler(req, res) {
       if (!playerId) return sendJson(res, 404, { error: 'PPI player identity not found' });
       if (b.state === 'active') {
         await pool.execute(
-          `INSERT INTO fb_presence(player_id,current_server_id,state,last_joined_at,last_seen_at,last_left_at)
-           VALUES (?,?,'active',CURRENT_TIMESTAMP(3),CURRENT_TIMESTAMP(3),NULL)
+          `INSERT INTO fb_presence(player_id,current_server_id,last_server_id,state,last_joined_at,last_seen_at,last_left_at)
+           VALUES (?,?,?,'active',CURRENT_TIMESTAMP(3),CURRENT_TIMESTAMP(3),NULL)
            ON DUPLICATE KEY UPDATE
              last_joined_at = IF(state='inactive' OR current_server_id IS NULL OR current_server_id<>VALUES(current_server_id), CURRENT_TIMESTAMP(3), last_joined_at),
-             current_server_id = VALUES(current_server_id), state='active', last_seen_at=CURRENT_TIMESTAMP(3)`,
-          [playerId, b.serverId]
+             current_server_id = VALUES(current_server_id), last_server_id = VALUES(last_server_id), state='active', last_seen_at=CURRENT_TIMESTAMP(3)`,
+          [playerId, b.serverId, b.serverId]
         );
       } else {
-        await pool.execute("UPDATE fb_presence SET state='inactive', current_server_id=NULL, last_left_at=CURRENT_TIMESTAMP(3), last_seen_at=CURRENT_TIMESTAMP(3) WHERE player_id=? AND current_server_id=?", [playerId, b.serverId]);
+        const lastPos = normalizeLastPosition(b.lastPosition);
+        if (lastPos) {
+          await pool.execute("UPDATE fb_presence SET state='inactive', last_server_id=COALESCE(current_server_id, last_server_id), last_position_json=?, current_server_id=NULL, last_left_at=CURRENT_TIMESTAMP(3), last_seen_at=CURRENT_TIMESTAMP(3) WHERE player_id=? AND (current_server_id=? OR current_server_id IS NULL)", [JSON.stringify(lastPos), playerId, b.serverId]);
+        } else {
+          await pool.execute("UPDATE fb_presence SET state='inactive', last_server_id=COALESCE(current_server_id, last_server_id), current_server_id=NULL, last_left_at=CURRENT_TIMESTAMP(3), last_seen_at=CURRENT_TIMESTAMP(3) WHERE player_id=? AND current_server_id=?", [playerId, b.serverId]);
+        }
       }
       return sendJson(res, 200, { ...(await getPresence(playerId)), freezeStatus: await getPlayerFreezeStatus(playerId), blockInfo: await getPlayerBlockForServer(playerId, b.serverId) });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
@@ -2221,12 +2268,14 @@ async function handler(req, res) {
     const sharedPcdEnabled = await getSharedPcdEnabled();
     const homeRespawnEnabled = await getHomeRespawnEnabled();
     const homeJoinOnly = await getHomeJoinOnly();
+    const lastSessionJoin = await getLastSessionJoin();
+    const forceNewcomersHome = await getForceNewcomersHome();
     const difficulty = await getDifficulty();
     const portalsEnabled = await getPortalsEnabled();
     const worldSync = await getWorldSyncConfig();
     return sendJson(res, 200, {
       apiVersion: API_VERSION, apiName: CONFIG.apiName,
-      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, homeRespawnEnabled, homeJoinOnly, difficulty, portalsEnabled, worldSync, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
+      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, worldSync, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
       selfServer, homeServer, servers: mappedServers, activePlayerCount: Number(activePlayers[0].c), activePortalCount: Number(activePortals[0].c)
     });
   }
@@ -2266,9 +2315,73 @@ async function handler(req, res) {
       const b = await readJson(req);
       if (!validId(b.serverId, 80) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected serverId and boolean enabled' });
       if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-      await setSetting('home_join_only', b.enabled);
-      await auditEvent('sten_home_join_only_toggle', b.enabled ? 'enabled' : 'disabled', { serverId: b.serverId });
-      return sendJson(res, 200, { status: 'updated', homeJoinOnly: b.enabled });
+      const homeJoinOnly = await setHomeJoinOnlySetting(b.enabled);
+      await auditEvent('sten_home_join_only_toggle', homeJoinOnly ? 'enabled' : 'disabled', { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', homeJoinOnly, lastSessionJoin: await getLastSessionJoin() });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/sten/settings/last-session-join') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected serverId and boolean enabled' });
+      if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      const lastSessionJoin = await setLastSessionJoinSetting(b.enabled);
+      await auditEvent('sten_last_session_join_toggle', lastSessionJoin ? 'enabled' : 'disabled', { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', lastSessionJoin, homeJoinOnly: await getHomeJoinOnly() });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/sten/settings/force-newcomers-home') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || typeof b.enabled !== 'boolean') return sendJson(res, 400, { error: 'Expected serverId and boolean enabled' });
+      if (!authorized(req, STEN_ADMIN_TOKEN) && !(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      await setSetting('force_newcomers_home', b.enabled);
+      await auditEvent('sten_force_newcomers_home_toggle', b.enabled ? 'enabled' : 'disabled', { serverId: b.serverId });
+      return sendJson(res, 200, { status: 'updated', forceNewcomersHome: b.enabled });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  // Last Session Join redirect: queues arrival ticket on player's last_server_id (never same-server!)
+  if (req.method === 'POST' && url.pathname === '/v1/last-session/redirect') {
+    try {
+      const b = await readJson(req);
+      if (!validId(b.serverId, 80) || !validUuid(b.playerId)) return sendJson(res, 400, { error: 'Expected serverId and playerId' });
+      if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      if (!(await getLastSessionJoin())) return sendJson(res, 200, { redirect: false, reason: 'feature_disabled' });
+      const presence = await getPresence(b.playerId);
+      const targetId = presence.lastServerId;
+      if (!targetId || targetId === b.serverId) return sendJson(res, 200, { redirect: false, reason: 'same_or_unknown_server' });
+      await refreshOfflineServers();
+      const [srvRows] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE server_id=? LIMIT 1', [targetId]);
+      if (!srvRows.length) return sendJson(res, 200, { redirect: false, reason: 'target_missing' });
+      const srv = srvRows[0];
+      if (srv.status !== 'online') return sendJson(res, 409, { redirect: false, error: 'target_offline', serverId: srv.serverId, serverName: srv.serverName });
+      if (!srv.transferHost || !srv.transferPort) return sendJson(res, 409, { redirect: false, error: 'missing_endpoint', serverId: srv.serverId, serverName: srv.serverName });
+      const pos = normalizeLastPosition(presence.lastPosition);
+      if (pos) {
+        // Round Y upward on fractional heights (slabs/stairs/jumps) so players never land planted inside the ground.
+        const safeOriginY = Math.ceil(pos.y - 0.01);
+        await pool.execute(
+          `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+           VALUES (?,?,?,?,?,?,'x',0,'coords',NULL,?)
+           ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id=VALUES(dimension_id), origin_x=VALUES(origin_x), origin_y=VALUES(origin_y), origin_z=VALUES(origin_z), is_home_respawn=0, arrival_mode='coords', target_player_name=NULL, expires_at_ms=VALUES(expires_at_ms)`,
+          [b.playerId, srv.serverId, pos.dimensionId, Math.floor(pos.x), safeOriginY, Math.floor(pos.z), Date.now() + 90 * 1000]
+        );
+      } else {
+        await pool.execute(
+          `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+           VALUES (?,?,'minecraft:overworld',0,0,0,'x',0,'home',NULL,?)
+           ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), is_home_respawn=0, arrival_mode='home', target_player_name=NULL, expires_at_ms=VALUES(expires_at_ms)`,
+          [b.playerId, srv.serverId, Date.now() + 90 * 1000]
+        );
+      }
+      return sendJson(res, 200, {
+        redirect: true,
+        serverId: srv.serverId,
+        serverName: srv.serverName,
+        transferHost: srv.transferHost,
+        transferPort: Number(srv.transferPort),
+        lastPosition: pos
+      });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/sten/settings/difficulty') {
@@ -2730,6 +2843,8 @@ async function handler(req, res) {
       portalVersion,
       homeRespawnEnabled: await getHomeRespawnEnabled(),
       homeJoinOnly: await getHomeJoinOnly(),
+      lastSessionJoin: await getLastSessionJoin(),
+      forceNewcomersHome: await getForceNewcomersHome(),
       difficulty: await getDifficulty(),
       portalsEnabled: await getPortalsEnabled(),
       worldSync: await getWorldSyncConfig(),
@@ -2892,7 +3007,9 @@ const adminOps = createAdminOps({
   getForceAutoIfSync, setForceAutoIfSync, getSharedPcdEnabled, setSharedPcdEnabled,
   getCrossMessagingEnabled, setCrossMessagingEnabled: v => setSetting('cross_messaging_enabled', !!v),
   getHomeRespawnEnabled, setHomeRespawnEnabled: v => setSetting('home_respawn_enabled', !!v), setHomeServer,
-  getHomeJoinOnly, setHomeJoinOnly: v => setSetting('home_join_only', !!v),
+  getHomeJoinOnly, setHomeJoinOnly: setHomeJoinOnlySetting,
+  getLastSessionJoin, setLastSessionJoin: setLastSessionJoinSetting,
+  getForceNewcomersHome, setForceNewcomersHome: v => setSetting('force_newcomers_home', !!v),
   getDifficulty, setDifficulty: v => setSetting('difficulty', v),
   getWorldSyncConfig, setWorldSyncConfig,
   generatePcdName,

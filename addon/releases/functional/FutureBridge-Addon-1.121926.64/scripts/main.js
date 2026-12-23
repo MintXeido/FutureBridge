@@ -32,6 +32,10 @@ let forceAutoIfSyncCached = true;
 let sharedPcdEnabledCached = true;
 let homeRespawnEnabledCached = true;
 let homeJoinOnlyCached = true;
+let lastSessionJoinCached = false;
+let forceNewcomersHomeCached = true;
+const lastLeavePositions = new Map();
+const lastSessionRedirected = new Set();
 let syncedDifficultyCached = "normal";
 let lastAppliedDifficulty = "";
 let lastAppliedWorldSyncHash = "";
@@ -120,7 +124,97 @@ const CLAIM_LEASE_MS = 120000;
 const quickSetupPrompted = new Set();
 
 function isOperator(player) {
-  try { return player.playerPermissionLevel >= 2; } catch { return false; }
+  try {
+    const lvl = player.playerPermissionLevel;
+    return lvl === 2 || lvl === "Operator" || Number(lvl) >= 2;
+  } catch { return false; }
+}
+async function enforceLastSessionJoin(player, { playerId = null, hadArrival = false, lastServerId = null, lastSessionJoin = null, playerRef = "player" } = {}) {
+  const hasCreds = !!(bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken);
+  if (!isPlayerValid(player) || !playerId || hadArrival || !hasCreds) return false;
+  if (lastSessionRedirected.has(player.id)) return true;
+  if (typeof lastSessionJoin === "boolean") lastSessionJoinCached = lastSessionJoin;
+  if (!enrollmentVerified) {
+    try { await verifyEnrollment({ wait: true }); } catch {}
+  }
+  if (!lastSessionJoinCached) return false;
+  const here = currentServerId();
+  // Critical guard: NEVER redirect or teleport if the player is already joining the server they last played on!
+  if (!lastServerId || lastServerId === here) return false;
+  try {
+    const resp = await apiRequest('/v1/last-session/redirect', HttpRequestMethod.Post, {
+      serverId: here,
+      playerId
+    });
+    const body = parseBody(resp, "Last Session Redirect");
+    if (resp.status === 200 && body.redirect && body.transferHost && body.transferPort) {
+      lastSessionRedirected.add(player.id);
+      portalTransferring.add(player.id);
+      console.warn(`[FutureBridge Security] Last-Session redirect for ${playerRef}; from=${here} -> target=${body.serverId}`);
+      transferPlayer(player, { hostname: body.transferHost, port: Number(body.transferPort) });
+      return true;
+    }
+    if (resp.status === 409 && (body.error === "target_offline" || body.error === "missing_endpoint")) {
+      if (isOperator(player)) {
+        console.warn(`[FutureBridge Security] Last-Session redirect skipped for operator ${playerRef} (${body.error}: ${body.serverId})`);
+        return false;
+      }
+      kickPlayer(player, `Your last session was on ${body.serverName || body.serverId}, which is currently unavailable.`);
+      return true;
+    }
+  } catch (err) {
+    console.warn(`[FutureBridge Security] Last-Session redirect error for ${playerRef}: ${err}`);
+  }
+  return false;
+}
+
+async function enforceForceNewcomersHome(player, { hasPpi = false, forceNewcomersHome = null, homeServer = null, playerRef = "player" } = {}) {
+  const hasCreds = !!(bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken);
+  if (!isPlayerValid(player) || hasPpi || !hasCreds) return false;
+  if (typeof forceNewcomersHome === "boolean") forceNewcomersHomeCached = forceNewcomersHome;
+  if (homeServer !== null && homeServer !== undefined) homeServerCached = homeServer;
+  if (!homeServerCached || !enrollmentVerified) {
+    try { await verifyEnrollment({ wait: true }); } catch {}
+  }
+  if (!forceNewcomersHomeCached || !homeServerCached || !homeServerCached.serverId) return false;
+  const here = currentServerId();
+  const homeId = homeServerCached.serverId;
+  if (here === homeId) return false;
+  if (isOperator(player)) {
+    console.warn(`[FutureBridge Security] Force-Newcomers-Home bypassed for operator ${playerRef}; server=${here}; home=${homeId}`);
+    return false;
+  }
+  const targetName = homeServerCached.serverName || homeId;
+  console.warn(`[FutureBridge Security] Force-Newcomers-Home kick for ${playerRef}; server=${here}; home=${homeId}`);
+  kickPlayer(player, `New players must join through the Home Server (${targetName}) first.`);
+  return true;
+}
+
+async function enforceHomeJoinOnly(player, { hadArrival = false, lastServerId = null, homeJoinOnly = null, homeServer = null, playerRef = "player" } = {}) {
+  const hasCreds = !!(bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken);
+  if (!isPlayerValid(player) || hadArrival || !hasCreds) return false;
+  if (typeof homeJoinOnly === "boolean") homeJoinOnlyCached = homeJoinOnly;
+  if (homeServer !== null && homeServer !== undefined) homeServerCached = homeServer;
+  if (!homeServerCached || !enrollmentVerified) {
+    try { await verifyEnrollment({ wait: true }); } catch {}
+  }
+  if (!homeJoinOnlyCached || !homeServerCached || !homeServerCached.serverId) return false;
+  const here = currentServerId();
+  const homeId = homeServerCached.serverId;
+  if (here === homeId) return false;
+  // Rule: If the player's last played server was the Home Server (or unset for a brand-new player),
+  // direct-joining a non-home server without a portal arrival ticket is blocked.
+  // Players who last logged off on this non-home server (e.g., Gildma) may rejoin it directly.
+  const cameFromHome = !lastServerId || lastServerId === homeId;
+  if (!cameFromHome) return false;
+  if (isOperator(player)) {
+    console.warn(`[FutureBridge Security] Home-Only Join bypassed for operator ${playerRef}; server=${here}; lastServer=${lastServerId || "none"}; home=${homeId}`);
+    return false;
+  }
+  const targetName = homeServerCached.serverName || homeId;
+  console.warn(`[FutureBridge Security] Home-Only Join kick for ${playerRef}; server=${here}; lastServer=${lastServerId || "none"}; home=${homeId}`);
+  kickPlayer(player, `Please join through the Home Server (${targetName}) and travel via portal.`);
+  return true;
 }
 function kickPlayer(player, reason) {
   if (!isPlayerValid(player)) return;
@@ -848,6 +942,8 @@ async function verifyEnrollment(options = {}) {
     sharedPcdEnabledCached = profileBody.sharedPcdEnabled !== false;
     homeRespawnEnabledCached = profileBody.homeRespawnEnabled !== false;
     homeJoinOnlyCached = profileBody.homeJoinOnly !== false;
+    lastSessionJoinCached = profileBody.lastSessionJoin === true;
+    forceNewcomersHomeCached = profileBody.forceNewcomersHome !== false;
     portalsEnabledCached = profileBody.portalsEnabled !== false;
     if (typeof profileBody.difficulty === "string" && ["peaceful", "easy", "normal", "hard"].includes(profileBody.difficulty)) {
       syncedDifficultyCached = profileBody.difficulty;
@@ -1192,15 +1288,19 @@ async function getOnboardingSession(player) {
   throw lastError || new Error('onboarding_session_not_found');
 }
 
-async function sendPresenceHeartbeat(playerId, state) {
+async function sendPresenceHeartbeat(playerId, state, lastPosition = null) {
   if (!isEnrolled() || !playerId) return;
   if (state !== "active" && state !== "inactive") return;
   try {
-    const response = await apiRequest('/v1/presence/heartbeat', HttpRequestMethod.Post, {
+    const payload = {
       playerId,
       serverId: currentServerId(),
       state
-    });
+    };
+    if (state === "inactive" && lastPosition && Number.isFinite(lastPosition.x) && Number.isFinite(lastPosition.y) && Number.isFinite(lastPosition.z)) {
+      payload.lastPosition = lastPosition;
+    }
+    const response = await apiRequest('/v1/presence/heartbeat', HttpRequestMethod.Post, payload);
     if (response.status < 200 || response.status >= 300) {
       console.warn(`[FutureBridge Presence] Heartbeat (${state}) failed for playerId=${playerId}: HTTP ${response.status}`);
     } else if (state === "active") {
@@ -1311,8 +1411,22 @@ async function consumePortalArrival(player, playerId) {
     if (arrival.arrivalMode === "coords") {
       let dim;
       try { dim = world.getDimension(arrival.dimensionId || "minecraft:overworld"); } catch { dim = world.getDimension("overworld"); }
+      const tx = Number(arrival.originX) + 0.5;
+      let ty = Number(arrival.originY);
+      const tz = Number(arrival.originZ) + 0.5;
+      // Lift out of solid blocks (slabs, dirt, walls) if either feet or head is obstructed.
+      try {
+        for (let step = 0; step < 5; step++) {
+          const feet = dim.getBlock({ x: Math.floor(tx), y: Math.floor(ty), z: Math.floor(tz) });
+          const head = dim.getBlock({ x: Math.floor(tx), y: Math.floor(ty) + 1, z: Math.floor(tz) });
+          const feetFree = !feet || feet.isAir || feet.isLiquid || feet.typeId === "minecraft:air";
+          const headFree = !head || head.isAir || head.isLiquid || head.typeId === "minecraft:air";
+          if (feetFree && headFree) break;
+          ty += 1;
+        }
+      } catch {}
       portalArrivalGrace.set(player.id, Date.now() + PORTAL_ARRIVAL_GRACE_MS);
-      player.teleport({ x: Number(arrival.originX) + 0.5, y: Number(arrival.originY), z: Number(arrival.originZ) + 0.5 }, { dimension: dim });
+      player.teleport({ x: tx, y: ty + 0.05, z: tz }, { dimension: dim });
       actionBarRaw(player, "fb.ctp.arrived_coords");
       return true;
     }
@@ -1382,17 +1496,33 @@ async function runRefreshOnboarding(player, showForm=true) {
       const existing=onboarding.get(player.id)||session;
       const isInitialJoinVerify = !existing.consented;
       const isFrozenNow = !!status.freezeStatus?.frozen;
-      onboarding.set(player.id,{...existing,...session,consented:true,playerId:status.playerId,frozen:isFrozenNow,ppiFrozen:!!status.freezeStatus?.ppiFrozen,pcdFrozen:!!status.freezeStatus?.pcdFrozen,optionalPrompted:existing.optionalPrompted||false});
-      if (isFrozenNow) tellRaw(player, status.freezeStatus?.ppiFrozen ? "fb.visitor.frozen_ppi" : "fb.visitor.frozen_pcd");
-      void sendPresenceHeartbeat(status.playerId,'active');
+      const lastServerId = status.lastServerId || null;
       if (isInitialJoinVerify && !localOperations.has(player.id)) {
+        const hadArrival = await consumePortalArrival(player, status.playerId);
+        const pRef = logPlayerRef(player, { playerId: status.playerId });
+        if (await enforceLastSessionJoin(player, {
+          playerId: status.playerId,
+          hadArrival,
+          lastServerId,
+          lastSessionJoin: typeof status.lastSessionJoin === "boolean" ? status.lastSessionJoin : null,
+          playerRef: pRef
+        })) {
+          return false;
+        }
+        if (await enforceHomeJoinOnly(player, {
+          hadArrival,
+          lastServerId,
+          homeJoinOnly: typeof status.homeJoinOnly === "boolean" ? status.homeJoinOnly : null,
+          homeServer: status.homeServer || null,
+          playerRef: pRef
+        })) {
+          return false;
+        }
+        onboarding.set(player.id,{...existing,...session,consented:true,playerId:status.playerId,frozen:isFrozenNow,ppiFrozen:!!status.freezeStatus?.ppiFrozen,pcdFrozen:!!status.freezeStatus?.pcdFrozen,optionalPrompted:existing.optionalPrompted||false});
+        if (isFrozenNow) tellRaw(player, status.freezeStatus?.ppiFrozen ? "fb.visitor.frozen_ppi" : "fb.visitor.frozen_pcd");
+        void sendPresenceHeartbeat(status.playerId,'active');
         void (async () => {
           try {
-            const hadArrival = await consumePortalArrival(player, status.playerId);
-            if (!hadArrival && homeJoinOnlyCached && !isOperator(player) && homeServerCached && homeServerCached.serverId !== currentServerId()) {
-              kickPlayer(player, `Please join through the Home Server (${homeServerCached.serverName || homeServerCached.serverId}) and travel via portal.`);
-              return;
-            }
             const sum = await fetchDashboardSummary({ ...session, playerId: status.playerId });
             forceAutoIfSyncCached = sum.forceAutoIfSync !== false;
             sharedPcdEnabledCached = sum.sharedPcdEnabled !== false;
@@ -1414,11 +1544,34 @@ async function runRefreshOnboarding(player, showForm=true) {
             }
           } catch {}
         })();
+      } else {
+        onboarding.set(player.id,{...existing,...session,consented:true,playerId:status.playerId,frozen:isFrozenNow,ppiFrozen:!!status.freezeStatus?.ppiFrozen,pcdFrozen:!!status.freezeStatus?.pcdFrozen,optionalPrompted:existing.optionalPrompted||false});
+        if (isFrozenNow) tellRaw(player, status.freezeStatus?.ppiFrozen ? "fb.visitor.frozen_ppi" : "fb.visitor.frozen_pcd");
+        void sendPresenceHeartbeat(status.playerId,'active');
       }
       if(showForm) await offerOptionalConsents(player,session,status);
       return true;
     }
     onboarding.set(player.id,{...session,playerId:status.playerId||session.playerId,consented:false,optionalPrompted:false});
+    // Enforce Force Newcomers to Home first for unrecognized players (no PPI yet).
+    if (!status.playerId && await enforceForceNewcomersHome(player, {
+      hasPpi: false,
+      forceNewcomersHome: typeof status.forceNewcomersHome === "boolean" ? status.forceNewcomersHome : null,
+      homeServer: status.homeServer || null,
+      playerRef: logPlayerRef(player, session)
+    })) {
+      return false;
+    }
+    // Enforce Home-Only Direct Join Lock for known-but-unconsented non-operator players.
+    if (status.playerId && await enforceHomeJoinOnly(player, {
+      hadArrival: false,
+      lastServerId: status.lastServerId || null,
+      homeJoinOnly: typeof status.homeJoinOnly === "boolean" ? status.homeJoinOnly : null,
+      homeServer: status.homeServer || null,
+      playerRef: logPlayerRef(player, session)
+    })) {
+      return false;
+    }
     if(showForm && !activeConsentPrompts.has(player.id)) {
       const doc=(status.documents||[]).find(d=>d.mandatory&&!d.accepted);
       if(doc) {
@@ -1801,6 +1954,16 @@ if (world.beforeEvents?.playerLeave) {
     }
     const session = onboarding.get(player.id);
     if (!isEnrolled() || !session?.consented || !session?.playerId) return;
+    // Capture exact departure coordinates while the player entity is still valid (for Last Session Join).
+    if (!portalTransferring.has(player.id) && !lastSessionRedirected.has(player.id)) {
+      try {
+        const loc = player.location;
+        const dimId = player.dimension?.id || "minecraft:overworld";
+        if (loc && Number.isFinite(loc.x) && Number.isFinite(loc.y) && Number.isFinite(loc.z)) {
+          lastLeavePositions.set(player.id, { x: loc.x, y: loc.y, z: loc.z, dimensionId: dimId });
+        }
+      } catch {}
+    }
     if (!forceAutoIfSyncCached && autoIfSyncState.get(player.id) === false) return;
     // Skip leave F-Sync if a portal transfer or manual store already owns syncing (prevents duplication!).
     if (portalTransferring.has(player.id) || localOperations.has(player.id)) return;
@@ -1832,8 +1995,12 @@ if (world.beforeEvents?.playerLeave) {
 }
 world.afterEvents.playerLeave.subscribe(event=>{
   const departing = onboarding.get(event.playerId);
-  if (departing?.playerId && departing?.consented) {
-    void sendPresenceHeartbeat(departing.playerId, "inactive");
+  const leavePos = lastLeavePositions.get(event.playerId) || null;
+  lastLeavePositions.delete(event.playerId);
+  const wasRedirected = lastSessionRedirected.has(event.playerId);
+  lastSessionRedirected.delete(event.playerId);
+  if (departing?.playerId && departing?.consented && !wasRedirected) {
+    void sendPresenceHeartbeat(departing.playerId, "inactive", leavePos);
   }
   onboarding.delete(event.playerId);
   autoIfSyncState.delete(event.playerId);
@@ -2525,7 +2692,8 @@ async function openStenDashboard(player) {
         `API: ${data.apiName} v${data.apiVersion} (${bridgeConfig.apiUrl})`,
         `Server ID: ${bridgeConfig.serverId} (${self.status || "unknown"})${self.isHomeServer ? " [HOME]" : ""}`,
         `Home Server: ${data.homeServer ? data.homeServer.serverId : "None"} | Death-to-Home: ${data.features?.homeRespawnEnabled !== false ? "ON" : "OFF"}`,
-        `Home-Only Join: ${data.features?.homeJoinOnly !== false ? "ON" : "OFF"} | Difficulty: ${String(data.features?.difficulty || "normal").toUpperCase()}`,
+        `Home-Only Join: ${data.features?.homeJoinOnly !== false ? "ON" : "OFF"} | Last Session Join: ${data.features?.lastSessionJoin === true ? "ON" : "OFF"}`,
+        `Force Newcomers Home: ${data.features?.forceNewcomersHome !== false ? "ON" : "OFF"} | Difficulty: ${String(data.features?.difficulty || "normal").toUpperCase()}`,
         `Transfer: ${self.transferHost ? `${self.transferHost}:${self.transferPort}` : "Not set"}`,
         `Active Players: ${data.activePlayerCount} | Active Portals: ${data.activePortalCount}`,
         `--- Enrolled Servers ---`,
@@ -2539,6 +2707,8 @@ async function openStenDashboard(player) {
         .button(self.isHomeServer ? "Unset Home Server" : "Set as Home Server")
         .button(data.features?.homeRespawnEnabled !== false ? "Disable Death-to-Home" : "Enable Death-to-Home")
         .button(data.features?.homeJoinOnly !== false ? "Disable Home-Only Join" : "Enable Home-Only Join")
+        .button(data.features?.lastSessionJoin === true ? "Disable Last Session Join" : "Enable Last Session Join")
+        .button(data.features?.forceNewcomersHome !== false ? "Disable Force Newcomers Home" : "Enable Force Newcomers Home")
         .button("Set Synced Difficulty")
         .button("World Sync (Rules/Weather/Time)")
         .button("Verify & Send Heartbeat")
@@ -2546,7 +2716,7 @@ async function openStenDashboard(player) {
         .button("My API")
         .button("Close");
       const res = await form.show(player);
-      if (res.canceled || res.selection === 10) return;
+      if (res.canceled || res.selection === 12) return;
       if (res.selection === 0) continue;
       if (res.selection === 1) {
         const f = await new ModalFormData()
@@ -2583,9 +2753,25 @@ async function openStenDashboard(player) {
         const rr = await apiRequest('/v1/sten/settings/home-join-only', HttpRequestMethod.Post, { serverId: currentServerId(), enabled: nextEn });
         if (rr.status < 300) {
           homeJoinOnlyCached = nextEn;
-          tell(player, `Home-Only Direct Join Lock ${nextEn ? "enabled" : "disabled"}.`);
+          if (nextEn) lastSessionJoinCached = false;
+          tell(player, `Home-Only Direct Join Lock ${nextEn ? "enabled (Last Session Join disabled)" : "disabled"}.`);
         } else tell(player, "Failed to toggle Home-Only Join Lock.");
       } else if (res.selection === 5) {
+        const nextEn = !(data.features?.lastSessionJoin === true);
+        const rr = await apiRequest('/v1/sten/settings/last-session-join', HttpRequestMethod.Post, { serverId: currentServerId(), enabled: nextEn });
+        if (rr.status < 300) {
+          lastSessionJoinCached = nextEn;
+          if (nextEn) homeJoinOnlyCached = false;
+          tell(player, `Last Session Join ${nextEn ? "enabled (Home-Only Join disabled)" : "disabled"}.`);
+        } else tell(player, "Failed to toggle Last Session Join.");
+      } else if (res.selection === 6) {
+        const nextEn = !(data.features?.forceNewcomersHome !== false);
+        const rr = await apiRequest('/v1/sten/settings/force-newcomers-home', HttpRequestMethod.Post, { serverId: currentServerId(), enabled: nextEn });
+        if (rr.status < 300) {
+          forceNewcomersHomeCached = nextEn;
+          tell(player, `Force Newcomers to Home ${nextEn ? "enabled" : "disabled"}.`);
+        } else tell(player, "Failed to toggle Force Newcomers to Home.");
+      } else if (res.selection === 7) {
         const diffs = ["peaceful", "easy", "normal", "hard"];
         const df = await new ActionFormData().title("Synced Game Difficulty").body("Choose difficulty for all connected servers:")
           .button("Peaceful").button("Easy").button("Normal").button("Hard").button("Back").show(player);
@@ -2599,7 +2785,7 @@ async function openStenDashboard(player) {
             tell(player, `§aSynced game difficulty set to ${d.toUpperCase()}.`);
           } else tell(player, "Failed to set difficulty.");
         }
-      } else if (res.selection === 6) {
+      } else if (res.selection === 8) {
         const ws = data.features?.worldSync || { gamerulesEnabled: false, weatherEnabled: false, timeEnabled: false, weather: "clear", timeOfDay: 1000, gamerules: {} };
         const wsMenu = await new ActionFormData()
           .title("World Sync Settings")
@@ -2661,10 +2847,10 @@ async function openStenDashboard(player) {
             }
           }
         }
-      } else if (res.selection === 7) {
+      } else if (res.selection === 9) {
         const ok = await verifyEnrollment();
         tell(player, ok ? "SPI enrollment verified and heartbeat sent." : "SPI verification failed; check API logs.");
-      } else if (res.selection === 8) {
+      } else if (res.selection === 10) {
         tell(player, "Open My API -> Manage PCD -> Request Management to ask a Cloud owner for access.");
         await openMyApiMenu(player, {
           apiRequest, tell, isPlayerValid, kickPlayerById,
@@ -2675,7 +2861,7 @@ async function openStenDashboard(player) {
             for (const key of Object.values(CONFIG_KEYS)) { try { world.setDynamicProperty(key, undefined); } catch {} }
           }
         });
-      } else if (res.selection === 9) {
+      } else if (res.selection === 11) {
         await openMyApiMenu(player, {
           apiRequest, tell, isPlayerValid, kickPlayerById,
           onForceAutoIfSyncChanged: (val) => { forceAutoIfSyncCached = val !== false; },
@@ -3679,6 +3865,14 @@ system.runInterval(() => {
   const now = Date.now();
   for (const player of world.getAllPlayers()) {
     if (portalTransferring.has(player.id)) continue;
+    // Block players in Visitor Mode (unconsented, frozen PPI, or frozen PCD) from using portals.
+    if (visitorModeApplies(player)) {
+      if (portalCountdowns.has(player.id)) {
+        portalCountdowns.delete(player.id);
+        try { player.removeEffect?.("minecraft:nausea"); } catch {}
+      }
+      continue;
+    }
     let block;
     try { block = player.dimension.getBlock(player.location); } catch { continue; }
     if (!isPortalBlock(block)) {
@@ -3795,6 +3989,10 @@ system.runInterval(() => {
           } catch (arrErr) {
             console.warn(`[FutureBridge Portal] Could not queue arrival portal coords: ${arrErr}`);
           }
+        }
+        if (visitorModeApplies(player)) {
+          tellRaw(player, "fb.ui.visitor_mode");
+          return;
         }
         // Open Beta policy: players only — entities/companions stay safely on the origin server.
         unmountPlayerSafely(player);

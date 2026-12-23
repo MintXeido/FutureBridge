@@ -46,6 +46,10 @@ function createAdminOps({
   setHomeServer,
   getHomeJoinOnly,
   setHomeJoinOnly,
+  getLastSessionJoin = async () => false,
+  setLastSessionJoin = async () => false,
+  getForceNewcomersHome = async () => true,
+  setForceNewcomersHome = async () => true,
   getDifficulty,
   setDifficulty,
   getWorldSyncConfig,
@@ -523,6 +527,8 @@ function createAdminOps({
       const crossMessagingEnabled = await getCrossMessagingEnabled();
       const homeRespawnEnabled = await getHomeRespawnEnabled();
       const homeJoinOnly = await getHomeJoinOnly();
+      const lastSessionJoin = await getLastSessionJoin();
+      const forceNewcomersHome = await getForceNewcomersHome();
       const difficulty = await getDifficulty();
       const portalsEnabled = await getPortalsEnabled();
       const allowlistEnabled = await getAllowlistEnabled();
@@ -543,7 +549,7 @@ function createAdminOps({
         apiKeyPrefix: adminRow?.api_key_prefix || null,
         adminProfile: adminRow ? formatAdminProfile(adminRow) : null,
         freezes,
-        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode, worldSync },
+        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode, worldSync },
         lists: { allowlist: serverAllowlist, blocklist: serverBlocklist },
         stats,
         activeSessions: Number(activeSess[0]?.c || 1),
@@ -583,13 +589,33 @@ function createAdminOps({
       return true;
     }
 
-    // 2c-2c. Home-only direct join lock (default ON; prevents bypassing Home server)
+    // 2c-2c. Home-only direct join lock (mutually exclusive with lastSessionJoin)
     if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/home-join-only') {
       const b = await readJson(req);
       if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
       const homeJoinOnly = await setHomeJoinOnly(b.enabled);
       await auditEvent('api_home_join_only_toggle', homeJoinOnly ? 'enabled' : 'disabled');
-      sendJson(res, 200, { status: 'updated', homeJoinOnly });
+      sendJson(res, 200, { status: 'updated', homeJoinOnly, lastSessionJoin: await getLastSessionJoin() });
+      return true;
+    }
+
+    // 2c-2c2. Last Session Join (mutually exclusive with homeJoinOnly — redirects player to last server + pos)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/last-session-join') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
+      const lastSessionJoin = await setLastSessionJoin(b.enabled);
+      await auditEvent('api_last_session_join_toggle', lastSessionJoin ? 'enabled' : 'disabled');
+      sendJson(res, 200, { status: 'updated', lastSessionJoin, homeJoinOnly: await getHomeJoinOnly() });
+      return true;
+    }
+
+    // 2c-2c3. Force Newcomers to Home (default ON — independent; kicks players without a PPI on non-home servers)
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/force-newcomers-home') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') { sendJson(res, 400, { error: 'Expected boolean enabled' }); return true; }
+      const forceNewcomersHome = await setForceNewcomersHome(b.enabled);
+      await auditEvent('api_force_newcomers_home_toggle', forceNewcomersHome ? 'enabled' : 'disabled');
+      sendJson(res, 200, { status: 'updated', forceNewcomersHome });
       return true;
     }
 
