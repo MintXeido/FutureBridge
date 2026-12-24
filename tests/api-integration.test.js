@@ -57,7 +57,7 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     // 1. Health check reports 0.9.3, deprecated columns & fb_cross_chat table dropped, fb_settings defaults true, beta consent active.
     const health = await req('/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, '0.9.18');
+    assert.equal(health.json.version, '0.9.19');
     assert.ok(['communal', 'individual'].includes(health.json.architectureMode));
     assert.equal(sql("SHOW TABLES LIKE 'fb_cross_chat'"), '');
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='cross_messaging_enabled'"), 'true');

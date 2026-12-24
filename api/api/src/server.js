@@ -33,7 +33,7 @@ const { parseProperties, sendJson, readJson, bearerToken, authorized, createWebD
 const { initDb } = require('./schema');
 const { createDatabaseRouter, clearArchitectureState } = require('./db');
 
-const API_VERSION = '0.9.18';
+const API_VERSION = '0.9.19';
 const SPI_REQUEST_TTL_MS = 5 * 60 * 1000;
 const MASTER_ENDER_CHEST_ENABLED = false;
 const MAX_CHAT_RING = 150;
@@ -1922,10 +1922,11 @@ async function handler(req, res) {
       );
       if (!dest.length) return sendJson(res, 200, { status: 'no_destination_portal', queued: false });
       const d = dest[0];
-      const expiresAtMs = Date.now() + 120000;
+      // 10-minute arrival window so Exaroton/auto-start servers finish booting before ticket expiry.
+      const expiresAtMs = Date.now() + 10 * 60 * 1000;
       await pool.execute(
-        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, expires_at_ms)
-         VALUES (?,?,?,?,?,?,?,?)
+        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+         VALUES (?,?,?,?,?,?,?,0,'portal',NULL,?)
          ON DUPLICATE KEY UPDATE
            target_server_id=VALUES(target_server_id),
            dimension_id=VALUES(dimension_id),
@@ -1933,6 +1934,9 @@ async function handler(req, res) {
            origin_y=VALUES(origin_y),
            origin_z=VALUES(origin_z),
            axis=VALUES(axis),
+           is_home_respawn=0,
+           arrival_mode='portal',
+           target_player_name=NULL,
            expires_at_ms=VALUES(expires_at_ms)`,
         [b.playerId, b.targetServerId, d.dimension_id, d.origin_x, d.origin_y, d.origin_z, d.axis, expiresAtMs]
       );

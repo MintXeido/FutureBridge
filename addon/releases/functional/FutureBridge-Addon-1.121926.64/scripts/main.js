@@ -3967,34 +3967,15 @@ system.runInterval(() => {
           tellRaw(player, "fb.portal.partner_unavailable", [target?.serverName || target?.serverId || "unknown"]);
           return;
         }
-        // Exaroton-style auto-wake: if partner server is offline/starting, wake it and wait up to 90s!
+        // Send players straight to the target server immediately — providers like Exaroton
+        // auto-start on connect and place the player in their built-in waiting lobby.
+        // Fire /v1/portals/wake non-blocking in case an optional wake webhook is configured.
         if (target.status === "offline" || target.status === "starting" || target.status === "registered") {
           tellRaw(player, "fb.portal.starting", [target.serverName || target.serverId]);
-          try {
-            await apiRequest('/v1/portals/wake', HttpRequestMethod.Post, {
-              serverId: currentServerId(),
-              targetServerId: target.serverId
-            });
-          } catch {}
-          const waitDeadline = Date.now() + 90000;
-          let cameOnline = false;
-          while (Date.now() < waitDeadline && isPlayerValid(player)) {
-            const left = Math.max(1, Math.ceil((waitDeadline - Date.now()) / 1000));
-            actionBarRaw(player, "fb.portal.starting_bar", [target.serverName || target.serverId, left]);
-            await new Promise(r => system.runTimeout(r, 60));
-            const re = await apiRequest('/v1/portals/lookup', HttpRequestMethod.Post, {
-              serverId: currentServerId(), dimensionId: matched.dimensionId,
-              originX: matched.originX, originY: matched.originY, originZ: matched.originZ
-            });
-            if (re.status >= 200 && re.status < 300) {
-              const ri = parseBody(re, "Portal Wake Poll");
-              if (ri.targetServer?.status === "online") { target = ri.targetServer; cameOnline = true; break; }
-            }
-          }
-          if (!cameOnline) {
-            tellRaw(player, "fb.portal.wake_timeout", [target.serverName || target.serverId]);
-            return;
-          }
+          void apiRequest('/v1/portals/wake', HttpRequestMethod.Post, {
+            serverId: currentServerId(),
+            targetServerId: target.serverId
+          }).catch(() => {});
         }
         const session = onboarding.get(player.id);
         if (session?.consented && session?.playerId && (forceAutoIfSyncCached || autoIfSyncState.get(player.id) !== false)) {
