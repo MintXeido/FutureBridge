@@ -94,7 +94,7 @@ services:
       - futurebridge
 
   futurebridge-adminer:
-    image: adminer:4
+    image: adminer:6
     container_name: futurebridge-adminer
     profiles: ["db-console"]
     restart: unless-stopped
