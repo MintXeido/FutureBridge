@@ -19,6 +19,7 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
   # API Docker base image (api/Dockerfile)
   - package-ecosystem: "docker"
     directory: "/api"
@@ -33,6 +34,11 @@ updates:
     labels:
       - "dependencies"
       - "docker"
+    ignore:
+      # Stay on Node.js 22 LTS until explicitly upgrading major runtime versions.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+
   # Web Dashboard Docker base image (web/Dockerfile)
   - package-ecosystem: "docker"
     directory: "/web"
@@ -47,9 +53,22 @@ updates:
     labels:
       - "dependencies"
       - "docker"
+
   # Docker Compose service images (compose.yml: mariadb, adminer, etc.)
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "09:00"
+      timezone: "America/Puerto_Rico"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(docker)"
+    labels:
+      - "dependencies"
+      - "docker"
+    ignore:
+      # Stay on MariaDB 11.4 LTS to protect existing InnoDB data volumes.
+      - dependency-name: "mariadb"
+        versions: [">= 11.5"]

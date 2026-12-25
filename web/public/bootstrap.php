@@ -76,8 +76,11 @@ function api_request(string $path, string $method = 'GET', ?array $body = null, 
     $ctx = stream_context_create($opts);
     $raw = @file_get_contents(api_base_url() . $path, false, $ctx);
     $status = 0;
-    if (isset($http_response_header) && is_array($http_response_header)) {
-        foreach ($http_response_header as $line) {
+    $respHeaders = function_exists('http_get_last_response_headers')
+        ? http_get_last_response_headers()
+        : ($http_response_header ?? null);
+    if (is_array($respHeaders)) {
+        foreach ($respHeaders as $line) {
             if (preg_match('/^HTTP\/\S+\s+(\d{3})/', $line, $m)) {
                 $status = (int)$m[1];
                 break;
