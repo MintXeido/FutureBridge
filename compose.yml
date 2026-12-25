@@ -1,6 +1,6 @@
 services:
   futurebridge-mariadb:
-    image: mariadb:11.4
+    image: mariadb:13.1
     container_name: futurebridge-mariadb
     restart: unless-stopped
     command: --innodb-buffer-pool-size=256M --max-connections=40 --performance-schema=OFF
