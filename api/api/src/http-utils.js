@@ -73,8 +73,11 @@ function readJson(req) {
 }
 
 function bearerToken(req) {
-  const match = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || ''));
-  return match ? match[1] : '';
+  const raw = String(req.headers.authorization || '');
+  if (raw.length < 8 || raw.slice(0, 6).toLowerCase() !== 'bearer') return '';
+  const ch = raw.charCodeAt(6);
+  if (ch !== 32 && ch !== 9) return '';
+  return raw.slice(7).trim();
 }
 
 function authorized(req, token) {

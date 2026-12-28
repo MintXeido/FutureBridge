@@ -6,8 +6,11 @@
  *   node api/src/reset-admin-cli.js --clear
  *   node api/src/reset-admin-cli.js [username] [password]
  */
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const mysql = require('mysql2/promise');
-const { sha256, hashSecret, generateApiKey, generateAdminPassword } = require('./identity');
+const { hashSecret, generateApiKey, generateAdminPassword } = require('./identity');
 const { readArchitectureState, clearArchitectureState } = require('./db');
 
 async function main() {
@@ -56,13 +59,20 @@ async function main() {
          api_key_hash=VALUES(api_key_hash),
          api_key_prefix=VALUES(api_key_prefix),
          password_hash=VALUES(password_hash)`,
-      [username, sha256(apiKey), apiKeyPrefix, hashSecret(password)]
+      [username, hashSecret(apiKey), apiKeyPrefix, hashSecret(password)]
     );
     await pool.query('DELETE FROM fb_api_sessions');
-    console.log('API Admin credentials updated (previous sessions cleared):');
-    console.log(`  Username : ${username}`);
-    console.log(`  API Key  : ${apiKey}`);
-    console.log(`  Password : ${password}`);
+    const secretDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-admin-'));
+    fs.chmodSync(secretDir, 0o700);
+    const outFile = path.join(secretDir, 'credentials.txt');
+    fs.writeFileSync(
+      outFile,
+      `Username: ${username}\nAPI Key: ${apiKey}\nPassword: ${password}\n`,
+      { mode: 0o600 }
+    );
+    console.log('API Admin credentials updated (previous sessions cleared).');
+    console.log(`One-time credentials saved with 0600 permissions to: ${outFile}`);
+    console.log(`Read the file, store the credentials in your password manager, and delete it immediately (rm -rf ${secretDir}).`);
   } finally {
     await pool.end();
   }

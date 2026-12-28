@@ -1,6 +1,6 @@
 'use strict';
 
-const { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } = require('node:crypto');
+const { createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } = require('node:crypto');
 
 const UUID_REGEX = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const PIN_REGEX = /^\d{4}$/;
@@ -113,10 +113,9 @@ function normalizeRecoveryCode(code) {
 }
 
 function generateRecoveryCode() {
-  const bytes = randomBytes(12);
   let chars = '';
   for (let i = 0; i < 12; i++) {
-    chars += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
+    chars += RECOVERY_ALPHABET[randomInt(0, RECOVERY_ALPHABET.length)];
   }
   return `FB-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
 }
@@ -171,9 +170,8 @@ function generateApiKey() {
 
 function generateAdminPassword() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  const bytes = randomBytes(16);
   let out = '';
-  for (let i = 0; i < 16; i++) out += alphabet[bytes[i] % alphabet.length];
+  for (let i = 0; i < 16; i++) out += alphabet[randomInt(0, alphabet.length)];
   return out;
 }
 
@@ -195,11 +193,10 @@ const FB_WORD2 = [
 ];
 
 function generateFbUsername(withSuffix = false) {
-  const bytes = randomBytes(4);
-  const w1 = FB_WORD1[bytes[0] % FB_WORD1.length];
-  const w2 = FB_WORD2[bytes[1] % FB_WORD2.length];
+  const w1 = FB_WORD1[randomInt(0, FB_WORD1.length)];
+  const w2 = FB_WORD2[randomInt(0, FB_WORD2.length)];
   if (!withSuffix) return `${w1}${w2}`;
-  const num = 10 + (((bytes[2] << 8) | bytes[3]) % 990);
+  const num = randomInt(10, 1000);
   return `${w1}${w2}${num}`.slice(0, 32);
 }
 
@@ -214,10 +211,9 @@ const PCD_NOUNS = [
 ];
 
 function generatePcdName() {
-  const bytes = randomBytes(4);
-  const adj = PCD_ADJECTIVES[bytes[0] % PCD_ADJECTIVES.length];
-  const noun = PCD_NOUNS[bytes[1] % PCD_NOUNS.length];
-  const num = 10 + (((bytes[2] << 8) | bytes[3]) % 90);
+  const adj = PCD_ADJECTIVES[randomInt(0, PCD_ADJECTIVES.length)];
+  const noun = PCD_NOUNS[randomInt(0, PCD_NOUNS.length)];
+  const num = randomInt(10, 100);
   return `${adj}${noun}${num}`.slice(0, 40);
 }
 

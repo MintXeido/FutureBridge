@@ -321,7 +321,7 @@ function createAdminOps({
       const email = typeof b.email === 'string' && b.email.trim() ? b.email.trim().slice(0, 160) : null;
       await pool.execute(
         'INSERT INTO fb_api_admin(singleton_id, api_username, api_key_hash, api_key_prefix, password_hash, display_name, email, role) VALUES (1,?,?,?,?,?,?,?)',
-        [username, sha256(apiKey), apiKeyPrefix, hashSecret(rawPassword), displayName, email, 'Admin']
+        [username, hashSecret(apiKey), apiKeyPrefix, hashSecret(rawPassword), displayName, email, 'Admin']
       );
       await pool.execute(
         "INSERT INTO fb_settings(setting_key, value_json) VALUES ('architecture_mode', ?) ON DUPLICATE KEY UPDATE value_json=VALUES(value_json)",
@@ -420,7 +420,7 @@ function createAdminOps({
       }
       const apiKey = generateApiKey();
       const apiKeyPrefix = `${apiKey.slice(0, 10)}...`;
-      const apiKeyHash = sha256(apiKey);
+      const apiKeyHash = hashSecret(apiKey);
       const passwordHash = hashSecret(rawPassword);
       try {
         await pool.execute(
@@ -440,7 +440,7 @@ function createAdminOps({
       const { token, expiresAt } = await issueAdminSession(username);
       const serverRef = serverAuth.serverId || 'admin';
       await auditEvent('api_admin_register', 'ok', { serverId: serverAuth.serverId || null });
-      console.log(`[API Admin] First-time credentials registered via server=${serverRef} (keyPrefix=${apiKeyPrefix}).`);
+      console.log(`[API Admin] First-time credentials registered via server=${serverRef}.`);
       sendJson(res, 201, {
         status: 'registered',
         username,
@@ -473,7 +473,7 @@ function createAdminOps({
       const identifier = String(b.username || b.apiKey || '').trim();
       const password = String(b.password || '').trim();
       const userMatch = safeTokenEqual(identifier.toLowerCase(), String(row.api_username).toLowerCase());
-      const keyMatch = identifier.startsWith('fbk_') && safeTokenEqual(sha256(identifier), row.api_key_hash);
+      const keyMatch = identifier.startsWith('fbk_') && verifySecret(identifier, row.api_key_hash);
       const passMatch = verifySecret(password, row.password_hash);
       if (!identifier || !password || !(userMatch || keyMatch) || !passMatch) {
         await recordRateLimitFailure(ipScope);

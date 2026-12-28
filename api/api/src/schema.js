@@ -250,7 +250,7 @@ const schema = [
 `CREATE TABLE IF NOT EXISTS fb_api_admin (
   singleton_id TINYINT PRIMARY KEY DEFAULT 1,
   api_username VARCHAR(64) NOT NULL,
-  api_key_hash CHAR(64) NOT NULL,
+  api_key_hash VARCHAR(255) NOT NULL,
   api_key_prefix VARCHAR(16) NOT NULL,
   password_hash VARCHAR(255) NOT NULL,
   display_name VARCHAR(80) NULL,
@@ -526,9 +526,13 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0911-mec-lease-and-entity-rollback')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0912-ppi-blocks-and-live-freeze')");
 
-  // Extend fb_api_admin with profile/preference metadata columns for the redesigned API Account tab.
+  // Extend fb_api_admin with profile/preference metadata columns & scrypt-sized api_key_hash.
   const [admCols097] = await pool.query('SHOW COLUMNS FROM fb_api_admin');
   const admNames097 = new Set(admCols097.map(c => c.Field));
+  const apiKeyHashCol = admCols097.find(c => c.Field === 'api_key_hash');
+  if (apiKeyHashCol && String(apiKeyHashCol.Type || '').toLowerCase() === 'char(64)') {
+    await pool.query('ALTER TABLE fb_api_admin MODIFY COLUMN api_key_hash VARCHAR(255) NOT NULL');
+  }
   if (!admNames097.has('display_name')) await pool.query('ALTER TABLE fb_api_admin ADD COLUMN display_name VARCHAR(80) NULL AFTER password_hash');
   if (!admNames097.has('email')) await pool.query('ALTER TABLE fb_api_admin ADD COLUMN email VARCHAR(160) NULL AFTER display_name');
   if (!admNames097.has('role')) await pool.query("ALTER TABLE fb_api_admin ADD COLUMN role VARCHAR(40) NOT NULL DEFAULT 'Operator' AFTER email");
