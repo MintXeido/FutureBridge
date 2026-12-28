@@ -1,0 +1,196 @@
+# FutureBridge
+
+**Cross-server player identity, consent-gated onboarding, Player Cloud Data (PCD), and animated cross-server portals for Minecraft Bedrock Dedicated Servers.**
+
+> **Pre-Release Warning — Not Ready for Production**
+>
+> FutureBridge is currently under active development and **is not yet ready for production use**. Features, commands, and database schemas may change without notice, and the project **still requires further security hardening, audits, and revisions** before being deployed on live public servers. Use only in isolated testing environments and maintain regular MariaDB and world backups.
+
+---
+
+## Current Verified Component Versions
+
+| Component | Version | Notes |
+| --- | --- | --- |
+| **Behavior Pack (BP)** | `1.121926.64` | Manifest `1.0.56`, `min_engine_version` `1.26.0`, `@minecraft/server` `2.13.0-beta` |
+| **Resource Pack (RP)** | `1.121926.48` | Manifest `1.0.17`, `min_engine_version` `1.26.0`, flat portals, HUD indicators, 29 locales |
+| **FutureBridge API** | `0.9.19` | Node.js 22 + MariaDB 11.4, Communal & Individual (`PEN` + `STEN`) database modes |
+| **Web Dashboard** *(optional)* | PHP 8.3 | Docker Compose `--profile web`, zero direct database access (English-only in beta) |
+
+---
+
+## What Is FutureBridge?
+
+FutureBridge links multiple **Minecraft Bedrock Dedicated Servers (BDS)** together through a self-hosted **Node.js + MariaDB Web API**, allowing players to travel seamlessly between worlds while carrying their inventory, equipment, and player state.
+
+### Core Capabilities
+
+- **Privacy-First Identity (Zero XUIDs, Zero Raw Usernames):** FutureBridge issues persistent, opaque UUID-based **FutureBridge Player IDs (`fb_ppi`)** shared across enrolled servers. Raw Minecraft usernames are never stored in MariaDB; lookups use server-scoped keyed HMAC-SHA-256 digests (`FB_USERNAME_HASH_KEY`), and Minecraft XUIDs are never persisted.
+- **Consent-Gated Onboarding:** Mandatory and optional consent documents are tracked and versioned independently. Players who decline updated mandatory terms remain in **Visitor Mode** for protected services while retaining access to `/futurebridge:pen` and privacy/deletion controls. Unconfigured servers never block gameplay.
+- **Player Cloud Data (PCD) & Auto IF-Sync:** Synchronizes inventory and hotbar layout, equipped armor, offhand, enchantments, custom names/lore, writable and signed books, bundle/shulker box contents, health, hunger, saturation, XP, active effects, tags, selected hotbar slot, and gamemode (`Survival`, `Creative`, `Adventure`, `Spectator`). Supports personal clouds and shared **Pool** clouds with PIN protection and recovery codes.
+- **Cross-Server Portals:** Build 4×5 quartz portals to pair two enrolled Bedrock servers with color-coded flat animated portal planes, countdown transfer protection, and automatic pre-transfer state sync.
+- **Operational & Security Controls:** Built-in API outage protection, **Panic Mode**, **Lockdown Mode**, and provider-agnostic server auto-wake webhooks.
+
+---
+
+## Working with the FutureBridge BP & RP Add-Ons
+
+### 1. Server Requirements
+
+FutureBridge requires a **Minecraft Bedrock Dedicated Server (BDS)** running `1.26.0` or newer with Script API Beta modules enabled.
+
+The Behavior Pack (`FutureBridge-Addon-1.121926.64`) depends on the following Bedrock Script API modules:
+
+- `@minecraft/server` (`2.13.0-beta`)
+- `@minecraft/server-net` (`1.0.0-beta`) — required for HTTP communication with the FutureBridge API
+- `@minecraft/server-ui` (`2.0.0`) — required for in-game forms and dashboards
+- `@minecraft/server-admin` (`1.0.0-beta`) — required for cross-server `transferPlayer` calls
+
+Make sure `@minecraft/server-net` and `@minecraft/server-admin` are explicitly permitted in your Bedrock Dedicated Server's `config/default/permissions.json`:
+
+```json
+{
+  "allowed_modules": [
+    "@minecraft/server-gametest",
+    "@minecraft/server",
+    "@minecraft/server-ui",
+    "@minecraft/server-admin",
+    "@minecraft/server-editor",
+    "@minecraft/server-net"
+  ]
+}
+```
+
+### 2. Installing the Behavior Pack & Resource Pack
+
+1. **Stop your Bedrock Dedicated Server completely** before installing or updating packs.
+2. Copy the Behavior Pack (`FutureBridge-Addon-1.121926.64`) into your server's `behavior_packs/` directory and activate it in `worlds/<world_name>/world_behavior_packs.json`.
+3. Copy the companion Resource Pack (`FutureBridge-RP-1.121926.48`) into your server's `resource_packs/` directory and activate it in `worlds/<world_name>/world_resource_packs.json`.
+   - The Behavior Pack explicitly depends on the Resource Pack (`f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, version `1.0.17`), so both packs must be installed together.
+4. Start your Bedrock Dedicated Server and verify in the console that FutureBridge loaded cleanly, or run `/futurebridge:version` in-game.
+
+> **Pack Swap Safety Warning**
+>
+> **Always stop your Bedrock Dedicated Server(s) completely** before swapping, upgrading, or removing FutureBridge Behavior or Resource Packs. Never hot-swap pack folders on a running server. If you are also upgrading the FutureBridge API, always back up MariaDB before applying schema migrations.
+
+### 3. In-Game Commands
+
+All commands are registered under the `futurebridge:` namespace (Bedrock also exposes short forms where unambiguous, such as `/pen`, `/sten`, and `/ctp`):
+
+| Command | Permission | Description |
+| --- | --- | --- |
+| `/futurebridge:setup` | Operator | Opens the 2-mode **SPI Setup** wizard (**S-to-A Setup** or **A-to-S Setup**) to enroll this Bedrock server with your FutureBridge API. |
+| `/futurebridge:pen` (`/pen`) | All Players | Opens the player identity, privacy, and Cloud dashboard (**My Profile**, **My Cloud**, **Join Cloud**, **Recover**). |
+| `/futurebridge:sten` (`/sten`) | Operator | Opens the operator SPI/STEN dashboard (enrolled servers, transfer host/port setup, enrollment verification, and **My API**). |
+| `/futurebridge:store` | All Players* | Manually uploads inventory and equipment to Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
+| `/futurebridge:restore` | All Players* | Manually restores available entries from Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
+| `/futurebridge:consent` | All Players | Reviews or accepts the active mandatory FutureBridge consent notice. |
+| `/futurebridge:ctp` (`/ctp`) | Operator | Cross-server teleport (`/ctp <victim> <dest\|x y z> [server\|@h\|@d]`). Run without arguments to open a form. |
+| `/futurebridge:version` | All Players | Displays the installed FutureBridge add-on and manifest version. |
+| `/futurebridge:help` | All Players | Lists available FutureBridge commands in chat. |
+
+### 4. Player Dashboard UX (`/futurebridge:pen`)
+
+In player-facing forms, FutureBridge uses approachable names for underlying system concepts:
+
+- **My Profile** *(My PPI)* — View your FutureBridge identity summary, set or change your FutureBridge username, request a 12-hour data export link, request or cancel 24-hour account deletion, toggle **Auto IF-Sync**, toggle **Cross-Messaging** (relays chat automatically across portal-linked servers via Bedrock chat events using an ephemeral 2-minute buffer), and toggle opt-in **Operator Management** (disabled by default).
+- **My Cloud** *(My PCD)* — View your **Primary User** or **Secondary User** role and total member count. Primary owners can run Quick Setup, rename their Cloud, change their 4-digit PIN, regenerate their **Recovery Code**, enable/disable Shared Pool Cloud, manage shared/blocked members, and toggle opt-in Operator Management. Secondary users can view dormant entries, merge their own dormant Cloud, or leave a shared Cloud.
+- **Join Cloud** *(Join PCD)* — Enter a host's FutureBridge username, Cloud name, and 4-digit PIN to preview and join a shared Pool Cloud, either keeping your own Cloud dormant until you leave or permanently merging it into the shared pool.
+- **Recover** — Recover Cloud ownership using your **Recovery Code**, FutureBridge username, and Cloud name (no PIN required), then set a new 4-digit PIN.
+
+### 5. Building & Pairing Cross-Server Portals
+
+1. Build a **4×5** vertical frame using any quartz block variant (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow **2×3** interior. No item frames are required.
+2. As an **operator**, right-click the quartz frame with **Flint & Steel** to open the **Link FutureBridge Portal** form and select a registered target server.
+3. The portal enters `pending_pair` state until an operator on the partner server builds a reciprocal 4×5 quartz portal targeting your server back.
+4. Once paired, both portals ignite automatically with flat 2px-thick animated portal planes in a shared deterministic color (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). Breaking either portal extinguishes its partner automatically.
+5. **Traveling through a portal:** Stand inside an active portal for a **5-second hotbar countdown** (step out to cancel). Before transferring, FutureBridge runs a locked, verified `fsync` state upload and queues a portal arrival so you spawn centered inside the destination portal with a **10-second arrival grace** to prevent teleport loops.
+
+### 6. HUD Syncing Indicator & 29 Supported Locales
+
+- **HUD Indicators (`ui/hud_screen.json`):** The Resource Pack displays a subtle blinking light-blue **Syncing** dot in the top-right corner during automatic I-Sync / F-Sync operations (eliminating routine chat clutter) and a blinking red **Sync Error** indicator if a sync fails.
+- **Localization:** FutureBridge Resource Pack `1.121926.48` ships with all **29 official Minecraft Bedrock Edition locales** (`en_US`, `en_GB`, `es_ES`, `es_MX`, `pt_PT`, `pt_BR`, `fr_FR`, `fr_CA`, `de_DE`, `nl_NL`, `da_DK`, `fi_FI`, `nb_NO`, `sv_SE`, `bg_BG`, `cs_CZ`, `el_GR`, `hu_HU`, `it_IT`, `pl_PL`, `ru_RU`, `sk_SK`, `tr_TR`, `uk_UA`, `id_ID`, `ja_JP`, `ko_KR`, `zh_CN`, `zh_TW`). Unsupported regional variants fall back automatically to their nearest base locale in the Minecraft client.
+
+---
+
+## Navigating the FutureBridge Web API & Optional Web Dashboard
+
+### 1. Deploying the API & MariaDB with Docker Compose
+
+FutureBridge runs on **Node.js 22** (`futurebridge-api`, port `3000`) and **MariaDB 11.4** (`futurebridge-mariadb`, bound locally to `127.0.0.1:3306`).
+
+1. Configure your root `.env` file with your own generated secrets (such as `MARIADB_PASSWORD`, `MARIADB_ROOT_PASSWORD`, `FB_USERNAME_HASH_KEY`, `STEN_ADMIN_TOKEN`, `SPI_ENROLLMENT_TOKEN`, and `LAN_IP`). **Never commit `.env` or share real secrets.**
+2. Start the core stack:
+   ```bash
+   docker compose up -d
+   ```
+3. To include the **optional PHP 8.3 Web Dashboard** (bound locally to `127.0.0.1:8089` and proxied through the API):
+   ```bash
+   docker compose --profile web up -d
+   ```
+
+> **Security Note:** The PHP Web Dashboard has **zero direct database access** — it communicates exclusively with `futurebridge-api` over the internal Docker network using strict CSRF protection, `HttpOnly`/`SameSite=Lax` sessions, and `default-src 'self'` CSP headers.
+
+### 2. First-Time API Setup (`/setup`): Communal vs. Individual Architecture
+
+Open `<your-api-url>/setup` in your browser to choose your MariaDB architecture before enrolling servers. This choice is **permanently locked** after setup (it can only be unlocked via Factory Reset with architecture unlock or `node api/src/reset-admin-cli.js --unlock-architecture`):
+
+| Architecture Mode | Layout | Best For |
+| --- | --- | --- |
+| **Communal** *(default)* | Single MariaDB database containing both **PEN** and **STEN** tables. | Simplest setup and lowest RAM footprint. |
+| **Individual** *(dual-DB)* | Two separate MariaDB databases with **zero cross-database foreign keys**: **PEN** (`futurebridge_pen`, 19 player/cloud/consent tables) and **STEN** (`futurebridge_sten`, 13 server/portal/admin/audit tables). | Strict logical isolation between player data (PEN) and server/operator infrastructure (STEN). |
+
+For direct database inspection, keep MariaDB bound to `127.0.0.1:3306` and connect with **DBeaver over an SSH tunnel** (`ssh -L 3307:127.0.0.1:3306 <user>@<vps-host>`). An optional web console (`<your-api-url>/db` via Adminer) is disabled by default and can be enabled behind HTTPS/basic auth with `FB_DB_ADMINER_ENABLED=true docker compose --profile web --profile db-console up -d`.
+
+### 3. Enrolling a Bedrock Server with the API (`/futurebridge:setup`)
+
+Once the API is running, join your Bedrock server as an operator and run `/futurebridge:setup`. Choose one of two enrollment flows:
+
+1. **S-to-A Setup (Server to API):**
+   - Enter your **API base URL** (for example, `https://api.example.com`), a stable **Server ID** (such as `CocoaSMP`), **Server display name**, optional **Server provider** and **Minecraft version**, and whether to designate this server as the **Home Server** (only one allowed).
+   - If the server is allowlisted, it auto-approves immediately. Otherwise, FutureBridge creates a **5-minute pending request** and auto-polls until you approve it in the Web Dashboard (**SPI → Requests**) or via terminal CLI:
+     ```bash
+     docker exec futurebridge-api node api/src/spi-cli.js list
+     docker exec futurebridge-api node api/src/spi-cli.js approve <requestId>
+     ```
+2. **A-to-S Setup (API to Server):**
+   - Pre-create a server entry in the Web Dashboard (**SPI → Requests**) to generate a one-time **Enrollment Token** (no expiration; automatically deleted upon redemption).
+   - In-game, run `/futurebridge:setup` → **A-to-S Setup**, paste your **API base URL** and **Enrollment Token**, and the server enrolls immediately.
+
+After enrollment, configure each server's public **transfer hostname and port** in `/futurebridge:sten` or the Web Dashboard so cross-server portals can transfer players cleanly.
+
+### 4. Using the Optional Web Dashboard
+
+When running with `--profile web`, navigate to:
+
+- **`/setup`** — Initial PEN/STEN database architecture selection.
+- **`/register`** — First-time API admin account registration (or register in-game via `/futurebridge:sten` → **My API**).
+- **`/login`** — Sign in with your API Admin Username (or API Key) and Password.
+- **`/dashboard`** — Mobile-responsive drawer interface for managing:
+  - **PPI & PCD:** Searchable lists of opted-in profiles and Cloud containers (requires player opt-in `allow_op_management` for operator interventions).
+  - **SPI:** Server metadata (provider, Minecraft version, online/offline status), allowlist/blocklist controls, pending S-to-A approvals, A-to-S token pre-creation, and access revocation.
+  - **Database & Safety:** Architecture status, **Force Auto IF-Sync** toggle, global freezes (`PDS`/`PCD`/`PPI`/`SPI`), **Panic Mode**, and **Lockdown Mode**.
+  - **API Account:** Credential and API key rotation (also manageable from the terminal via `reset-admin-cli.js`).
+
+### 5. Safety Controls: Outage Protection, Panic, Lockdown & Auto-Wake
+
+- **API Outage Protection:** If an enrolled Bedrock server loses connectivity to `futurebridge-api`, non-operators are automatically disconnected with a safety notice to protect their Player Cloud Data from desync or loss, while operators remain connected with a warning.
+- **Panic Mode (Stability / Outage):** Toggle in `/dashboard?tab=db` or via `docker exec futurebridge-api node api/src/panic-cli.js panic on|off`. Keeps operators online to diagnose and back up MariaDB while safely disconnecting non-operators.
+- **Lockdown Mode (Security Breach / Tampering):** Toggle in `/dashboard?tab=db` or via `panic-cli.js lockdown on|off`. Freezes all global scopes (`PDS`, `PCD`, `PPI`, `SPI`), blocks Cloud merges/claims (`423 lockdown_active`), forces `force_auto_if_sync = true`, disables Shared PCD, clears active onboarding sessions, and disconnects non-operators. Lifting Lockdown requires API password verification or direct terminal access.
+- **Provider-Agnostic Auto-Wake Webhooks:** Entering a portal to an `offline` or `starting` server triggers `POST /v1/portals/wake` and an optional outbound webhook (`FB_SERVER_WAKE_WEBHOOK_URL` + `FB_SERVER_WAKE_WEBHOOK_TOKEN`), showing players a waiting countdown of up to 90 seconds and transferring them automatically once the destination server reports `online`. Works with Exaroton, Pterodactyl, CubeCoders AMP, Docker, or custom VPS relays.
+
+---
+
+## Links & Support
+
+- **GitHub Repository:** [MintXeido/FutureBridge](https://github.com/MintXeido/FutureBridge)
+- **Bug Reports & Feature Requests:** [GitHub Issues](https://github.com/MintXeido/FutureBridge/issues)
+- **Architecture & Sync Design:** [Player State Sync Architecture](https://github.com/MintXeido/FutureBridge/blob/main/docs/Player-State-Sync-Architecture.md)
+- **Incident Response:** [Panic & Lockdown Policies](https://github.com/MintXeido/FutureBridge/blob/main/docs/PANIC_AND_LOCKDOWN_POLICIES.md)
+- **Server Hosting Adapters:** [Provider-Agnostic Server Adapter Guide](https://github.com/MintXeido/FutureBridge/blob/main/docs/SERVER_PROVIDERS.md)
+- **Localization:** [Language Support (29 Bedrock Locales)](https://github.com/MintXeido/FutureBridge/blob/main/docs/LANGUAGE_SUPPORT.md)
+- **Legal (Beta):** [Privacy Policy](https://github.com/MintXeido/FutureBridge/blob/main/PRIVACY_POLICY.md) | [Terms of Service](https://github.com/MintXeido/FutureBridge/blob/main/TERMS_OF_SERVICE.md)
+
+---
+
+*Copyright © DynaMint Crafts*
