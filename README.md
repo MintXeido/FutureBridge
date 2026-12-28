@@ -40,14 +40,14 @@ FutureBridge supports two database layouts chosen during **API `/setup`** (locke
 - Opaque UUID-based FutureBridge Player IDs (`fb_ppi`) shared across enrolled servers.
 - Raw Minecraft usernames are never persisted; lookups use keyed HMAC-SHA-256 digests (`FB_USERNAME_HASH_KEY`).
 - Sensitive credentials (4-digit PINs, recovery codes, API admin password) are stored as salted `scrypt` hashes or SHA-256 digests (`fb_api_sessions`, `fb_api_admin.api_key_hash`).
-- Mandatory and optional consent are tracked independently and versioned; declining updated mandatory terms keeps players in Visitor Mode for protected services while leaving `/futurebridge:pendashboard` and privacy/deletion controls accessible.
+- Mandatory and optional consent are tracked independently and versioned; declining updated mandatory terms keeps players in Visitor Mode for protected services while leaving `/futurebridge:pen` and privacy/deletion controls accessible.
 - Unconfigured servers (or servers whose SPI auth was rejected) do not display Visitor Mode or block gameplay.
 
 ### Player Cloud Data (PCD) & State Sync
 - **Manual `/futurebridge:store` & `/futurebridge:restore`:** Mergeable cloud chest (`fb_pcd_chest`) grouped under a dedicated `fb_pcds` container. After verified store read-back, local inventory and equipment are cleared to prevent duplication. On restore, items return to original slots first, then free slots, then drop into the world if full.
 - **Rich Item & Player State:** Preserves inventory/hotbar layout, equipped armor, offhand, enchantments, custom names/lore, writable/signed book pages, bundles/shulker box contents, health, hunger, saturation, XP, active effects (expiration timestamps), tags, selected hotbar slot, and **gamemode** (`Survival`, `Creative`, `Adventure`, `Spectator`).
-- **Auto IF-Sync & Force Auto IF-Sync:** Enabled by default (`fb_settings.force_auto_if_sync = true`, toggleable in `/futurebridge:stendashboard` → **My API** and web dashboard). While **Force Auto IF-Sync** is enabled, manual `/futurebridge:store` and `/futurebridge:restore` are disabled for non-operators (operators keep access).
-- **UX Naming:** On `/futurebridge:pendashboard` (player-facing forms), `My PPI` is displayed as **My Profile**, `My PCD` as **My Cloud**, and `Join PCD` as **Join Cloud**.
+- **Auto IF-Sync & Force Auto IF-Sync:** Enabled by default (`fb_settings.force_auto_if_sync = true`, toggleable in `/futurebridge:sten` → **My API** and web dashboard). While **Force Auto IF-Sync** is enabled, manual `/futurebridge:store` and `/futurebridge:restore` are disabled for non-operators (operators keep access).
+- **UX Naming:** On `/futurebridge:pen` (player-facing forms), `My PPI` is displayed as **My Profile**, `My PCD` as **My Cloud**, and `Join PCD` as **Join Cloud**.
 - **Legal Docs:** Full beta [Privacy Policy](PRIVACY_POLICY.md) and [Terms of Service](TERMS_OF_SERVICE.md) live in the repo root and are summarized in mandatory consent version `2026-12-20-beta-1`.
 - **Syncing Indicator:** RP `1.121926.33` renders a blinking light-blue circle in the top-right corner during automatic I-Sync / F-Sync via `ui/hud_screen.json`, suppressing routine chat clutter.
 - **Exaroton-Style Auto-Wake:** Entering a portal to an `offline`/`starting` server triggers `POST /v1/portals/wake` (and optional `FB_SERVER_WAKE_WEBHOOK_URL`), shows a waiting countdown up to 90s, and auto-transfers once the target reports `online`.
@@ -56,7 +56,7 @@ FutureBridge supports two database layouts chosen during **API `/setup`** (locke
 - **API Outage Protection:** If a configured server loses connection to the API, non-operators are kicked with a safety message to protect PCD data; operators stay connected with a warning.
 
 ### Dashboards
-- **`/futurebridge:pendashboard` (Players):**
+- **`/futurebridge:pen` (`/pen`, Players):**
   - **My PPI:** View summary, set/change FB username, request 12h data export link, request/cancel 24h deletion (unowned shared PCDs get a 48h grace period), toggle Auto IF-Sync, toggle **Cross-Messaging** (relays chat across portal-linked servers; ephemeral 2-minute buffer), and toggle opt-in **Operator Management** (default disabled). Sensitive actions require Minecraft username confirmation.
   - **My PCD:** Shows **Primary User** or **Secondary User** role and total member count **including the primary owner**. Shared PCDs use **Pool-only** mode (shared item pool with no per-player item tracking or fair-share return; Contributive mode was set aside and `shared_mode` / `contributed_by_player_id` were dropped in API `0.8.7`). Primary owners manage Quick Setup, rename, two-step PIN change, **Regenerate Recovery Code**, enable/disable Shared Pool PCD, toggle opt-in **Operator Management** (all owner confirmations use the host's **FutureBridge username**), and manage shared/blocked members (cannot leave own PCD). Secondary users see a read-only summary, **Own Dormant Entries**, an optional **Merge My Dormant PCD** action (when dormant entries > 0), and **Leave Shared PCD**.
   - **Join PCD:** Prompts for host username, PCD name, and 4-digit PIN, then previews the target via `POST /v1/pcd/join/preview` and displays a **Confirm Join Shared PCD** dialog explaining Pool PCD rules (plus a warning if the player is already in another shared PCD that they will leave first). Offers two options:
@@ -64,7 +64,7 @@ FutureBridge supports two database layouts chosen during **API `/setup`** (locke
     2. **Join & Merge Own PCD** — extra warning confirmation that merged entries permanently join the shared pool and cannot be separated on leave.
   - **Recover:** Accepts `Recovery Code`, `FB Username`, and `PCD Name` (no PIN required). Restores ownership to the recoverer, kicks any previous owner, clears the old PIN, and prompts to set a new 4-digit PIN.
   - **Display NameTag:** Players appear as their PCD host's FutureBridge username (`displayHostUsername`), or their Minecraft username if not in/owning a configured PCD.
-- **`/futurebridge:stendashboard` (Operators):**
+- **`/futurebridge:sten` (`/sten`, Operators):**
   - SPI summary of enrolled servers (`online`/`offline` via 90s heartbeat timeout), transfer host/port setup, enrollment verification/heartbeat, and **My API**.
   - **My API (`fb_api_admin`):** On first access, displays a **First-Time Register** form with a server-generated editable password and privately sends the permanent Username, API Key (`fbk_...`), and Password in chat. Subsequent logins accept API Username or API Key + Password. Includes:
     - **Force Auto IF-Sync** (default **Enabled**): Blocks manual `/store` and `/restore` for non-operators (operators keep access) and forces Auto IF-Sync ON across enrolled servers.
