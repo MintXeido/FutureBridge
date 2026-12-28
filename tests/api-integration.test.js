@@ -66,7 +66,7 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='force_auto_if_sync'"), 'true');
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='shared_pcd_enabled'"), 'true');
-    assert.equal(sql("SELECT version FROM fb_consent_docs WHERE document_key='mandatory-core' AND is_active=1"), '2026-12-20-beta-1');
+    assert.equal(sql("SELECT version FROM fb_consent_docs WHERE document_key='mandatory-core' AND is_active=1"), '2026-12-28-beta-2');
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);

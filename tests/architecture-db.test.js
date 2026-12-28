@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { schema, PEN_SCHEMA, STEN_SCHEMA, initDb } = require('../api/api/src/schema');
+const { schema, PEN_SCHEMA, STEN_SCHEMA, seedMandatoryConsent, initDb } = require('../api/api/src/schema');
 const {
   PEN_TABLES,
   STEN_TABLES,
@@ -191,4 +191,69 @@ test('initDb applies XUID-HMAC additive migration once and is idempotent on subs
     s.startsWith('ALTER TABLE fb_identities') || s.startsWith('ALTER TABLE fb_onboarding')
   );
   assert.equal(xuidAltersRun2.length, 0);
+});
+
+test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disclosure idempotently', async () => {
+  const docs = new Map([
+    ['mandatory-core:2026-12-20-beta-1', {
+      document_key: 'mandatory-core',
+      version: '2026-12-20-beta-1',
+      title: 'FutureBridge Privacy Policy & Terms of Service (Beta)',
+      body: 'prior',
+      is_mandatory: 1,
+      is_active: 1
+    }]
+  ]);
+  let calls = [];
+
+  const penPool = {
+    async execute(sql, params = []) {
+      const s = String(sql).trim();
+      calls.push({ sql: s, params });
+      if (s.startsWith('SELECT document_key FROM fb_consent_docs')) {
+        const key = `${params[0]}:${params[1]}`;
+        return [docs.has(key) ? [{ document_key: params[0] }] : []];
+      }
+      if (s.startsWith('UPDATE fb_consent_docs SET is_active=0')) {
+        const skipVersion = params[0];
+        for (const row of docs.values()) {
+          if (row.document_key === 'mandatory-core' && row.is_mandatory === 1 && row.version !== skipVersion) {
+            row.is_active = 0;
+          }
+        }
+        return [{}];
+      }
+      if (s.startsWith('INSERT IGNORE INTO fb_consent_docs')) {
+        const [document_key, version, title, body] = params;
+        const key = `${document_key}:${version}`;
+        if (!docs.has(key)) {
+          docs.set(key, { document_key, version, title, body, is_mandatory: 1, is_active: 1 });
+        }
+        return [{}];
+      }
+      throw new Error(`Unexpected SQL in seedMandatoryConsent: ${s}`);
+    }
+  };
+
+  // Run 1: Deactivates prior mandatory-core version and inserts 2026-12-28-beta-2 as active.
+  await seedMandatoryConsent({ penPool });
+  assert.equal(docs.get('mandatory-core:2026-12-20-beta-1').is_active, 0);
+  const current = docs.get('mandatory-core:2026-12-28-beta-2');
+  assert.ok(current, '2026-12-28-beta-2 must be inserted');
+  assert.equal(current.is_mandatory, 1);
+  assert.equal(current.is_active, 1);
+  assert.match(current.body, /mc-api\.io/i);
+  assert.match(current.body, /minecraft-xuid-hmac/);
+  assert.match(current.body, /fb_ppi/);
+  assert.match(current.body, /NEVER stored/i);
+  assert.equal(calls.length, 3);
+
+  // Run 2: Idempotent — only checks existence and performs no UPDATE or INSERT.
+  calls = [];
+  await seedMandatoryConsent({ penPool });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].sql.startsWith('SELECT document_key FROM fb_consent_docs'), true);
+  const activeDocs = [...docs.values()].filter(d => d.document_key === 'mandatory-core' && d.is_active === 1);
+  assert.equal(activeDocs.length, 1);
+  assert.equal(activeDocs[0].version, '2026-12-28-beta-2');
 });

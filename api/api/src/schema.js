@@ -616,15 +616,16 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
 
 async function seedMandatoryConsent(pool) {
   const target = pool.penPool || pool;
-  const version = '2026-12-20-beta-1';
+  const version = '2026-12-28-beta-2';
   const [rows] = await target.execute('SELECT document_key FROM fb_consent_docs WHERE document_key=? AND version=?', ['mandatory-core', version]);
   if (rows.length) return;
   const body = [
-    'FutureBridge Mandatory Consent — Privacy Policy & Terms of Service (Beta 2026-12-20)',
+    'FutureBridge Mandatory Consent — Privacy Policy & Terms of Service (Beta 2026-12-28)',
     '',
     'PRIVACY POLICY SUMMARY:',
-    '- No Minecraft XUIDs are ever collected or used. Usernames are never stored raw; only a keyed HMAC-SHA-256 digest is saved for lookup.',
-    '- Stored data: opaque FutureBridge Player ID, custom FB username, consent version/timestamp, Cloud data (inventory, hotbar, armor, offhand, books, bundles, shulkers), extended player state, presence, portal links, and ephemeral cross-chat (purged after 2 minutes).',
+    '- When XUID lookup is enabled, FutureBridge performs a server-side Bedrock XUID lookup via third-party processor mc-api.io using your Xbox gamertag to recognize your account across username changes.',
+    '- Raw Minecraft XUIDs and raw Minecraft usernames are NEVER stored in MariaDB, logs, caches, or exports; only a domain-separated keyed HMAC-SHA-256 digest of your XUID (minecraft-xuid-hmac) and a keyed HMAC-SHA-256 username digest are saved for lookup.',
+    '- Stored data: opaque FutureBridge Player ID (fb_ppi) referencing all PCDs, chests, snapshots, and presence; custom FB username, consent version/timestamp, Cloud data (inventory, hotbar, armor, offhand, books, bundles, shulkers), extended player state, presence, portal links, and ephemeral cross-chat (purged after 2 minutes).',
     '- Cloud PINs and recovery codes are stored only as salted scrypt hashes. Operator Management is opt-in per Profile and Cloud.',
     '- Data export links expire after 12 hours. Deletion requests have a 24-hour grace period (48 hours for unowned shared Clouds).',
     '',
@@ -639,7 +640,7 @@ async function seedMandatoryConsent(pool) {
   await target.execute("UPDATE fb_consent_docs SET is_active=0 WHERE document_key='mandatory-core' AND is_mandatory=1 AND version<>?", [version]);
   await target.execute(
     'INSERT IGNORE INTO fb_consent_docs(document_key,version,title,body,is_mandatory,is_active) VALUES (?,?,?,?,1,1)',
-    ['mandatory-core', version, 'FutureBridge Privacy Policy & Terms of Service (Beta)', body]
+    ['mandatory-core', version, 'FutureBridge Privacy Policy & Terms of Service (Beta 2026-12-28)', body]
   );
 }
 
