@@ -2,10 +2,16 @@ Add under the futurebridge-api service's environment section in compose.yml:
 
   FB_USERNAME_HASH_KEY: ${FB_USERNAME_HASH_KEY:?Set FB_USERNAME_HASH_KEY in the root .env}
   FB_USERNAME_HASH_KEY_VERSION: ${FB_USERNAME_HASH_KEY_VERSION:-v1}
+  FB_XUID_HASH_KEY: ${FB_XUID_HASH_KEY:-}
+  FB_XUID_HASH_KEY_VERSION: ${FB_XUID_HASH_KEY_VERSION:-v1}
+  FB_MC_API_KEY: ${FB_MC_API_KEY:-}
+  FB_XUID_LOOKUP_ENABLED: ${FB_XUID_LOOKUP_ENABLED:-}
+  FB_MC_API_TIMEOUT_MS: ${FB_MC_API_TIMEOUT_MS:-3000}
   SPI_ENROLLMENT_TOKEN: ${SPI_ENROLLMENT_TOKEN:-}
   STEN_ADMIN_TOKEN: ${STEN_ADMIN_TOKEN:?Set STEN_ADMIN_TOKEN in the root .env}
   IDENTITY_BRIDGE_TOKEN: ${IDENTITY_BRIDGE_TOKEN:-}
 
-Generate FB_USERNAME_HASH_KEY independently (e.g. 32 random bytes hex-encoded).
+Generate FB_USERNAME_HASH_KEY (and optionally FB_XUID_HASH_KEY) independently (e.g. 32 random bytes hex-encoded).
+Set FB_MC_API_KEY only via environment configuration (never commit or log API keys). When FB_XUID_LOOKUP_ENABLED is unset, lookup defaults to enabled only if FB_MC_API_KEY is set.
 Keep all secrets private and outside the database.
 The host Docker-log Identity Bridge is deprecated and not required with Add-on 1.121826.313+.

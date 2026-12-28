@@ -6,6 +6,7 @@ const { randomUUID, randomBytes, createHash, createCipheriv, createDecipheriv } 
 const mysql = require('mysql2/promise');
 const {
   hashUsername: computeUsernameHash,
+  hashXuid: computeXuidHash,
   unifiedUsernameSubject,
   validId,
   validUuid,
@@ -32,6 +33,12 @@ const { isSmtpConfigured, sendEmail } = require('./mailer');
 const { parseProperties, sendJson, readJson, bearerToken, authorized, createWebDashboardProxy } = require('./http-utils');
 const { initDb } = require('./schema');
 const { createDatabaseRouter, clearArchitectureState } = require('./db');
+const { createMcApiClient, clampTimeoutMs, resolveLookupEnabledFlag } = require('./mc-api');
+const {
+  resolveOnboardingIdentity,
+  ensureFutureBridgeProfileTx,
+  recoverFreshIdentityBranch2Tx
+} = require('./xuid-resolution');
 
 const API_VERSION = '0.9.19';
 const SPI_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -86,6 +93,11 @@ const SERVER_WAKE_WEBHOOK_URL = (process.env.FB_SERVER_WAKE_WEBHOOK_URL || '').t
 const SERVER_WAKE_WEBHOOK_TOKEN = (process.env.FB_SERVER_WAKE_WEBHOOK_TOKEN || '').trim();
 const USERNAME_HASH_KEY = process.env.FB_USERNAME_HASH_KEY || '';
 const USERNAME_HASH_KEY_VERSION = process.env.FB_USERNAME_HASH_KEY_VERSION || 'v1';
+const XUID_HASH_KEY = (process.env.FB_XUID_HASH_KEY || '').trim();
+const XUID_HASH_KEY_VERSION = process.env.FB_XUID_HASH_KEY_VERSION || 'v1';
+const MC_API_KEY = (process.env.FB_MC_API_KEY || '').trim();
+const XUID_LOOKUP_ENABLED = resolveLookupEnabledFlag(process.env.FB_XUID_LOOKUP_ENABLED, MC_API_KEY);
+const MC_API_TIMEOUT_MS = clampTimeoutMs(process.env.FB_MC_API_TIMEOUT_MS);
 const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
 const UNOWNED_PCD_GRACE_MS = 48 * 60 * 60 * 1000;
 const EXPORT_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
@@ -99,6 +111,16 @@ const TEMP_HISTORY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 function hashUsername(name) {
   return computeUsernameHash(name, USERNAME_HASH_KEY);
 }
+function hashXuid(rawXuid) {
+  return computeXuidHash(rawXuid, USERNAME_HASH_KEY, XUID_HASH_KEY);
+}
+const mcApiClient = createMcApiClient({
+  apiKey: MC_API_KEY,
+  enabled: XUID_LOOKUP_ENABLED,
+  timeoutMs: MC_API_TIMEOUT_MS,
+  hashUsernameFn: hashUsername,
+  hashXuidFn: hashXuid
+});
 function exportEncKey() {
   return createHash('sha256').update(`${USERNAME_HASH_KEY}:fb-export-v1`, 'utf8').digest();
 }
@@ -331,34 +353,15 @@ async function ensureAssignedFbUsername(playerId, conn = pool) {
   return fallback;
 }
 
-async function ensureFutureBridgeProfile(usernameHash) {
-  const subject = unifiedUsernameSubject(usernameHash);
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    const [rows] = await conn.execute("SELECT player_id FROM fb_identities WHERE provider='minecraft-name-hmac' AND subject=? FOR UPDATE", [subject]);
-    if (rows.length) {
-      await ensurePlayerPcd(rows[0].player_id, conn);
-      await ensureAssignedFbUsername(rows[0].player_id, conn);
-      await conn.commit();
-      return rows[0].player_id;
-    }
-    const playerId = randomUUID();
-    const pcdId = randomUUID();
-    await conn.execute('INSERT INTO fb_ppi(player_id,display_name,auto_if_sync) VALUES (?,NULL,1)', [playerId]);
-    await ensureAssignedFbUsername(playerId, conn);
-    await conn.execute("INSERT INTO fb_identities(provider,subject,player_id,display_name,server_id) VALUES ('minecraft-name-hmac',?,?,NULL,NULL)", [subject, playerId]);
-    await conn.execute('INSERT INTO fb_pcds(pcd_id,player_id,revision) VALUES (?,?,0)', [pcdId, playerId]);
-    await conn.commit();
-    return playerId;
-  } catch (error) {
-    await conn.rollback();
-    if (error && error.code === 'ER_DUP_ENTRY') {
-      const [existing] = await pool.execute("SELECT player_id FROM fb_identities WHERE provider='minecraft-name-hmac' AND subject=? LIMIT 1", [subject]);
-      if (existing.length) return existing[0].player_id;
-    }
-    throw error;
-  } finally { conn.release(); }
+async function ensureFutureBridgeProfile(usernameHash, xuidHash = null) {
+  return ensureFutureBridgeProfileTx({
+    pool,
+    usernameHash,
+    xuidHash,
+    ensurePlayerPcd,
+    ensureAssignedFbUsername,
+    randomUUID
+  });
 }
 
 async function runDeletionSweeper() {
@@ -740,7 +743,7 @@ async function loadSessionWithSpi(req, sessionId, serverId) {
   if (!validUuid(sessionId) || !validId(serverId, 80)) return { error: [400, { error: 'Expected sessionId and serverId' }] };
   if (!(await authorizeSpiServer(req, serverId))) return { error: [401, { error: 'spi_server_auth_failed' }] };
   const [rows] = await pool.execute(
-    'SELECT session_id, username_hash, server_id, player_id FROM fb_onboarding WHERE session_id=? AND server_id=? AND expires_at_ms>? LIMIT 1',
+    'SELECT session_id, username_hash, xuid_hash, server_id, player_id FROM fb_onboarding WHERE session_id=? AND server_id=? AND expires_at_ms>? LIMIT 1',
     [sessionId, serverId, Date.now()]
   );
   if (!rows.length) return { error: [404, { error: 'onboarding_session_not_found' }] };
@@ -892,7 +895,7 @@ async function handler(req, res) {
       service: 'futurebridge-api', version: API_VERSION, name: CONFIG.apiName,
       storage: 'mariadb', modules: ['PEN','PPI','PCD','STEN','SPI','PORTALS'],
       ...pool.getArchitectureInfo(),
-      features: { allowList: allowListEnabled, customConsents: CONFIG.customConsents, panicMode, lockdownMode, dbAdminerEnabled: DB_ADMINER_ENABLED, usernameHashKeyConfigured: !!USERNAME_HASH_KEY, usernameHashKeyVersion: USERNAME_HASH_KEY_VERSION }
+      features: { allowList: allowListEnabled, customConsents: CONFIG.customConsents, panicMode, lockdownMode, dbAdminerEnabled: DB_ADMINER_ENABLED, usernameHashKeyConfigured: !!USERNAME_HASH_KEY, usernameHashKeyVersion: USERNAME_HASH_KEY_VERSION, xuidLookupEnabled: XUID_LOOKUP_ENABLED, mcApiKeyConfigured: !!MC_API_KEY, xuidHashKeyConfigured: !!XUID_HASH_KEY, xuidHashKeyVersion: XUID_HASH_KEY_VERSION }
     });
   }
 
@@ -911,11 +914,21 @@ async function handler(req, res) {
         return sendJson(res, 401, { error: 'onboarding_observe_auth_failed' });
       }
       const usernameHash = hashUsername(b.name);
-      const subject = unifiedUsernameSubject(usernameHash);
       const sessionId = randomUUID(), expiresAt = Date.now() + 15 * 60 * 1000;
-      const [idRows] = await pool.execute("SELECT player_id FROM fb_identities WHERE provider='minecraft-name-hmac' AND subject=? LIMIT 1", [subject]);
-      await pool.execute('INSERT INTO fb_onboarding(session_id,username_hash,display_name,player_id,server_id,expires_at_ms) VALUES (?,?,NULL,?,?,?)', [sessionId, usernameHash, idRows[0]?.player_id || null, b.serverId, expiresAt]);
-      console.log(`[PEN/Onboarding] Observed username hash for server=${b.serverId}; session expires in 15 minutes.`);
+      const xuidResult = await mcApiClient.resolveXuidHash(b.name, usernameHash);
+      const resolved = await resolveOnboardingIdentity({
+        pool,
+        usernameHash,
+        xuidResult,
+        serverId: b.serverId,
+        auditEvent
+      });
+      if (!resolved.ok) return sendJson(res, resolved.status, resolved.body);
+      await pool.execute(
+        'INSERT INTO fb_onboarding(session_id,username_hash,xuid_hash,display_name,player_id,server_id,expires_at_ms) VALUES (?,?,?,NULL,?,?,?)',
+        [sessionId, usernameHash, resolved.xuidHash, resolved.playerId, b.serverId, expiresAt]
+      );
+      console.log(`[PEN/Onboarding] Observed identity for server=${b.serverId}; xuidResolved=${!!resolved.xuidHash}; session expires in 15 minutes.`);
       return sendJson(res, 201, { status: 'observed', sessionId, expiresAt });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' || e instanceof TypeError || e instanceof RangeError ? 400 : 500, { error: e.message }); }
   }
@@ -1001,7 +1014,7 @@ async function handler(req, res) {
       if (!validUuid(b.sessionId) || !validId(b.documentKey, 80) || typeof b.version !== 'string' || !/^[a-zA-Z0-9._-]{1,40}$/.test(b.version) || b.accepted !== true) {
         return sendJson(res, 400, { error: 'Expected sessionId, documentKey, version, and accepted:true' });
       }
-      const [sessions] = await pool.execute('SELECT session_id,username_hash,server_id,player_id FROM fb_onboarding WHERE session_id=? AND expires_at_ms>? LIMIT 1', [b.sessionId, Date.now()]);
+      const [sessions] = await pool.execute('SELECT session_id,username_hash,xuid_hash,server_id,player_id FROM fb_onboarding WHERE session_id=? AND expires_at_ms>? LIMIT 1', [b.sessionId, Date.now()]);
       if (!sessions.length) return sendJson(res, 401, { error: 'onboarding_session_invalid_or_expired' });
       const session = sessions[0];
       if (b.serverId !== undefined && b.serverId !== session.server_id) return sendJson(res, 403, { error: 'onboarding_session_server_mismatch' });
@@ -1013,16 +1026,27 @@ async function handler(req, res) {
       if (playerId && !docs[0].is_mandatory && !(await hasCurrentConsent(playerId))) return sendJson(res, 428, { error: 'mandatory_consent_required' });
       if (!playerId) {
         if (!docs[0].is_mandatory) return sendJson(res, 428, { error: 'mandatory_consent_required' });
-        playerId = await ensureFutureBridgeProfile(session.username_hash);
+        playerId = await ensureFutureBridgeProfile(session.username_hash, session.xuid_hash || null);
       }
       await pool.execute("INSERT IGNORE INTO fb_consents(provider,subject,document_key,version,acceptance_source,server_id,display_name) VALUES ('futurebridge-player',?,?,?,?,?,NULL)", [playerId, b.documentKey, b.version, 'minecraft-addon', session.server_id]);
       const mandatoryAccepted = await hasCurrentConsent(playerId);
       const fbUsername = mandatoryAccepted ? await ensureAssignedFbUsername(playerId) : null;
       const pcd = mandatoryAccepted ? await ensurePlayerPcd(playerId) : null;
-      if (mandatoryAccepted) await pool.execute('UPDATE fb_onboarding SET player_id=? WHERE username_hash=? AND expires_at_ms>?', [playerId, session.username_hash, Date.now()]);
+      if (mandatoryAccepted) {
+        if (session.xuid_hash) {
+          await pool.execute('UPDATE fb_onboarding SET player_id=? WHERE xuid_hash=? AND expires_at_ms>?', [playerId, session.xuid_hash, Date.now()]);
+        } else {
+          await pool.execute('UPDATE fb_onboarding SET player_id=? WHERE username_hash=? AND xuid_hash IS NULL AND expires_at_ms>?', [playerId, session.username_hash, Date.now()]);
+        }
+      }
       console.log(`[PEN/Consent] ${b.documentKey}@${b.version} accepted for FutureBridge identity ${playerId}; mandatory=${mandatoryAccepted}; server=${session.server_id}`);
       return sendJson(res, 201, { status: 'accepted', playerId, fbUsername, pcdId: pcd?.pcdId || null, documentKey: b.documentKey, version: b.version, mandatoryConsent: mandatoryAccepted, identity: mandatoryAccepted ? { playerId, fbUsername, pcdId: pcd?.pcdId || null, registered: true } : null });
-    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+    } catch (e) {
+      if (e && e.statusCode === 409 && e.code === 'xuid_verification_required') {
+        return sendJson(res, 409, { error: 'xuid_verification_required' });
+      }
+      return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message });
+    }
   }
   if (req.method === 'POST' && url.pathname === '/v1/consent/documents/publish') {
     if (!authorized(req, STEN_ADMIN_TOKEN)) return sendJson(res, 401, { error: 'Consent administration authentication failed' });
@@ -1321,7 +1345,7 @@ async function handler(req, res) {
     const parseJson = v => (typeof v === 'string' ? JSON.parse(v) : v);
     return sendJson(res, 200, {
       exportedAt: new Date().toISOString(), expiresAt: Number(rows[0].expires_at_ms),
-      note: 'Secrets, PIN hashes, recovery code hashes, and raw Minecraft usernames are excluded.',
+      note: 'Secrets, PIN hashes, recovery code hashes, raw Minecraft usernames, and raw Minecraft XUIDs are excluded.',
       profile: prof[0] ? { ...prof[0], autoIfSync: !!prof[0].autoIfSync } : null,
       presence: await getPresence(playerId), consents,
       pcd: pcds[0] ? { ...pcds[0], configured: !!pcds[0].configured, sharingEnabled: !!pcds[0].sharingEnabled } : null,
@@ -1739,9 +1763,12 @@ async function handler(req, res) {
       if (!validPcdName(b.pcdName) || !validFbUsername(b.fbUsername) || typeof b.recoveryCode !== 'string' || b.recoveryCode.trim().length < 8) {
         return sendJson(res, 400, { error: 'Expected recoveryCode, fbUsername, and pcdName' });
       }
-      const limitKey = `recover:${loaded.session.username_hash}`;
-      const limit = await checkRateLimit(limitKey);
-      if (!limit.allowed) return sendJson(res, 429, { error: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds });
+      const limitKeys = [`recover:${loaded.session.username_hash}`];
+      if (loaded.session.xuid_hash) limitKeys.push(`recover:xuid:${loaded.session.xuid_hash}`);
+      for (const k of limitKeys) {
+        const limit = await checkRateLimit(k);
+        if (!limit.allowed) return sendJson(res, 429, { error: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds });
+      }
       const [candidates] = await pool.execute(
         "SELECT p.pcd_id, p.player_id, p.recovery_code_hash, pr.fb_username FROM fb_pcds p JOIN fb_ppi pr ON pr.player_id=p.player_id WHERE p.pcd_name_key=? AND p.is_configured=1 AND p.status<>'deleted'",
         [b.pcdName.trim().toLowerCase()]
@@ -1754,8 +1781,11 @@ async function handler(req, res) {
           break;
         }
       }
-      if (!matched) { await recordRateLimitFailure(limitKey); return sendJson(res, 401, { error: 'recovery_failed', message: 'Recovery failed. Check Recovery Code, FB Username, and PCD Name.' }); }
-      await clearRateLimit(limitKey);
+      if (!matched) {
+        for (const k of limitKeys) await recordRateLimitFailure(k);
+        return sendJson(res, 401, { error: 'recovery_failed', message: 'Recovery failed. Check Recovery Code, FB Username, and PCD Name.' });
+      }
+      for (const k of limitKeys) await clearRateLimit(k);
 
       const recoveringPlayerId = loaded.session.player_id || null;
       const previousOwnerId = matched.player_id;
@@ -1788,11 +1818,17 @@ async function handler(req, res) {
         targetPlayerId = recoveringPlayerId;
         kickedPreviousOwner = true;
       } else {
-        // Fresh identity recovering original account: link identity to original player_id, clear old PIN so user sets a new one!
-        const subject = unifiedUsernameSubject(loaded.session.username_hash);
-        await pool.execute("INSERT INTO fb_identities(provider,subject,player_id,display_name,server_id) VALUES ('minecraft-name-hmac',?,?,NULL,NULL) ON DUPLICATE KEY UPDATE player_id=VALUES(player_id), display_name=NULL, server_id=NULL", [subject, previousOwnerId]);
-        await pool.execute('UPDATE fb_onboarding SET player_id=? WHERE username_hash=? AND expires_at_ms>?', [previousOwnerId, loaded.session.username_hash, Date.now()]);
-        await pool.execute("UPDATE fb_pcds SET pin_hash=NULL, status='active', unowned_delete_at_ms=NULL WHERE pcd_id=?", [matched.pcd_id]);
+        // Fresh identity recovering original account: revoke old XUID/name bindings, relink to recoverer, invalidate stale sessions, clear old PIN!
+        const relink = await recoverFreshIdentityBranch2Tx({
+          pool,
+          session: loaded.session,
+          previousOwnerId,
+          matchedPcdId: matched.pcd_id,
+          serverId: b.serverId,
+          enqueuePlayerKick,
+          auditEvent
+        });
+        if (!relink.ok) return sendJson(res, relink.status, relink.body);
       }
       await auditEvent('pcd_recover', kickedPreviousOwner ? 'ownership_reclaimed' : 'ok', { playerId: targetPlayerId, pcdId: matched.pcd_id, serverId: b.serverId });
       return sendJson(res, 200, {
@@ -2250,6 +2286,9 @@ async function handler(req, res) {
     const provider = url.searchParams.get('provider'); const subject = url.searchParams.get('subject');
     if (!provider || !subject) return sendJson(res, 400, { error: 'Expected provider and subject' });
     if (provider === 'minecraft-xuid') return sendJson(res, 410, { error: 'xuid_identity_retired' });
+    if (provider === 'minecraft-xuid-hmac' && !/^[a-f0-9]{64}$/.test(subject)) {
+      return sendJson(res, 400, { error: 'invalid_xuid_hmac_subject' });
+    }
     const [rows] = await pool.execute('SELECT p.player_id AS playerId,p.display_name AS displayName,p.status,i.provider,i.subject,i.server_id AS serverId FROM fb_identities i JOIN fb_ppi p ON p.player_id=i.player_id WHERE i.provider=? AND i.subject=?', [provider, subject]);
     if (!rows.length) return sendJson(res, 404, { error: 'Identity association not found' });
     if (!(await hasCurrentConsent(rows[0].playerId))) return sendJson(res, 428, { error: 'mandatory_consent_required' });
@@ -3073,6 +3112,14 @@ initSchemaFn().then(async () => {
     if (adm.length && !pool.locked) pool.setLocked(true);
   } catch {}
   if (CONFIG.allowList) loadAllowlist();
+  if (!XUID_LOOKUP_ENABLED) {
+    try {
+      const [xuidBound] = await pool.query("SELECT 1 FROM fb_identities WHERE provider='minecraft-xuid-hmac' LIMIT 1");
+      if (xuidBound.length) {
+        console.warn('[FutureBridge API] Warning: FB_XUID_LOOKUP_ENABLED is disabled, but XUID-bound identities exist in fb_identities. Falling back to minecraft-name-hmac until re-enabled.');
+      }
+    } catch {}
+  }
   // Lightweight Hetzner VPS intervals: offline status refreshes on demand; cleanup runs every 30 min; deletion sweeper every 15 min.
   setInterval(() => {
     void runTempDataCleanup().catch(e => console.error('[DB Cleanup] Error:', e.message));
