@@ -36,10 +36,14 @@ const schema = [
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_identities (
   provider VARCHAR(40) NOT NULL, subject VARCHAR(191) NOT NULL, player_id CHAR(36) NOT NULL,
+  xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', player_id, NULL)) STORED,
   display_name VARCHAR(80) NULL, server_id VARCHAR(80) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY(provider, subject), KEY idx_identity_player(player_id),
+  PRIMARY KEY(provider, subject),
+  KEY idx_identity_player(player_id),
+  KEY idx_identity_player_provider(player_id, provider),
+  UNIQUE KEY uq_identity_one_xuid_per_player(xuid_owner_player_id),
   CONSTRAINT fk_identity_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_sten_servers (
@@ -122,9 +126,12 @@ const schema = [
   KEY idx_consent_subject(provider,subject), KEY idx_consent_document(document_key,version)
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_onboarding (
-  session_id CHAR(36) PRIMARY KEY, username_hash CHAR(64) NOT NULL, display_name VARCHAR(80) NULL, player_id CHAR(36) NULL,
+  session_id CHAR(36) PRIMARY KEY, username_hash CHAR(64) NOT NULL, xuid_hash CHAR(64) NULL, display_name VARCHAR(80) NULL, player_id CHAR(36) NULL,
   server_id VARCHAR(80) NOT NULL, observed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  expires_at_ms BIGINT NOT NULL, KEY idx_onboarding_name(username_hash,server_id,expires_at_ms), KEY idx_onboarding_player(player_id)
+  expires_at_ms BIGINT NOT NULL,
+  KEY idx_onboarding_name(username_hash,server_id,expires_at_ms),
+  KEY idx_onboarding_xuid(xuid_hash,server_id,expires_at_ms),
+  KEY idx_onboarding_player(player_id)
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_pcd_cooldowns (
   player_id CHAR(36) PRIMARY KEY, last_started_ms BIGINT NOT NULL DEFAULT 0,
@@ -525,6 +532,33 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
   if (!secNames0911.has('lock_expires_ms')) await pool.query('ALTER TABLE fb_super_ender_chest ADD COLUMN lock_expires_ms BIGINT NULL AFTER lock_token');
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0911-mec-lease-and-entity-rollback')");
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0912-ppi-blocks-and-live-freeze')");
+
+  // FB122726-1049: Additive, idempotent schema migration for XUID-HMAC identity linking (1:1 per PPI).
+  const [identCols] = await pool.query('SHOW COLUMNS FROM fb_identities');
+  const identNames = new Set(identCols.map(c => c.Field));
+  if (!identNames.has('xuid_owner_player_id')) {
+    await pool.query(
+      "ALTER TABLE fb_identities ADD COLUMN xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', player_id, NULL)) STORED AFTER player_id"
+    );
+  }
+  const [identIndexes] = await pool.query('SHOW INDEX FROM fb_identities');
+  if (!identIndexes.some(i => i.Key_name === 'idx_identity_player_provider')) {
+    await pool.query('ALTER TABLE fb_identities ADD KEY idx_identity_player_provider(player_id, provider)');
+  }
+  if (!identIndexes.some(i => i.Key_name === 'uq_identity_one_xuid_per_player')) {
+    await pool.query('ALTER TABLE fb_identities ADD UNIQUE KEY uq_identity_one_xuid_per_player(xuid_owner_player_id)');
+  }
+
+  const [onbCols] = await pool.query('SHOW COLUMNS FROM fb_onboarding');
+  const onbNames = new Set(onbCols.map(c => c.Field));
+  if (!onbNames.has('xuid_hash')) {
+    await pool.query('ALTER TABLE fb_onboarding ADD COLUMN xuid_hash CHAR(64) NULL AFTER username_hash');
+  }
+  const [onbIndexes] = await pool.query('SHOW INDEX FROM fb_onboarding');
+  if (!onbIndexes.some(i => i.Key_name === 'idx_onboarding_xuid')) {
+    await pool.query('ALTER TABLE fb_onboarding ADD KEY idx_onboarding_xuid(xuid_hash, server_id, expires_at_ms)');
+  }
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('xuid-hmac-identity-v1')");
 
   // Extend fb_api_admin with profile/preference metadata columns & scrypt-sized api_key_hash.
   const [admCols097] = await pool.query('SHOW COLUMNS FROM fb_api_admin');
