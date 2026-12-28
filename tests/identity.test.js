@@ -7,6 +7,10 @@ const {
   normalizeUsername,
   hashUsername,
   unifiedUsernameSubject,
+  normalizeXuid,
+  deriveXuidHashKey,
+  hashXuid,
+  unifiedXuidSubject,
   serverScopedSubject,
   validId,
   validUuid,
@@ -195,4 +199,42 @@ test('generateFbUsername produces valid non-empty Word1Word2 usernames', () => {
   const suffixed = generateFbUsername(true);
   assert.equal(validFbUsername(suffixed), true);
   assert.match(suffixed, /^[A-Z][a-z]+[A-Z][a-z]+\d{2,3}$/);
+});
+
+test('normalizeXuid enforces strict unsigned 64-bit decimal string format', () => {
+  assert.equal(normalizeXuid('2535412345678901'), '2535412345678901');
+  assert.equal(normalizeXuid('  2535412345678901  '), '2535412345678901');
+  assert.equal(normalizeXuid('18446744073709551615'), '18446744073709551615');
+
+  // Rejects JS numbers (IEEE-754 precision loss) and non-strings
+  assert.throws(() => normalizeXuid(2535412345678901), TypeError);
+  assert.throws(() => normalizeXuid(null), TypeError);
+  assert.throws(() => normalizeXuid(undefined), TypeError);
+
+  // Rejects 0, negative, leading zeros, too short, >uint64, hex, non-digits
+  assert.throws(() => normalizeXuid('0'), RangeError);
+  assert.throws(() => normalizeXuid('-2535412345678901'), RangeError);
+  assert.throws(() => normalizeXuid('02535412345678901'), RangeError);
+  assert.throws(() => normalizeXuid('1234'), RangeError);
+  assert.throws(() => normalizeXuid('18446744073709551616'), RangeError);
+  assert.throws(() => normalizeXuid('0x000901f012345678'), RangeError);
+  assert.throws(() => normalizeXuid('25354abc12345'), RangeError);
+  assert.throws(() => normalizeXuid(''), RangeError);
+});
+
+test('hashXuid is domain-separated from hashUsername and supports explicit FB_XUID_HASH_KEY or derived fallback', () => {
+  const xuid = '2535412345678901';
+  const derived = hashXuid(xuid, KEY_A);
+  const explicit = hashXuid(xuid, KEY_A, KEY_B);
+  const nameDigest = hashUsername(xuid, KEY_A);
+
+  assert.match(derived, /^[a-f0-9]{64}$/);
+  assert.match(explicit, /^[a-f0-9]{64}$/);
+  assert.notEqual(derived, nameDigest, 'XUID digest must be domain-separated from username digest');
+  assert.notEqual(derived, explicit, 'Explicit FB_XUID_HASH_KEY must produce a distinct digest');
+  assert.equal(derived, hashXuid(`  ${xuid}  `, KEY_A, ''));
+  assert.equal(unifiedXuidSubject(derived.toUpperCase()), derived);
+  assert.throws(() => unifiedXuidSubject('not-a-xuid-digest'), RangeError);
+  assert.throws(() => deriveXuidHashKey('', ''), /FB_XUID_HASH_KEY/);
+  assert.throws(() => hashXuid(xuid, '', ''), /FB_XUID_HASH_KEY/);
 });

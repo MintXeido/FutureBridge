@@ -5,8 +5,52 @@ const { createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEq
 const UUID_REGEX = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const PIN_REGEX = /^\d{4}$/;
 const FB_USERNAME_REGEX = /^[a-zA-Z0-9_.-]{3,32}$/;
+const XUID_DECIMAL_REGEX = /^[1-9]\d{4,19}$/;
+const MAX_UINT64 = 18446744073709551615n;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ID_REGEX_CACHE = new Map();
+
+function normalizeXuid(rawXuid) {
+  if (typeof rawXuid !== 'string') {
+    throw new TypeError('XUID must be a string');
+  }
+  const trimmed = rawXuid.trim();
+  if (!XUID_DECIMAL_REGEX.test(trimmed)) {
+    throw new RangeError('Invalid Bedrock XUID format');
+  }
+  const val = BigInt(trimmed);
+  if (val < 1n || val > MAX_UINT64) {
+    throw new RangeError('XUID must be within unsigned 64-bit integer range');
+  }
+  return trimmed;
+}
+
+function deriveXuidHashKey(usernameHashKey, xuidHashKey = '') {
+  if (typeof xuidHashKey === 'string' && xuidHashKey.trim()) {
+    return Buffer.from(xuidHashKey.trim(), 'utf8');
+  }
+  if (typeof usernameHashKey !== 'string' || !usernameHashKey.trim()) {
+    throw new Error('FB_XUID_HASH_KEY or FB_USERNAME_HASH_KEY is required for XUID HMAC hashing');
+  }
+  return createHmac('sha256', usernameHashKey)
+    .update('fb-key-derive:minecraft-xuid-hmac:v1', 'utf8')
+    .digest();
+}
+
+function hashXuid(rawXuid, usernameHashKey, xuidHashKey = '') {
+  const normalized = normalizeXuid(rawXuid);
+  const effectiveKey = deriveXuidHashKey(usernameHashKey, xuidHashKey);
+  return createHmac('sha256', effectiveKey)
+    .update(`minecraft-xuid-v1:${normalized}`, 'utf8')
+    .digest('hex');
+}
+
+function unifiedXuidSubject(xuidHash) {
+  if (typeof xuidHash !== 'string' || !/^[a-f0-9]{64}$/i.test(xuidHash)) {
+    throw new RangeError('Invalid XUID HMAC digest');
+  }
+  return xuidHash.toLowerCase();
+}
 
 function normalizeUsername(name) {
   if (typeof name !== 'string') {
@@ -325,6 +369,10 @@ module.exports = {
   normalizeUsername,
   hashUsername,
   unifiedUsernameSubject,
+  normalizeXuid,
+  deriveXuidHashKey,
+  hashXuid,
+  unifiedXuidSubject,
   serverScopedSubject,
   validId,
   validUuid,
