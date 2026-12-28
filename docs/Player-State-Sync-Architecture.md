@@ -2,7 +2,7 @@
 
 **Baseline versions:** API `0.6.9` · Add-on `1.121826.316` (manifest `1.0.22`) · Bedrock Dedicated Server `1.26.71.1` · `@minecraft/server 2.11.0`.
 
-> **Identity note:** FutureBridge never uses Minecraft XUID. Persistent identities are opaque UUIDs (`player_id`). Raw Minecraft usernames are never stored in MariaDB; lookups use keyed HMAC-SHA-256 digests (`FB_USERNAME_HASH_KEY`). Per project-owner direction in `0.6.8`, active prototype PPI resolves to one unified `player_id` across enrolled servers (`server_id = NULL` in `player_identities`), while account recovery and PCD sharing rely on proof-of-control (salted `scrypt` 4-digit PIN + salted SHA-256 recovery code).
+> **Identity note:** Persistent identities are opaque UUIDs (`fb_ppi.player_id`), which remain the sole identifier for PCDs, chests, snapshots, and presence. Raw Minecraft XUIDs and raw Minecraft usernames are **never** stored in MariaDB, logs, caches, or exports. Lookups use domain-separated keyed HMAC-SHA-256 digests: `minecraft-xuid-hmac` (resolved server-side from the player's Xbox gamertag via `mc-api.io` when `FB_XUID_LOOKUP_ENABLED` / `FB_MC_API_KEY` is configured, keyed via `FB_XUID_HASH_KEY` or derived from `FB_USERNAME_HASH_KEY`, and linked 1:1 to `fb_ppi.player_id`) and `minecraft-name-hmac` (`FB_USERNAME_HASH_KEY`). Inbound API payloads strictly reject client-supplied `xuid` fields. Per project-owner direction in `0.6.8`, active PPI resolves to one unified `player_id` across enrolled servers (`server_id = NULL` in `fb_identities`), while account recovery and PCD sharing rely on proof-of-control (salted `scrypt` 4-digit PIN + salted `scrypt` recovery code).
 
 ---
 
@@ -15,9 +15,10 @@ Status legend:
 
 | Category | Field | Readable? | Writable? | Custom Tracking | BP Integration | Scope | Compat Risks | Sync Strategy & Status |
 |---|---|---|---|---|---|---|---|---|
-| **Identity** | `playerId` (UUID) | API | API | No | No | Global | None | Primary FK across all tables (`✓`) |
+| **Identity** | `playerId` (`fb_ppi.player_id`, UUID) | API | API | No | No | Global | None | Sole opaque identifier / primary FK across PCDs, chests, snapshots, and presence (`✓`) |
 | **Identity** | `fbUsername` | API | API | No | No | Global | Uniqueness collision | Optional custom handle distinct from MC name (`0.6.9`) |
-| **Identity** | `usernameHash` (HMAC-SHA-256) | API | API | No | No | Global (prototype) | Key rotation; mutable MC names | Keyed lookup only; never proof of ownership (`✓`) |
+| **Identity** | `usernameHash` (`minecraft-name-hmac`, HMAC-SHA-256) | API | API | No | No | Global | Key rotation; mutable MC names | Keyed lookup only; never proof of ownership (`✓`) |
+| **Identity** | `xuidHash` (`minecraft-xuid-hmac`, HMAC-SHA-256) | API | API | No | No | Global (1:1 per `fb_ppi`) | Key rotation; optional `mc-api.io` availability | Server-side `mc-api.io` resolution + domain-separated keyed HMAC-SHA-256 linked 1:1 to `fb_ppi.player_id`; zero raw XUIDs stored; inbound client `xuid` rejected (`✓`) |
 | **Inventory** | Main slots `0..35` (`typeId`, `amount`, `slot`) | Yes | Yes | No | No | Global | Missing modded items | Preserve exact slot; fallback to free slot; drop if full (`✓`) |
 | **Inventory** | Hotbar `0..8` & empty-slot layout | Yes | Yes | No | No | Global | Occupied slot collision | Two-pass restore (original slots before fallbacks) (`wired`) |
 | **Inventory** | `selectedSlotIndex` | Yes | Yes | No | No | Global | Out-of-range clamp | Clamp `0..8` (`wired`) |
@@ -54,7 +55,7 @@ Status legend:
 
 ## C. Versioned Snapshot Schema & Database Design (`0.6.9`)
 
-- **Core identity & consent:** `player_profiles` (`player_id`, `fb_username`, `status`), `player_identities` (`provider='minecraft-name-hmac'`, `subject=<64-hex>`, `player_id`, `server_id=NULL`), `onboarding_sessions`, `consent_documents`, `player_consents`.
+- **Core identity & consent:** `fb_ppi` (`player_id`, `fb_username`, `status`), `fb_identities` (`provider='minecraft-xuid-hmac'` linked 1:1 to `fb_ppi.player_id` via stored generated column `xuid_owner_player_id` and `UNIQUE KEY uq_identity_one_xuid_per_player`, and `provider='minecraft-name-hmac'`, `subject=<64-hex>`, `player_id`, `server_id=NULL`; zero raw XUIDs stored and inbound client `xuid` payloads rejected), `fb_onboarding` (`username_hash`, optional `xuid_hash CHAR(64)` with `idx_onboarding_xuid`), `fb_consent_docs` (`mandatory-core` `2026-12-28-beta-2`), `fb_consents`.
 - **Dedicated PCD & sharing:** `player_pcds` (`pcd_id`, `player_id`, `pcd_name`, `pcd_name_key`, `pin_hash` salted `scrypt`, `recovery_code_hash` salted SHA-256, `is_configured`, `sharing_enabled`, `status` `active|dormant|unowned_pending_delete|deleted`, `unowned_delete_at_ms`, monotonic `revision`), `pcd_memberships` (`pcd_id`, `player_id`, `status` `active|blocked`), `pcd_chest_entries` (grouped under `pcd_id` with claim lease columns).
 - **Presence & privacy:** `player_presence` (`current_server_id`, `state` `active|inactive`, stale >90s), `player_deletion_requests` (24h cancelable grace; 48h grace for unowned shared PCDs), `data_export_tokens` (SHA-256 hash, 12h TTL), `auth_rate_limits` (5 attempts / 5m lockout), `security_audit_log` (opaque IDs only).
 - **Snapshots:**
@@ -82,7 +83,7 @@ Status legend:
 
 ## E. Phased Implementation Plan
 
-- **Phase 1 (Done — `0.6.9` / `1.121826.316`):** No-XUID identity, HMAC lookups, unified PPI, dedicated `player_pcds`, presence tracking, consent gating, duplicate-form guards, books/bundles/equipment, clear-on-verified-store, two-pass restore, extended global/server state snapshots, PCD Quick Setup, `/pendashboard` (PPI, 12h export, 24h/48h deletion, custom FB username, PCD management/sharing/blocking, Join PCD, Recovery).
+- **Phase 1 (Done — `0.6.9` / `1.121826.316`):** Zero-raw-XUID opaque PPI identity, keyed HMAC lookups (`minecraft-name-hmac` + optional server-side `mc-api.io` `minecraft-xuid-hmac` linked 1:1 to `fb_ppi.player_id`), unified PPI, dedicated `player_pcds`, presence tracking, consent gating, duplicate-form guards, books/bundles/equipment, clear-on-verified-store, two-pass restore, extended global/server state snapshots, PCD Quick Setup, `/pendashboard` (PPI, 12h export, 24h/48h deletion, custom FB username, PCD management/sharing/blocking, Join PCD, Recovery).
 - **Phase 2 (Next):** In-game Bedrock verification of `1.121826.316` (clear-on-store, two-pass restore, extended vitals/effects/XP/tags, `/pendashboard` flows, Shulker boxes, shared PCD join/kick/disable). Add `/stendashboard` operator UI (separate auth, never bypasses player consent).
 - **Phase 3:** Custom **Virtual Ender Chest** (API-backed GUI/block replacing vanilla Ender Chest sync), recipe-unlock tracking, pack-compatibility item mapping table (quarantine unknown modded items cleanly in PCD without deleting), death-event anti-duplication guard.
 - **Phase 4:** Hosted deployment (HTTPS, secret manager, Exaroton orchestration, backups, HMAC key-version rotation).
