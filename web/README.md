@@ -1,6 +1,6 @@
 # FutureBridge Web Dashboard (Optional Package)
 
-The PHP 8.3 web dashboard (`futurebridge-web`) is an **optional** Docker Compose service under the `web` profile. Operators who prefer managing FutureBridge exclusively in-game (`/futurebridge:stendashboard` → **My API**) or via terminal CLIs can run the stack without it.
+The PHP 8.3 web dashboard (`futurebridge-web`) is an **optional** Docker Compose service under the `web` profile. Operators who prefer managing FutureBridge exclusively in-game (`/sten` / `/futurebridge:sten` → **My API**) or via terminal CLIs can run the stack without it.
 
 ## Enabling / Disabling
 ```bash
