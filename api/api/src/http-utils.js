@@ -52,23 +52,45 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req) {
+function readJson(req, options = {}) {
+  const maxBytes = Number.isInteger(options?.maxBytes) && options.maxBytes > 0 ? options.maxBytes : 1024 * 1024;
   return new Promise((resolve, reject) => {
+    const contentLength = Number(req.headers?.['content-length']);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      const err = new Error('Request body too large');
+      err.code = 'PAYLOAD_TOO_LARGE';
+      err.statusCode = 413;
+      reject(err);
+      if (typeof req.resume === 'function') req.resume();
+      return;
+    }
     let body = '';
     let size = 0;
+    let settled = false;
     req.on('data', chunk => {
+      if (settled) return;
       size += chunk.length;
-      if (size > 1024 * 1024) {
-        reject(new Error('Request body too large'));
+      if (size > maxBytes) {
+        settled = true;
+        const err = new Error('Request body too large');
+        err.code = 'PAYLOAD_TOO_LARGE';
+        err.statusCode = 413;
+        reject(err);
         req.destroy();
         return;
       }
       body += chunk;
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try { resolve(JSON.parse(body)); } catch { reject(new Error('Invalid JSON')); }
     });
-    req.on('error', reject);
+    req.on('error', err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 

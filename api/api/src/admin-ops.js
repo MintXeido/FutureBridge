@@ -60,6 +60,9 @@ function createAdminOps({
   setPortalsEnabled,
   getPortalFlowBlocked,
   setPortalFlowBlocked,
+  getEntityTransferPolicy = async () => ({}),
+  setEntityTransferPolicy = async () => ({ ok: false, error: 'not_configured' }),
+  tier0HardBlockedEntities = [],
   bumpPortalVersion,
   recalculatePortalPair = null,
   deactivatePortalsForServer = null,
@@ -637,6 +640,151 @@ function createAdminOps({
       return true;
     }
 
+    // 2c-2d2. Entity Portal Transfer Policy & Operator Quarantine Recovery (FB122526-1226)
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/settings/entity-transfers') {
+      const policy = await getEntityTransferPolicy();
+      sendJson(res, 200, { policy, tier0HardBlocked: tier0HardBlockedEntities });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/entity-transfers') {
+      const b = await readJson(req);
+      const result = await setEntityTransferPolicy(b, { strict: true });
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error, message: result.message });
+        return true;
+      }
+      await auditEvent('entity_transfer_policy_updated', 'ok');
+      sendJson(res, 200, { status: 'updated', policy: result.policy, tier0HardBlocked: tier0HardBlockedEntities });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/entities/transfers') {
+      const validStatuses = new Set(['staging', 'pending', 'claimed', 'spawned', 'quarantined', 'rollback_claimed', 'rolled_back', 'cancelled', 'expired']);
+      const statusParam = url.searchParams.get('status');
+      const statuses = statusParam
+        ? statusParam.split(',').map(s => s.trim()).filter(s => validStatuses.has(s))
+        : ['quarantined', 'pending', 'claimed', 'rollback_claimed'];
+      const serverIdFilter = url.searchParams.get('serverId');
+      const rawLimit = Number(url.searchParams.get('limit') || 50);
+      const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(200, rawLimit)) : 50;
+
+      const where = [];
+      const params = [];
+      if (statuses.length) {
+        where.push(`status IN (${statuses.map(() => '?').join(',')})`);
+        params.push(...statuses);
+      }
+      if (serverIdFilter && serverIdFilter.trim()) {
+        where.push('(source_server_id=? OR target_server_id=?)');
+        params.push(serverIdFilter.trim(), serverIdFilter.trim());
+      }
+      const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+      const [rows] = await pool.execute(
+        `SELECT transfer_id AS transferId, operation_id AS operationId, ownership_id AS ownershipId, entity_uid AS entityUid,
+                owner_player_id AS ownerPlayerId, pcd_id AS pcdId, source_server_id AS sourceServerId, target_server_id AS targetServerId,
+                source_portal_id AS sourcePortalId, target_portal_id AS targetPortalId, transfer_mode AS transferMode,
+                entity_type_id AS entityTypeId, payload_bytes AS payloadBytes, status, claimed_by_server_id AS claimedByServerId,
+                retry_count AS retryCount, quarantine_reason AS quarantineReason, expires_at_ms AS expiresAtMs,
+                created_at AS createdAt, updated_at AS updatedAt, completed_at AS completedAt
+         FROM fb_entity_transfers
+         ${whereSql}
+         ORDER BY updated_at DESC
+         LIMIT ${limit}`,
+        params
+      );
+      sendJson(res, 200, {
+        transfers: rows.map(r => ({
+          ...r,
+          payloadBytes: Number(r.payloadBytes || 0),
+          retryCount: Number(r.retryCount || 0),
+          expiresAtMs: Number(r.expiresAtMs || 0)
+        }))
+      });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/entities/action') {
+      const b = await readJson(req);
+      if (!validUuid(b.transferId) || !['retry', 'force_rollback', 'purge'].includes(b.action)) {
+        sendJson(res, 400, { error: 'Expected transferId and action retry|force_rollback|purge' });
+        return true;
+      }
+      const policy = await getEntityTransferPolicy();
+      const now = Date.now();
+      const conn = await pool.getConnection();
+      let ownerPlayerId = null;
+      try {
+        await conn.beginTransaction();
+        const [rows] = await conn.execute('SELECT * FROM fb_entity_transfers WHERE transfer_id=? FOR UPDATE', [b.transferId]);
+        if (!rows.length) { await conn.rollback(); sendJson(res, 404, { error: 'transfer_not_found' }); return true; }
+        const row = rows[0];
+        ownerPlayerId = row.owner_player_id;
+
+        if (b.action === 'retry') {
+          if (row.status !== 'quarantined') {
+            await conn.rollback();
+            sendJson(res, 409, { error: 'only_quarantined_can_retry', currentStatus: row.status });
+            return true;
+          }
+          const nextExp = now + (policy.pendingTtlMs || 180000);
+          await conn.execute(
+            "UPDATE fb_entity_transfers SET status='pending', retry_count=0, quarantine_reason=NULL, claim_token=NULL, claim_expires_ms=NULL, claimed_by_server_id=NULL, expires_at_ms=?, updated_at=CURRENT_TIMESTAMP(3) WHERE transfer_id=?",
+            [nextExp, b.transferId]
+          );
+          if (row.ownership_id) {
+            await conn.execute(
+              "UPDATE fb_pcd_ownership SET status='in_transit', active_transfer_id=?, updated_at=CURRENT_TIMESTAMP(3) WHERE ownership_id=?",
+              [b.transferId, row.ownership_id]
+            );
+          }
+          await conn.commit();
+          await auditEvent('api_entity_transfer_retry', 'ok', { playerId: ownerPlayerId, serverId: row.target_server_id });
+          sendJson(res, 200, { status: 'pending', transferId: b.transferId, expiresAtMs: nextExp });
+          return true;
+        }
+
+        if (b.action === 'force_rollback') {
+          if (['claimed', 'spawned', 'rolled_back', 'cancelled'].includes(row.status)) {
+            await conn.rollback();
+            sendJson(res, 409, { error: 'cannot_rollback_claimed_or_spawned', currentStatus: row.status });
+            return true;
+          }
+          const qExp = now + (policy.quarantineTtlMs || 86400000);
+          await conn.execute(
+            "UPDATE fb_entity_transfers SET status='quarantined', quarantine_reason='operator_rollback_requested', claim_token=NULL, claim_expires_ms=NULL, claimed_by_server_id=NULL, expires_at_ms=?, updated_at=CURRENT_TIMESTAMP(3) WHERE transfer_id=?",
+            [qExp, b.transferId]
+          );
+          if (row.ownership_id) {
+            await conn.execute(
+              "UPDATE fb_pcd_ownership SET status='quarantined', active_transfer_id=?, updated_at=CURRENT_TIMESTAMP(3) WHERE ownership_id=?",
+              [b.transferId, row.ownership_id]
+            );
+          }
+          await conn.commit();
+          await auditEvent('api_entity_transfer_force_rollback', 'ok', { playerId: ownerPlayerId, serverId: row.source_server_id });
+          sendJson(res, 200, { status: 'quarantined', transferId: b.transferId, reason: 'operator_rollback_requested' });
+          return true;
+        }
+
+        if (b.action === 'purge') {
+          if (!['quarantined', 'expired', 'cancelled'].includes(row.status)) {
+            await conn.rollback();
+            sendJson(res, 409, { error: 'only_quarantined_or_expired_can_purge', currentStatus: row.status });
+            return true;
+          }
+          await conn.execute('DELETE FROM fb_entity_transfers WHERE transfer_id=?', [b.transferId]);
+          if (row.ownership_id) {
+            await conn.execute(
+              "UPDATE fb_pcd_ownership SET status='released', active_transfer_id=NULL, revision=revision+1, updated_at=CURRENT_TIMESTAMP(3) WHERE ownership_id=?",
+              [row.ownership_id]
+            );
+          }
+          await conn.commit();
+          await auditEvent('api_entity_transfer_purged', 'ok', { playerId: ownerPlayerId, serverId: row.source_server_id });
+          sendJson(res, 200, { status: 'purged', transferId: b.transferId });
+          return true;
+        }
+      } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+    }
+
     // 2c-2e. Portals Dashboard (Web exclusive): list, toggle, revoke, delete, network flow control
     if (req.method === 'GET' && url.pathname === '/v1/api-admin/portals/list') {
       const [rows] = await pool.query(
@@ -777,7 +925,7 @@ function createAdminOps({
         [requestId, row.pcd_id, row.player_id, admin.username, Date.now()]
       );
       await auditEvent('pcd_mgmt_requested', 'pending', { pcdId: row.pcd_id, playerId: row.player_id });
-      sendJson(res, 201, { status: 'requested', requestId, pcdId: row.pcd_id, message: 'Management access request sent to the Cloud owner (visible in /pendashboard -> My Cloud).' });
+      sendJson(res, 201, { status: 'requested', requestId, pcdId: row.pcd_id, message: 'Management access request sent to the Cloud owner (visible in /pen -> My Cloud).' });
       return true;
     }
 
@@ -1794,6 +1942,7 @@ function createAdminOps({
       if (action === 'toggle_freeze') {
         const nextFrozen = !pcd.frozen;
         await pool.execute('UPDATE fb_pcds SET frozen=? WHERE pcd_id=?', [nextFrozen ? 1 : 0, pcd.pcd_id]);
+        await pool.execute('UPDATE fb_pcd_ownership SET frozen=? WHERE pcd_id=?', [nextFrozen ? 1 : 0, pcd.pcd_id]);
         sendJson(res, 200, { status: 'updated', pcdId: pcd.pcd_id, frozen: nextFrozen });
         return true;
       }

@@ -1,0 +1,529 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { randomUUID } = require('node:crypto');
+const { createEntityRoutes } = require('../api/api/src/entity-routes');
+const { readJson } = require('../api/api/src/http-utils');
+const { DEFAULT_ENTITY_TRANSFER_POLICY } = require('../api/api/src/portal-policy');
+
+function makeReq(method, pathname, body, headers = {}) {
+  const req = new EventEmitter();
+  req.method = method;
+  req.url = pathname;
+  req.headers = { ...headers };
+  req.destroy = () => {};
+  req.resume = () => {};
+  const payload = body === undefined ? null : (typeof body === 'string' ? body : JSON.stringify(body));
+  if (payload !== null) {
+    process.nextTick(() => {
+      req.emit('data', Buffer.from(payload, 'utf8'));
+      req.emit('end');
+    });
+  } else {
+    process.nextTick(() => req.emit('end'));
+  }
+  return req;
+}
+
+function makeRes() {
+  const out = { status: 0, body: null };
+  const res = {
+    writeHead(status) { out.status = status; },
+    end(raw) { out.body = raw ? JSON.parse(raw) : null; }
+  };
+  return { res, out };
+}
+
+function createHarness(overrides = {}) {
+  const state = {
+    ownership: new Map(), // ownershipId -> row
+    transfers: new Map(), // transferId -> row
+    pcdOps: new Map(),    // `${playerId}:${opId}` -> result
+    rateCounts: new Map(),
+    policy: { ...DEFAULT_ENTITY_TRANSFER_POLICY, enabled: true },
+    portalsEnabled: true,
+    blockedPairs: [],
+    blocklist: [],
+    blockedPlayers: new Set(), // `${playerId}:${serverId}`
+    consentedPlayers: new Set(),
+    frozenPlayers: new Set(),
+    lockdown: false,
+    panic: false,
+    scopeFrozen: false,
+    activePortalPairs: new Set(['sA->sB', 'sB->sA']),
+    servers: new Map([
+      ['sA', { server_id: 'sA', status: 'online', auth_token_hash: 'tokA' }],
+      ['sB', { server_id: 'sB', status: 'online', auth_token_hash: 'tokB' }],
+      ['sC', { server_id: 'sC', status: 'online', auth_token_hash: 'tokC' }]
+    ]),
+    audits: [],
+    ...overrides
+  };
+
+  function runSql(sql, params = []) {
+    const q = sql.replace(/\s+/g, ' ').trim();
+    if (q.startsWith('SELECT server_id, status, auth_token_hash FROM fb_sten_servers')) {
+      return [[...state.servers.values()].filter(s => params.includes(s.server_id))];
+    }
+    if (q.startsWith('SELECT server_id, target_server_id FROM fb_portals')) {
+      const [s1, t1, s2, t2] = params;
+      const rows = [];
+      if (state.activePortalPairs.has(`${s1}->${t1}`)) rows.push({ server_id: s1, target_server_id: t1 });
+      if (state.activePortalPairs.has(`${s2}->${t2}`)) rows.push({ server_id: s2, target_server_id: t2 });
+      return [rows];
+    }
+    if (q.startsWith('SELECT result FROM fb_pcd_ops')) {
+      const hit = state.pcdOps.get(`${params[0]}:${params[1]}`);
+      return [hit ? [{ result: hit }] : []];
+    }
+    if (q.startsWith('INSERT INTO fb_pcd_ops')) {
+      state.pcdOps.set(`${params[0]}:${params[1]}`, params[2]);
+      return [{ affectedRows: 1 }];
+    }
+    if (q.startsWith('SELECT ownership_id, entity_uid, pcd_id, owner_player_id') && q.includes('WHERE entity_uid=?')) {
+      const hit = [...state.ownership.values()].find(r => r.entity_uid === params[0]);
+      return [hit ? [hit] : []];
+    }
+    if (q.startsWith('SELECT ownership_id, owner_player_id, frozen, pcd_id FROM fb_pcd_ownership WHERE ownership_id=?')) {
+      const hit = state.ownership.get(params[0]);
+      return [hit ? [hit] : []];
+    }
+    if (q.startsWith('SELECT ownership_id, owner_player_id, frozen, pcd_id FROM fb_pcd_ownership WHERE entity_uid=?')) {
+      const hit = [...state.ownership.values()].find(r => r.entity_uid === params[0]);
+      return [hit ? [hit] : []];
+    }
+    if (q.startsWith('SELECT * FROM fb_pcd_ownership WHERE ownership_id=?')) {
+      const hit = state.ownership.get(params[0]);
+      return [hit ? [hit] : []];
+    }
+    if (q.startsWith('SELECT owner_player_id, pcd_id, revision FROM fb_pcd_ownership WHERE ownership_id=?')) {
+      const hit = state.ownership.get(params[0]);
+      return [hit ? [hit] : []];
+    }
+    if (q.startsWith("SELECT COUNT(*) AS c FROM fb_pcd_ownership WHERE pcd_id=?")) {
+      const c = [...state.ownership.values()].filter(r => r.pcd_id === params[0] && ['active', 'in_transit', 'quarantined'].includes(r.status)).length;
+      return [[{ c }]];
+    }
+    if (q.startsWith('INSERT INTO fb_pcd_ownership')) {
+      const row = {
+        ownership_id: params[0], entity_uid: params[1], pcd_id: params[2], owner_player_id: params[3],
+        asset_kind: params[4] || 'entity', entity_type_id: params[5], custom_name: params[6],
+        status: 'active', last_server_id: params[7], last_dimension_id: params[8] || null,
+        active_transfer_id: null, snapshot_json: params[9] || null, payload_bytes: params[10] || 0,
+        frozen: 0, revision: 1, last_seen_at: new Date(), created_at: new Date(), updated_at: new Date()
+      };
+      state.ownership.set(row.ownership_id, row);
+      return [{ affectedRows: 1 }];
+    }
+    if (q.startsWith("UPDATE fb_pcd_ownership SET status='in_transit'")) {
+      const r = state.ownership.get(params[1]);
+      if (r) { r.status = 'in_transit'; r.active_transfer_id = params[0]; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_pcd_ownership SET status='quarantined', active_transfer_id=?")) {
+      const r = state.ownership.get(params[1]);
+      if (r) { r.status = 'quarantined'; r.active_transfer_id = params[0]; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_pcd_ownership SET status='active', last_server_id=?")) {
+      const r = state.ownership.get(params[params.length - 1]);
+      if (r) { r.status = 'active'; r.last_server_id = params[0]; r.active_transfer_id = null; r.revision += 1; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith('UPDATE fb_pcd_ownership SET owner_player_id=?')) {
+      const r = state.ownership.get(params[3]);
+      if (r) { r.owner_player_id = params[0]; r.pcd_id = params[1]; r.revision = params[2]; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith('UPDATE fb_pcd_ownership SET custom_name=?')) {
+      const r = state.ownership.get(params[6]);
+      if (r) { r.custom_name = params[0]; r.revision = params[5]; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith('UPDATE fb_pcd_ownership SET status=?, active_transfer_id=NULL')) {
+      const r = state.ownership.get(params[2]);
+      if (r) { r.status = params[0]; r.active_transfer_id = null; r.revision = params[1]; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith('SELECT transfer_id, operation_id, ownership_id, status FROM fb_entity_transfers WHERE source_server_id=? AND operation_id IN')) {
+      const src = params[0];
+      const ops = new Set(params.slice(1));
+      return [[...state.transfers.values()].filter(r => r.source_server_id === src && ops.has(r.operation_id))];
+    }
+    if (q.startsWith('SELECT transfer_id, operation_id, ownership_id, status FROM fb_entity_transfers WHERE source_server_id=? AND operation_id=?')) {
+      const hit = [...state.transfers.values()].find(r => r.source_server_id === params[0] && r.operation_id === params[1]);
+      return [hit ? [hit] : []];
+    }
+    if (q.startsWith("SELECT COUNT(*) AS c FROM fb_entity_transfers WHERE status IN ('staging','pending','claimed')")) {
+      const c = [...state.transfers.values()].filter(r => ['staging', 'pending', 'claimed'].includes(r.status)).length;
+      return [[{ c }]];
+    }
+    if (q.startsWith("SELECT COUNT(*) AS c FROM fb_entity_transfers WHERE target_server_id=?")) {
+      const c = [...state.transfers.values()].filter(r => r.target_server_id === params[0] && ['staging', 'pending', 'claimed'].includes(r.status)).length;
+      return [[{ c }]];
+    }
+    if (q.startsWith("SELECT COUNT(*) AS c FROM fb_entity_transfers WHERE owner_player_id=?")) {
+      const c = [...state.transfers.values()].filter(r => r.owner_player_id === params[0] && ['staging', 'pending', 'claimed'].includes(r.status)).length;
+      return [[{ c }]];
+    }
+    if (q.startsWith('INSERT INTO fb_entity_transfers')) {
+      const row = {
+        transfer_id: params[0], operation_id: params[1], ownership_id: params[2], entity_uid: params[3],
+        owner_player_id: params[4], pcd_id: params[5], source_server_id: params[6], target_server_id: params[7],
+        source_portal_id: params[8], target_portal_id: params[9], transfer_mode: params[10],
+        entity_type_id: params[11], entity_json: params[12], payload_bytes: params[13], payload_sha256: params[14],
+        status: 'staging', claim_token: null, claim_expires_ms: null, claimed_by_server_id: null,
+        retry_count: 0, quarantine_reason: null, expires_at_ms: params[15], created_at: new Date(), updated_at: new Date()
+      };
+      state.transfers.set(row.transfer_id, row);
+      return [{ affectedRows: 1 }];
+    }
+    if (q.startsWith('SELECT transfer_id, source_server_id, target_server_id, transfer_mode FROM fb_entity_transfers WHERE transfer_id IN') ||
+        q.startsWith('SELECT transfer_id, source_server_id, target_server_id, ownership_id, owner_player_id, transfer_mode, status, created_at FROM fb_entity_transfers WHERE transfer_id IN') ||
+        q.startsWith('SELECT transfer_id, source_server_id, status FROM fb_entity_transfers WHERE transfer_id IN')) {
+      return [params.map(id => state.transfers.get(id)).filter(Boolean)];
+    }
+    if (q.startsWith('SELECT * FROM fb_entity_transfers WHERE transfer_id=?') ||
+        q.startsWith('SELECT status, target_server_id, claim_token FROM fb_entity_transfers WHERE transfer_id=?')) {
+      const hit = state.transfers.get(params[0]);
+      return [hit ? [hit] : []];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='pending', expires_at_ms=?")) {
+      const r = state.transfers.get(params[1]);
+      if (r) { r.status = 'pending'; r.expires_at_ms = params[0]; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='cancelled'")) {
+      const reason = params[0];
+      const src = params[1];
+      let count = 0;
+      for (const id of params.slice(2)) {
+        const r = state.transfers.get(id);
+        if (r && r.source_server_id === src && r.status === 'staging') {
+          r.status = 'cancelled';
+          r.quarantine_reason = reason;
+          count++;
+        }
+      }
+      return [{ affectedRows: count }];
+    }
+    if (q.startsWith("SELECT transfer_id AS transferId, ownership_id AS ownershipId, entity_uid AS entityUid, owner_player_id AS ownerPlayerId")) {
+      const target = params[0];
+      const now = params[1];
+      const rows = [...state.transfers.values()]
+        .filter(r => r.target_server_id === target && r.status === 'pending' && r.expires_at_ms > now)
+        .map(r => ({
+          transferId: r.transfer_id, ownershipId: r.ownership_id, entityUid: r.entity_uid,
+          ownerPlayerId: r.owner_player_id, sourceServerId: r.source_server_id, targetServerId: r.target_server_id,
+          sourcePortalId: r.source_portal_id, targetPortalId: r.target_portal_id, transferMode: r.transfer_mode,
+          entityTypeId: r.entity_type_id, entity: r.entity_json, payloadSha256: r.payload_sha256,
+          retryCount: r.retry_count, expiresAtMs: r.expires_at_ms
+        }));
+      return [rows];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='claimed'")) {
+      const r = state.transfers.get(params[4]);
+      if (r) {
+        r.status = 'claimed'; r.claim_token = params[0]; r.claim_expires_ms = params[1];
+        r.claimed_by_server_id = params[2]; r.retry_count = params[3];
+      }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='pending', claim_token=NULL")) {
+      const r = state.transfers.get(params[0]);
+      if (r) { r.status = 'pending'; r.claim_token = null; r.claim_expires_ms = null; r.claimed_by_server_id = null; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='spawned'")) {
+      const r = state.transfers.get(params[0]);
+      if (r) { r.status = 'spawned'; r.claim_token = null; r.claim_expires_ms = null; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='quarantined', quarantine_reason=?")) {
+      const r = state.transfers.get(params[params.length - 1]);
+      if (r) { r.status = 'quarantined'; r.quarantine_reason = params[0]; r.claim_token = null; r.claim_expires_ms = null; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='rollback_claimed'")) {
+      const r = state.transfers.get(params[3]);
+      if (r) { r.status = 'rollback_claimed'; r.claim_token = params[0]; r.claim_expires_ms = params[1]; r.claimed_by_server_id = params[2]; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='rolled_back'")) {
+      const r = state.transfers.get(params[0]);
+      if (r) { r.status = 'rolled_back'; r.claim_token = null; r.claim_expires_ms = null; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith("UPDATE fb_entity_transfers SET status='quarantined', claim_token=NULL")) {
+      const r = state.transfers.get(params[0]);
+      if (r) { r.status = 'quarantined'; r.claim_token = null; r.claim_expires_ms = null; }
+      return [{ affectedRows: r ? 1 : 0 }];
+    }
+    if (q.startsWith('SELECT transfer_id AS transferId, ownership_id AS ownershipId, entity_uid AS entityUid') && q.includes("status IN ('pending','quarantined')")) {
+      const src = params[0];
+      const owner = params[1];
+      const rows = [...state.transfers.values()]
+        .filter(r => r.source_server_id === src && ['pending', 'quarantined'].includes(r.status) && (!owner || r.owner_player_id === owner))
+        .map(r => ({ transferId: r.transfer_id, status: r.status, quarantineReason: r.quarantine_reason }));
+      return [rows];
+    }
+    throw new Error(`Unhandled mock SQL: ${q}`);
+  }
+
+  const conn = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+    release: () => {},
+    execute: async (sql, params) => runSql(sql, params)
+  };
+  const pool = {
+    execute: async (sql, params) => runSql(sql, params),
+    getConnection: async () => conn
+  };
+
+  const routes = createEntityRoutes({
+    pool,
+    sendJson: (res, status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); },
+    readJson,
+    requireBoundSpiServer: async (req, res, declared) => {
+      const token = req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
+      const srv = [...state.servers.values()].find(s => s.auth_token_hash === token && s.status !== 'suspended' && !state.blocklist.includes(s.server_id));
+      if (!srv) { res.writeHead(401); res.end(JSON.stringify({ error: 'spi_server_auth_failed' })); return null; }
+      if (declared && declared !== srv.server_id) { res.writeHead(403); res.end(JSON.stringify({ error: 'server_id_mismatch' })); return null; }
+      return srv.server_id;
+    },
+    checkEntityGlobalCircuitBreakers: async (res) => {
+      if (state.lockdown) { res.writeHead(423); res.end(JSON.stringify({ error: 'lockdown_active' })); return false; }
+      if (state.panic) { res.writeHead(503); res.end(JSON.stringify({ error: 'panic_mode_active' })); return false; }
+      if (state.scopeFrozen) { res.writeHead(423); res.end(JSON.stringify({ error: 'scope_frozen' })); return false; }
+      return true;
+    },
+    getEntityTransferPolicy: async () => state.policy,
+    consumeEntityRateLimit: async (scopeKey, count, maxCount) => {
+      const cur = state.rateCounts.get(scopeKey) || 0;
+      if (cur + count > maxCount) return { allowed: false, retryAfterSeconds: 60 };
+      state.rateCounts.set(scopeKey, cur + count);
+      return { allowed: true, retryAfterSeconds: 0 };
+    },
+    reclaimExpiredEntityLeases: async () => {},
+    getPortalsEnabled: async () => state.portalsEnabled,
+    getPortalFlowBlocked: async () => state.blockedPairs,
+    getServerBlocklist: async () => state.blocklist,
+    getPlayerBlockForServer: async (pid, sid) => state.blockedPlayers.has(`${pid}:${sid}`) || state.blockedPlayers.has(`${pid}:*`) ? { serverId: sid } : null,
+    getPlayerFreezeStatus: async (pid) => ({ frozen: state.frozenPlayers.has(pid) }),
+    hasCurrentConsent: async (pid) => state.consentedPlayers.has(pid),
+    resolvePlayerKey: async (pid) => pid,
+    resolveEffectivePcd: async (pid) => ({ pcdId: `pcd-${pid}`, ownPcdId: `pcd-${pid}`, isSharedMember: false }),
+    wakeServerById: async () => ({ status: 'starting' }),
+    auditEvent: async (type, outcome, meta) => { state.audits.push({ type, outcome, meta }); }
+  });
+
+  async function call(method, pathname, body, token) {
+    const req = makeReq(method, pathname, body, token ? { authorization: `Bearer ${token}` } : {});
+    const { res, out } = makeRes();
+    const url = new URL(pathname, 'http://localhost');
+    const handled = await routes.handleEntityAndOwnershipRoute(req, res, url);
+    assert.equal(handled, true);
+    return out;
+  }
+
+  return { state, call };
+}
+
+test('FB122526-1226 ET-01, T-01..T-11, T-16, T-17: 2-phase stage/commit/pending/claim/release/complete/quarantine/rollback', async () => {
+  const { state, call } = createHarness();
+  const p1 = randomUUID();
+  const p2 = randomUUID();
+  const entityUid = randomUUID();
+  state.consentedPlayers.add(p1);
+  state.consentedPlayers.add(p2);
+
+  // Legacy /v1/entities/queue returns 410
+  const legacy = await call('POST', '/v1/entities/queue', {}, 'tokA');
+  assert.equal(legacy.status, 410);
+
+  // T-01: Unauthenticated & blocklisted rejected
+  assert.equal((await call('GET', '/v1/entities/pending', undefined, '')).status, 401);
+  state.blocklist.push('sC');
+  assert.equal((await call('GET', '/v1/entities/pending', undefined, 'tokC')).status, 401);
+  state.blocklist.length = 0;
+
+  // T-02: sourceServerId spoofing rejected (403)
+  const spoof = await call('POST', '/v1/entities/stage', {
+    sourceServerId: 'sB', targetServerId: 'sB', operationId: 'op-spoof', ownerPlayerId: p1,
+    entities: [{ entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(spoof.status, 403);
+  assert.equal(spoof.body.error, 'server_id_mismatch');
+
+  // T-04: fb_ppi_blocks on target rejected (403)
+  state.blockedPlayers.add(`${p1}:sB`);
+  const blk = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-blk', ownerPlayerId: p1,
+    entities: [{ entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(blk.status, 403);
+  assert.equal(blk.body.error, 'player_blocked_on_target');
+  state.blockedPlayers.clear();
+
+  // T-05: Lockdown / Panic / Freeze / Unconsented rejected
+  state.lockdown = true;
+  assert.equal((await call('POST', '/v1/entities/stage', { targetServerId: 'sB', operationId: 'op-l', ownerPlayerId: p1, entities: [{ entity: { typeId: 'minecraft:wolf' } }] }, 'tokA')).status, 423);
+  state.lockdown = false;
+  state.panic = true;
+  assert.equal((await call('POST', '/v1/entities/stage', { targetServerId: 'sB', operationId: 'op-p', ownerPlayerId: p1, entities: [{ entity: { typeId: 'minecraft:wolf' } }] }, 'tokA')).status, 503);
+  state.panic = false;
+  const unconsented = randomUUID();
+  assert.equal((await call('POST', '/v1/entities/stage', { targetServerId: 'sB', operationId: 'op-u', ownerPlayerId: unconsented, entities: [{ entity: { typeId: 'minecraft:wolf' } }] }, 'tokA')).status, 403);
+
+  // ET-01 + T-06: Stage + Idempotent replay
+  const stage1 = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-happy-1', ownerPlayerId: p1,
+    entities: [{ entityUid, entity: { typeId: 'minecraft:wolf', customName: 'Bolt', health: 20, isTamed: true } }]
+  }, 'tokA');
+  assert.equal(stage1.status, 201);
+  const tid = stage1.body.staged[0].transferId;
+  const ownId = stage1.body.staged[0].ownershipId;
+  assert.ok(tid && ownId);
+
+  const stageReplay = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-happy-1', ownerPlayerId: p1,
+    entities: [{ entityUid, entity: { typeId: 'minecraft:wolf', customName: 'Bolt', health: 20, isTamed: true } }]
+  }, 'tokA');
+  assert.equal(stageReplay.status, 200);
+  assert.equal(stageReplay.body.staged[0].transferId, tid);
+  assert.equal(stageReplay.body.staged[0].reused, true);
+
+  // T-07: Staging row is NOT visible in /pending and CANNOT be claimed
+  assert.equal((await call('GET', '/v1/entities/pending', undefined, 'tokB')).body.entities.length, 0);
+  assert.equal((await call('POST', '/v1/entities/claim', { transferId: tid }, 'tokB')).status, 409);
+
+  // T-03: anyServer=1 rejected with 400
+  assert.equal((await call('GET', '/v1/entities/pending?anyServer=1', undefined, 'tokB')).status, 400);
+
+  // Commit staging -> pending
+  const commit = await call('POST', '/v1/entities/commit', { transferIds: [tid] }, 'tokA');
+  assert.equal(commit.status, 200);
+  assert.equal(commit.body.committed[0].status, 'pending');
+  assert.equal(state.ownership.get(ownId).status, 'in_transit');
+
+  // T-03: Server C cannot claim Server B's transfer
+  assert.equal((await call('POST', '/v1/entities/claim', { transferId: tid }, 'tokC')).status, 403);
+
+  // Pending visible to Server B
+  const pend = await call('GET', '/v1/entities/pending', undefined, 'tokB');
+  assert.equal(pend.status, 200);
+  assert.equal(pend.body.entities.length, 1);
+  assert.equal(pend.body.entities[0].transferId, tid);
+
+  // Claim #1 -> Release -> Claim #2 (ET-01 & T-08)
+  const claim1 = await call('POST', '/v1/entities/claim', { transferId: tid }, 'tokB');
+  assert.equal(claim1.status, 200);
+  const tok1 = claim1.body.claimToken;
+  assert.ok(tok1);
+  // T-08: Second claim while active returns 409
+  assert.equal((await call('POST', '/v1/entities/claim', { transferId: tid }, 'tokB')).status, 409);
+  // T-10: Rollback while claimed returns 409 cannot_rollback_claimed_or_spawned
+  const rbWhileClaimed = await call('POST', '/v1/entities/rollback', { action: 'claim', transferId: tid, ownerPlayerId: p1 }, 'tokA');
+  assert.equal(rbWhileClaimed.status, 409);
+  assert.equal(rbWhileClaimed.body.error, 'cannot_rollback_claimed_or_spawned');
+
+  // Release & reclaim
+  assert.equal((await call('POST', '/v1/entities/release', { transferId: tid, claimToken: tok1, reason: 'chunk_unloaded' }, 'tokB')).status, 200);
+  const claim2 = await call('POST', '/v1/entities/claim', { transferId: tid }, 'tokB');
+  assert.equal(claim2.status, 200);
+  const tok2 = claim2.body.claimToken;
+  assert.notEqual(tok2, tok1);
+
+  // T-09: Wrong claimToken on /complete returns 409
+  assert.equal((await call('POST', '/v1/entities/complete', { transferId: tid, claimToken: tok1 }, 'tokB')).status, 409);
+
+  // Complete with valid token -> status='spawned' & ownership active on sB
+  const comp = await call('POST', '/v1/entities/complete', { transferId: tid, claimToken: tok2, dimensionId: 'minecraft:overworld' }, 'tokB');
+  assert.equal(comp.status, 200);
+  assert.equal(comp.body.status, 'spawned');
+  assert.equal(state.transfers.get(tid).status, 'spawned');
+  assert.equal(state.ownership.get(ownId).status, 'active');
+  assert.equal(state.ownership.get(ownId).last_server_id, 'sB');
+
+  // T-10: Rollback after spawned returns 409
+  assert.equal((await call('POST', '/v1/entities/rollback', { action: 'claim', transferId: tid, ownerPlayerId: p1 }, 'tokA')).status, 409);
+
+  // T-17: Quarantine round-trip + /pen self-rollback
+  const stQ = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-quar-1', ownerPlayerId: p1,
+    entities: [{ ownershipId: ownId, entity: { typeId: 'minecraft:wolf', customName: 'Bolt', health: 20 } }]
+  }, 'tokA');
+  const qTid = stQ.body.staged[0].transferId;
+  await call('POST', '/v1/entities/commit', { transferIds: [qTid] }, 'tokA');
+  const qClaim = await call('POST', '/v1/entities/claim', { transferId: qTid }, 'tokB');
+  const quar = await call('POST', '/v1/entities/quarantine', { transferId: qTid, claimToken: qClaim.body.claimToken, reason: 'spawn_blocked' }, 'tokB');
+  assert.equal(quar.status, 200);
+  assert.equal(state.ownership.get(ownId).status, 'quarantined');
+
+  // Another server (sC) or another player (p2) cannot rollback p1's quarantined pet
+  assert.equal((await call('POST', '/v1/entities/rollback', { action: 'claim', transferId: qTid, ownerPlayerId: p1 }, 'tokC')).status, 403);
+  assert.equal((await call('POST', '/v1/entities/rollback', { action: 'claim', transferId: qTid, ownerPlayerId: p2 }, 'tokA')).status, 403);
+
+  // Player self-rollback on source server sA succeeds
+  const rbClaim = await call('POST', '/v1/entities/rollback', { action: 'claim', transferId: qTid, ownerPlayerId: p1, initiatedBy: 'player_pen' }, 'tokA');
+  assert.equal(rbClaim.status, 200);
+  assert.equal(rbClaim.body.status, 'rollback_claimed');
+  const rbComp = await call('POST', '/v1/entities/rollback', { action: 'complete', transferId: qTid, claimToken: rbClaim.body.claimToken, ownerPlayerId: p1, initiatedBy: 'player_pen' }, 'tokA');
+  assert.equal(rbComp.status, 200);
+  assert.equal(rbComp.body.status, 'rolled_back');
+  assert.equal(state.ownership.get(ownId).status, 'active');
+  assert.equal(state.ownership.get(ownId).last_server_id, 'sA');
+
+  // T-16: Per-player rate limit returns 429
+  state.rateCounts.set(`entity_q_player:${p1}`, 10);
+  const rl = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-rl-1', ownerPlayerId: p1,
+    entities: [{ entity: { typeId: 'minecraft:wolf' } }]
+  }, 'tokA');
+  assert.equal(rl.status, 429);
+  assert.equal(rl.body.error, 'rate_limited');
+});
+
+test('FB122526-1226 OWN-01..OWN-05: Ownership PCD register, patch revision guard, gift transfer, and release', async () => {
+  const { state, call } = createHarness();
+  const p1 = randomUUID();
+  const p2 = randomUUID();
+  const uid = randomUUID();
+  state.consentedPlayers.add(p1);
+  state.consentedPlayers.add(p2);
+
+  // Register + idempotent replay
+  const reg = await call('POST', '/v1/pcd/ownership/register', {
+    playerId: p1, entityUid: uid, entityTypeId: 'minecraft:cat', customName: 'Mochi', operationId: 'reg-1'
+  }, 'tokA');
+  assert.equal(reg.status, 201);
+  const oid = reg.body.ownershipId;
+  const regReplay = await call('POST', '/v1/pcd/ownership/register', {
+    playerId: p1, entityUid: uid, entityTypeId: 'minecraft:cat', customName: 'Mochi', operationId: 'reg-1'
+  }, 'tokA');
+  assert.equal(regReplay.status, 200);
+  assert.equal(regReplay.body.reused, true);
+
+  // Patch optimistic concurrency
+  assert.equal((await call('PATCH', `/v1/pcd/ownership/${oid}`, { playerId: p1, expectedRevision: 99, customName: 'Bad' }, 'tokA')).status, 409);
+  const patched = await call('PATCH', `/v1/pcd/ownership/${oid}`, { playerId: p1, expectedRevision: 1, customName: 'Mochi II' }, 'tokA');
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.revision, 2);
+
+  // Gift transfer p1 -> p2
+  const xfer = await call('POST', `/v1/pcd/ownership/${oid}/transfer`, { fromPlayerId: p1, toPlayerId: p2, expectedRevision: 2 }, 'tokA');
+  assert.equal(xfer.status, 200);
+  assert.equal(xfer.body.toPlayerId, p2);
+  assert.equal(state.ownership.get(oid).owner_player_id, p2);
+
+  // Old owner can no longer release
+  assert.equal((await call('POST', `/v1/pcd/ownership/${oid}/release`, { playerId: p1 }, 'tokA')).status, 403);
+  // New owner releases as deceased
+  const rel = await call('POST', `/v1/pcd/ownership/${oid}/release`, { playerId: p2, reason: 'deceased' }, 'tokA');
+  assert.equal(rel.status, 200);
+  assert.equal(rel.body.status, 'deceased');
+});

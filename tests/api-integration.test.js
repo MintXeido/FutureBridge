@@ -19,12 +19,24 @@ function loadEnv() {
   return map;
 }
 
-function sql(query) {
+function sqlInDb(query, dbEnvVar = 'MARIADB_DATABASE') {
   const singleLine = query.replace(/\s+/g, ' ').trim();
   return execFileSync('docker', [
     'exec', 'futurebridge-mariadb', 'sh', '-c',
-    `mariadb -N -B -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE" -e '${singleLine.replace(/'/g, "'\\''")}'`
+    `mariadb -N -B -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "\${${dbEnvVar}:-$MARIADB_DATABASE}" -e '${singleLine.replace(/'/g, "'\\''")}'`
   ], { encoding: 'utf8' }).trim();
+}
+
+function sql(query) {
+  return sqlInDb(query, 'MARIADB_DATABASE');
+}
+
+function sqlPen(query) {
+  return sqlInDb(query, 'DB_PEN_NAME');
+}
+
+function sqlSten(query) {
+  return sqlInDb(query, 'DB_STEN_NAME');
 }
 
 async function req(pathname, method = 'GET', body = undefined, token = undefined) {
@@ -542,5 +554,247 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     for (const pcdId of createdPcdIds) sql(`DELETE FROM fb_pcds WHERE pcd_id='${pcdId}';`);
     for (const id of createdPlayerIds) sql(`DELETE FROM fb_ppi WHERE player_id='${id}';`);
     sql(`DELETE FROM fb_onboarding WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_audit_log WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_sten_servers WHERE server_id IN ('${sA}','${sB}','${sC}'); DELETE FROM fb_api_sessions; UPDATE fb_settings SET value_json='true' WHERE setting_key IN ('force_auto_if_sync','shared_pcd_enabled'); UPDATE fb_settings SET value_json='false' WHERE setting_key IN ('panic_mode','lockdown_mode','allowlist_enabled'); UPDATE fb_settings SET value_json='[]' WHERE setting_key IN ('server_allowlist','server_blocklist'); UPDATE fb_freeze_state SET frozen=0;${adminWasEmpty ? ' DELETE FROM fb_api_admin;' : ''}`);
+  }
+});
+
+test('FB122526-1226 Stage 2: Ownership PCD, 2-phase entity transfers, AppSec T-01..T-20, and GDPR lifecycle', { skip: !RUN_LIVE }, async () => {
+  const env = loadEnv();
+  const suffix = randomUUID().slice(0, 8);
+  const sA = `TestEntA_${suffix}`;
+  const sB = `TestEntB_${suffix}`;
+  const sC = `TestEntC_${suffix}`;
+  const sBlock = `TestEntBlk_${suffix}`;
+  const hostRaw = `EntHost_${suffix}`;
+  const memRaw = `EntMem_${suffix}`;
+  const blkRaw = `EntBlk_${suffix}`;
+  const unconsRaw = `EntUnc_${suffix}`;
+  const createdPlayerIds = [];
+  const createdPcdIds = [];
+  let adminToken = '';
+  let adminWasEmpty = false;
+
+  const validWolf = (uid = randomUUID(), name = 'Buddy') => ({
+    schemaVersion: 1,
+    typeId: 'minecraft:wolf',
+    entityUid: uid,
+    customName: name,
+    health: 20,
+    maxHealth: 20,
+    isTamed: true,
+    isSitting: false,
+    collarColor: 14,
+    effects: [],
+    container: [],
+    tags: ['safe_tag'],
+    dynamicProperties: {}
+  });
+
+  try {
+    const health = await req('/health');
+    assert.equal(health.status, 200);
+    assert.ok(['communal', 'individual'].includes(health.json.architectureMode));
+
+    const enroll = async (serverId) => {
+      const r = await req('/v1/spi/enroll', 'POST', {
+        serverId,
+        serverName: serverId,
+        enrollmentToken: env.SPI_ENROLLMENT_TOKEN,
+        transferHost: '127.0.0.1',
+        transferPort: 19132
+      });
+      assert.equal(r.status, 201, `Enroll ${serverId} failed: ${JSON.stringify(r.json)}`);
+      return r.json.token;
+    };
+    const tokA = await enroll(sA);
+    const tokB = await enroll(sB);
+    const tokC = await enroll(sC);
+    const tokBlock = await enroll(sBlock);
+
+    if (!sqlSten('SELECT COUNT(*) FROM fb_api_admin') || sqlSten('SELECT COUNT(*) FROM fb_api_admin') === '0') {
+      adminWasEmpty = true;
+      const initAdm = await req('/v1/api-admin/init', 'POST', { username: `adm_${suffix}` }, tokA);
+      assert.equal(initAdm.status, 201);
+      const login = await req('/v1/api-admin/login', 'POST', { username: `adm_${suffix}`, password: initAdm.json.password });
+      adminToken = login.json.token;
+    } else {
+      adminToken = env.STEN_ADMIN_TOKEN;
+    }
+
+    const pA = await req('/v1/portals/register', 'POST', {
+      serverId: sA, targetServerId: sB, dimensionId: 'minecraft:overworld',
+      x: 10, y: 64, z: 10, facing: 'north', width: 4, height: 5
+    }, tokA);
+    assert.equal(pA.status, 201);
+    const pB = await req('/v1/portals/register', 'POST', {
+      serverId: sB, targetServerId: sA, dimensionId: 'minecraft:overworld',
+      x: 20, y: 64, z: 20, facing: 'south', width: 6, height: 10
+    }, tokB);
+    assert.equal(pB.status, 201);
+
+    const onboardConsented = async (rawName, serverId, tok) => {
+      const obs = await req('/v1/onboarding/observe', 'POST', { serverId, playerName: rawName }, tok);
+      assert.equal(obs.status, 200);
+      const acc = await req('/v1/consent/accept', 'POST', {
+        sessionId: obs.json.sessionId, serverId, documentKey: 'mandatory-core', version: '2026-12-28-beta-2'
+      }, tok);
+      assert.equal(acc.status, 200);
+      createdPlayerIds.push(acc.json.playerId);
+      if (acc.json.pcdId) createdPcdIds.push(acc.json.pcdId);
+      return { playerId: acc.json.playerId, sessionId: obs.json.sessionId };
+    };
+
+    const { playerId: hostId, sessionId: hostSession } = await onboardConsented(hostRaw, sA, tokA);
+    const { playerId: memId } = await onboardConsented(memRaw, sA, tokA);
+    const { playerId: blkId } = await onboardConsented(blkRaw, sA, tokA);
+    await req('/v1/onboarding/observe', 'POST', { serverId: sA, playerName: unconsRaw }, tokA);
+
+    // T-01: Blocklist enforcement in authorizeAnySpiServer (B-5)
+    sqlSten(`INSERT INTO fb_settings(setting_key, value_json) VALUES ('server_blocklist', '["${sBlock}"]') ON DUPLICATE KEY UPDATE value_json=VALUES(value_json)`);
+    assert.equal((await req('/v1/entities/pending', 'GET', undefined, tokBlock)).status, 401);
+    sqlSten(`UPDATE fb_settings SET value_json='[]' WHERE setting_key='server_blocklist'`);
+
+    // T-12 / T-13: Admin policy validation & Tier-0 allowlist rejection
+    const badPolicy = await req('/v1/api-admin/settings/entity-transfers', 'POST', { enabled: true, allowlist: ['minecraft:wither'] }, adminToken);
+    assert.equal(badPolicy.status, 400);
+    assert.equal(badPolicy.json.error, 'tier0_cannot_be_allowlisted');
+
+    const okPolicy = await req('/v1/api-admin/settings/entity-transfers', 'POST', {
+      enabled: true, mode: 'companions_only', allowHostileMobs: false, allowCustomNamespaceEntities: false
+    }, adminToken);
+    assert.equal(okPolicy.status, 200);
+
+    // T-12 & T-13: Tier-0 & Tier-1 rejections
+    assert.equal((await req('/v1/entities/stage', 'POST', {
+      targetServerId: sB, operationId: `t12-${suffix}`, ownerPlayerId: hostId,
+      entities: [{ entity: { typeId: 'minecraft:wither' } }]
+    }, tokA)).status, 403);
+    assert.equal((await req('/v1/entities/stage', 'POST', {
+      targetServerId: sB, operationId: `t13-v-${suffix}`, ownerPlayerId: hostId,
+      entities: [{ entity: { typeId: 'minecraft:villager_v2' } }]
+    }, tokA)).status, 403);
+
+    // T-02 & T-03: Server spoofing & anyServer=1 rejection
+    assert.equal((await req('/v1/entities/stage', 'POST', {
+      sourceServerId: sB, targetServerId: sB, operationId: `t02-${suffix}`, ownerPlayerId: hostId,
+      entities: [{ entity: validWolf() }]
+    }, tokA)).status, 403);
+    assert.equal((await req('/v1/entities/pending?anyServer=1', 'GET', undefined, tokB)).status, 400);
+
+    // T-04: fb_ppi_blocks target enforcement
+    sqlPen(`INSERT INTO fb_ppi_blocks(player_id, server_id, reason) VALUES ('${blkId}', '${sB}', 'test_block')`);
+    assert.equal((await req('/v1/entities/stage', 'POST', {
+      targetServerId: sB, operationId: `t04-${suffix}`, ownerPlayerId: blkId,
+      entities: [{ entity: validWolf() }]
+    }, tokA)).status, 403);
+
+    // T-18: XUID rejection
+    assert.equal((await req('/v1/entities/stage', 'POST', {
+      targetServerId: sB, operationId: `t18-${suffix}`, ownerPlayerId: hostId, xuid: '2535412345678901',
+      entities: [{ entity: validWolf() }]
+    }, tokA)).status, 400);
+
+    // OWN-01..OWN-04 & ET-01 + T-06..T-10
+    const wolfUid = randomUUID();
+    const reg = await req('/v1/pcd/ownership/register', 'POST', {
+      playerId: hostId, entityUid: wolfUid, entityTypeId: 'minecraft:wolf', customName: 'Buddy', operationId: `reg-${suffix}`
+    }, tokA);
+    assert.equal(reg.status, 201);
+    const ownId = reg.json.ownershipId;
+
+    const stageRes = await req('/v1/entities/stage', 'POST', {
+      targetServerId: sB, sourcePortalId: pA.json.portalId, targetPortalId: pB.json.portalId,
+      operationId: `et01-${suffix}`, ownerPlayerId: hostId,
+      entities: [{ ownershipId: ownId, entityUid: wolfUid, entity: validWolf(wolfUid, 'Buddy') }]
+    }, tokA);
+    assert.equal(stageRes.status, 201);
+    const tid = stageRes.json.staged[0].transferId;
+
+    const stageReplay = await req('/v1/entities/stage', 'POST', {
+      targetServerId: sB, sourcePortalId: pA.json.portalId, targetPortalId: pB.json.portalId,
+      operationId: `et01-${suffix}`, ownerPlayerId: hostId,
+      entities: [{ ownershipId: ownId, entityUid: wolfUid, entity: validWolf(wolfUid, 'Buddy') }]
+    }, tokA);
+    assert.equal(stageReplay.status, 200);
+    assert.equal(stageReplay.json.staged[0].transferId, tid);
+
+    assert.equal((await req('/v1/entities/claim', 'POST', { transferId: tid }, tokB)).status, 409);
+    assert.equal((await req('/v1/entities/commit', 'POST', { transferIds: [tid] }, tokA)).status, 200);
+
+    const hbB = await req(`/v1/spi/servers/${sB}/heartbeat`, 'POST', { mcVersion: '1.21.50' }, tokB);
+    assert.equal(hbB.status, 200);
+    assert.equal(hbB.json.entityTransferPolicy.enabled, true);
+    assert.ok(Array.isArray(hbB.json.pendingEntityPortals));
+
+    // T-08: Concurrent claim race
+    const [c1, c2] = await Promise.all([
+      req('/v1/entities/claim', 'POST', { transferId: tid }, tokB),
+      req('/v1/entities/claim', 'POST', { transferId: tid }, tokB)
+    ]);
+    assert.deepEqual([c1.status, c2.status].sort(), [200, 409]);
+    const winner = c1.status === 200 ? c1 : c2;
+
+    // T-09 & T-10
+    assert.equal((await req('/v1/entities/complete', 'POST', { transferId: tid, claimToken: randomUUID() }, tokB)).status, 409);
+    assert.equal((await req('/v1/entities/rollback', 'POST', { action: 'claim', transferId: tid, ownerPlayerId: hostId }, tokA)).status, 409);
+
+    const done = await req('/v1/entities/complete', 'POST', { transferId: tid, claimToken: winner.json.claimToken, dimensionId: 'minecraft:overworld' }, tokB);
+    assert.equal(done.status, 200);
+    assert.equal(done.json.status, 'spawned');
+
+    // T-17: Quarantine + /pen self-rollback on source server
+    const stQ = await req('/v1/entities/stage', 'POST', {
+      targetServerId: sB, operationId: `t17-${suffix}`, ownerPlayerId: hostId,
+      entities: [{ ownershipId: ownId, entityUid: wolfUid, entity: validWolf(wolfUid, 'Buddy') }]
+    }, tokA);
+    const qTid = stQ.json.staged[0].transferId;
+    await req('/v1/entities/commit', 'POST', { transferIds: [qTid] }, tokA);
+    const qClaim = await req('/v1/entities/claim', 'POST', { transferId: qTid }, tokB);
+    assert.equal((await req('/v1/entities/quarantine', 'POST', { transferId: qTid, claimToken: qClaim.json.claimToken, reason: 'spawn_blocked' }, tokB)).status, 200);
+    const rbClaim = await req('/v1/entities/rollback', 'POST', { action: 'claim', transferId: qTid, ownerPlayerId: hostId, initiatedBy: 'player_pen' }, tokA);
+    assert.equal(rbClaim.status, 200);
+    const rbComp = await req('/v1/entities/rollback', 'POST', { action: 'complete', transferId: qTid, claimToken: rbClaim.json.claimToken, ownerPlayerId: hostId, initiatedBy: 'player_pen' }, tokA);
+    assert.equal(rbComp.status, 200);
+    assert.equal(rbComp.json.status, 'rolled_back');
+
+    // T-19: GDPR export includes ownedEntities & entityTransfers (no claim_token)
+    const expReq = await req('/v1/privacy/export', 'POST', { sessionId: hostSession, serverId: sA }, tokA);
+    if (expReq.status === 201 || expReq.status === 200) {
+      const expGet = await req(`/v1/privacy/export/${expReq.json.token}`);
+      assert.equal(expGet.status, 200);
+      assert.ok(Array.isArray(expGet.json.ownedEntities));
+      assert.ok(Array.isArray(expGet.json.entityTransfers));
+      for (const et of expGet.json.entityTransfers) assert.equal(et.claimToken, undefined);
+    }
+
+    // OWN-06: Gift transfer host -> mem
+    const gift = await req(`/v1/pcd/ownership/${ownId}/transfer`, 'POST', { fromPlayerId: hostId, toPlayerId: memId }, tokA);
+    assert.equal(gift.status, 200);
+    assert.equal(gift.json.toPlayerId, memId);
+  } finally {
+    const pIn = createdPlayerIds.map(id => `'${id}'`).join(',');
+    const sIn = `'${sA}','${sB}','${sC}','${sBlock}'`;
+    try { sqlPen(`DELETE FROM fb_entity_transfers WHERE source_server_id IN (${sIn}) OR target_server_id IN (${sIn})`); } catch {}
+    if (pIn) {
+      try { sqlPen(`DELETE FROM fb_pcd_ownership WHERE owner_player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_pcd_ops WHERE player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_pcd_chest WHERE player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_pcd_members WHERE player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_ppi_blocks WHERE player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_export_tokens WHERE player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_consents WHERE subject IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_identities WHERE player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_pcds WHERE player_id IN (${pIn})`); } catch {}
+      try { sqlPen(`DELETE FROM fb_ppi WHERE player_id IN (${pIn})`); } catch {}
+    }
+    try { sqlPen(`DELETE FROM fb_onboarding WHERE server_id IN (${sIn})`); } catch {}
+    try { sqlSten(`DELETE FROM fb_portals WHERE server_id IN (${sIn}) OR target_server_id IN (${sIn})`); } catch {}
+    try { sqlSten(`DELETE FROM fb_portal_arrivals WHERE source_server_id IN (${sIn}) OR target_server_id IN (${sIn})`); } catch {}
+    try { sqlSten(`DELETE FROM fb_sten_servers WHERE server_id IN (${sIn})`); } catch {}
+    try { sqlSten(`DELETE FROM fb_rate_limits WHERE scope_key LIKE 'entity_q_%'`); } catch {}
+    try { sqlSten(`DELETE FROM fb_settings WHERE setting_key='entity_transfer_policy'`); } catch {}
+    try { sqlSten(`UPDATE fb_settings SET value_json='[]' WHERE setting_key='server_blocklist'`); } catch {}
+    if (adminWasEmpty) {
+      try { sqlSten('DELETE FROM fb_api_admin'); } catch {}
+    }
   }
 });

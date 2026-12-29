@@ -11,6 +11,14 @@ const {
   PORTAL_MAX_HEIGHT,
   PORTAL_DEFAULT_WIDTH,
   PORTAL_DEFAULT_HEIGHT,
+  ENTITY_MAX_REQUEST_BYTES,
+  TIER0_HARD_BLOCKED_ENTITIES,
+  DEFAULT_ENTITY_TRANSFER_POLICY,
+  isTier0HardBlocked,
+  normalizeEntityTransferPolicy,
+  evaluateEntityTransferPolicy,
+  validateEntityTransferPayload,
+  validateEntityPortalRoute,
   validatePortalDimensions,
   portalPairKey,
   isServerActivelyEnrolled,
@@ -20,6 +28,8 @@ const {
   resolveConsentJoinPolicies,
   evaluateLastSessionRedirect
 } = require('../api/api/src/portal-policy');
+const { readJson } = require('../api/api/src/http-utils');
+const { EventEmitter } = require('node:events');
 
 function createMockPortalConn({ portals = [], servers = [] } = {}) {
   const state = {
@@ -378,4 +388,212 @@ test('server.js wires portal-policy helpers and web/api/tests contain zero legac
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
     assert.equal(legacyServerPattern.test(content), false, `Found legacy server-name reference in ${rel}`);
   }
+
+  // Stage 2 static checks: B-5 blocklist check in authorizeAnySpiServer & zero stale /pendashboard user-facing strings
+  const adminOpsSrc = fs.readFileSync(path.join(root, 'api/api/src/admin-ops.js'), 'utf8');
+  assert.match(serverSrc, /status NOT IN \('suspended','pending_approval'\)/);
+  assert.match(serverSrc, /const blocklist = await getServerBlocklist\(\);/);
+  assert.equal(serverSrc.includes('/pendashboard ->'), false, 'Stale /pendashboard user-facing string in server.js');
+  assert.equal(adminOpsSrc.includes('/pendashboard ->'), false, 'Stale /pendashboard user-facing string in admin-ops.js');
+});
+
+test('FB122526-1226 T-12: Tier-0 hard-blocked entities are non-overridable and cannot be allowlisted', () => {
+  const permissive = {
+    enabled: true,
+    mode: 'all_allowed',
+    allowHostileMobs: true,
+    allowCustomNamespaceEntities: true,
+    denylist: [],
+    allowlist: []
+  };
+  const tier0Samples = [
+    'minecraft:wither',
+    'minecraft:ender_dragon',
+    'minecraft:warden',
+    'minecraft:tnt',
+    'minecraft:tnt_minecart',
+    'minecraft:command_block_minecart',
+    'minecraft:player',
+    'minecraft:arrow',
+    'minecraft:item',
+    'futurebridge:sec_proxy',
+    'futurebridge:custom_internal'
+  ];
+  for (const typeId of tier0Samples) {
+    assert.equal(isTier0HardBlocked(typeId), true, `Expected ${typeId} to be Tier-0 blocked`);
+    const res = evaluateEntityTransferPolicy({
+      typeId,
+      transferMode: 'accompanied',
+      ownerPlayerId: '00000000-0000-4000-8000-000000000001',
+      policy: permissive
+    });
+    assert.equal(res.allowed, false);
+    assert.equal(res.status, 403);
+    assert.equal(res.error, 'entity_type_hard_blocked');
+  }
+  const strictRes = normalizeEntityTransferPolicy({ allowlist: ['minecraft:wither'] }, { strict: true });
+  assert.equal(strictRes.ok, false);
+  assert.equal(strictRes.error, 'tier0_cannot_be_allowlisted');
+  assert.ok(TIER0_HARD_BLOCKED_ENTITIES.size >= 30);
+});
+
+test('FB122526-1226 T-13: Tier-1 policy defaults block disabled, villagers, hostiles, custom namespaces, and unowned mobs', () => {
+  assert.equal(DEFAULT_ENTITY_TRANSFER_POLICY.enabled, false);
+  assert.equal(DEFAULT_ENTITY_TRANSFER_POLICY.mode, 'companions_only');
+  assert.ok(DEFAULT_ENTITY_TRANSFER_POLICY.denylist.includes('minecraft:villager_v2'));
+
+  // Default disabled
+  let res = evaluateEntityTransferPolicy({ typeId: 'minecraft:wolf', ownerPlayerId: '00000000-0000-4000-8000-000000000001' });
+  assert.equal(res.allowed, false);
+  assert.equal(res.error, 'entity_transfers_disabled');
+
+  const enabledDefault = { ...DEFAULT_ENTITY_TRANSFER_POLICY, enabled: true };
+  // Wolf & horse allowed when accompanied + owned
+  res = evaluateEntityTransferPolicy({ typeId: 'minecraft:wolf', ownerPlayerId: '00000000-0000-4000-8000-000000000001', policy: enabledDefault });
+  assert.equal(res.allowed, true);
+  res = evaluateEntityTransferPolicy({ typeId: 'minecraft:horse', ownerPlayerId: '00000000-0000-4000-8000-000000000001', policy: enabledDefault });
+  assert.equal(res.allowed, true);
+
+  // Villager blocked by default denylist
+  res = evaluateEntityTransferPolicy({ typeId: 'minecraft:villager_v2', ownerPlayerId: '00000000-0000-4000-8000-000000000001', policy: enabledDefault });
+  assert.equal(res.allowed, false);
+  assert.equal(res.error, 'entity_type_denied');
+
+  // Hostile mob blocked by default
+  res = evaluateEntityTransferPolicy({ typeId: 'minecraft:creeper', ownerPlayerId: '00000000-0000-4000-8000-000000000001', policy: enabledDefault });
+  assert.equal(res.allowed, false);
+  assert.equal(res.error, 'hostile_mob_not_allowed');
+
+  // Custom namespace blocked by default
+  res = evaluateEntityTransferPolicy({ typeId: 'custommod:dragon_pet', ownerPlayerId: '00000000-0000-4000-8000-000000000001', policy: enabledDefault });
+  assert.equal(res.allowed, false);
+  assert.equal(res.error, 'custom_namespace_not_allowed');
+
+  // Unowned/unattended blocked in companions_only
+  res = evaluateEntityTransferPolicy({ typeId: 'minecraft:cow', transferMode: 'unattended', ownerPlayerId: null, policy: enabledDefault });
+  assert.equal(res.allowed, false);
+  assert.equal(res.error, 'unattended_transfers_not_allowed');
+
+  // Per-pair override can disable a specific pair
+  const pairKey = portalPairKey('ServerA', 'ServerB');
+  const pairPolicy = { ...enabledDefault, pairOverrides: { [pairKey]: { enabled: false } } };
+  res = evaluateEntityTransferPolicy({
+    typeId: 'minecraft:wolf',
+    ownerPlayerId: '00000000-0000-4000-8000-000000000001',
+    sourceServerId: 'ServerA',
+    targetServerId: 'ServerB',
+    policy: pairPolicy
+  });
+  assert.equal(res.allowed, false);
+  assert.equal(res.error, 'entity_transfers_disabled_for_pair');
+});
+
+test('FB122526-1226 T-14, T-15, T-18: validateEntityTransferPayload enforces size, depth, container, injection, and privacy bounds', () => {
+  const valid = validateEntityTransferPayload({
+    typeId: 'minecraft:wolf',
+    customName: 'Bolt',
+    health: 20,
+    maxHealth: 20,
+    isTamed: true,
+    collarColor: 14,
+    tags: ['pet_home'],
+    effects: [{ typeId: 'minecraft:speed', amplifier: 1, duration: 200 }],
+    dynamicProperties: { nickname: 'good_boy' },
+    container: [{ typeId: 'minecraft:bone', amount: 3 }],
+    playerName: 'ShouldBeStripped'
+  });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.sanitized.playerName, undefined);
+  assert.equal(valid.payloadSha256.length, 64);
+
+  // T-18: XUID rejected
+  const xuidRes = validateEntityTransferPayload({ typeId: 'minecraft:wolf', meta: { xuid: '2535412345678901' } });
+  assert.equal(xuidRes.ok, false);
+  assert.equal(xuidRes.error, 'xuid_not_supported');
+
+  // T-14: > 32 KiB payload rejected (413)
+  const huge = validateEntityTransferPayload({ typeId: 'minecraft:wolf', extra: 'a'.repeat(33000) });
+  assert.equal(huge.ok, false);
+  assert.equal(huge.status, 413);
+  assert.equal(huge.error, 'entity_payload_too_large');
+
+  // T-14: JSON depth > 10 rejected
+  let deep = { leaf: true };
+  for (let i = 0; i < 12; i++) deep = { nested: deep };
+  const deepRes = validateEntityTransferPayload({ typeId: 'minecraft:wolf', deep });
+  assert.equal(deepRes.ok, false);
+  assert.equal(deepRes.error, 'payload_depth_exceeded');
+
+  // T-14: Shulker-in-shulker container depth > 2 rejected
+  const shulkerBomb = validateEntityTransferPayload({
+    typeId: 'minecraft:donkey',
+    container: [{ typeId: 'minecraft:shulker_box', items: [{ typeId: 'minecraft:shulker_box', items: [{ typeId: 'minecraft:stone', amount: 1 }] }] }]
+  });
+  assert.equal(shulkerBomb.ok, false);
+  assert.equal(shulkerBomb.error, 'payload_depth_exceeded');
+
+  // T-14: > 27 container slots or > 128 leaf items rejected
+  const tooManySlots = validateEntityTransferPayload({
+    typeId: 'minecraft:donkey',
+    container: Array.from({ length: 28 }, () => ({ typeId: 'minecraft:apple', amount: 1 }))
+  });
+  assert.equal(tooManySlots.ok, false);
+  assert.equal(tooManySlots.error, 'container_limit_exceeded');
+
+  const tooManyLeaves = validateEntityTransferPayload({
+    typeId: 'minecraft:donkey',
+    container: Array.from({ length: 10 }, () => ({
+      typeId: 'minecraft:shulker_box',
+      items: Array.from({ length: 14 }, () => ({ typeId: 'minecraft:apple', amount: 1 }))
+    }))
+  });
+  assert.equal(tooManyLeaves.ok, false);
+  assert.equal(tooManyLeaves.error, 'container_limit_exceeded');
+
+  // T-15: Invalid typeId, fb:* tag, fb:* dynamicProperty, bad health, bad amplifier, control char nameTag
+  assert.equal(validateEntityTransferPayload({ typeId: 'INVALID TYPE!' }).error, 'invalid_entity_type');
+  assert.equal(validateEntityTransferPayload({ typeId: 'minecraft:wolf', tags: ['fb:owner_spoof'] }).error, 'invalid_entity_tags');
+  assert.equal(validateEntityTransferPayload({ typeId: 'minecraft:wolf', dynamicProperties: { 'fb:owner': 'x' } }).error, 'invalid_dynamic_properties');
+  assert.equal(validateEntityTransferPayload({ typeId: 'minecraft:wolf', health: 1e9 }).error, 'invalid_entity_attributes');
+  assert.equal(validateEntityTransferPayload({ typeId: 'minecraft:wolf', health: NaN }).error, 'invalid_entity_attributes');
+  assert.equal(validateEntityTransferPayload({ typeId: 'minecraft:wolf', effects: [{ typeId: 'speed', amplifier: 255 }] }).error, 'invalid_entity_effects');
+  assert.equal(validateEntityTransferPayload({ typeId: 'minecraft:wolf', nameTag: 'Bad\x00Name' }).error, 'invalid_name_tag');
+  assert.equal(validateEntityTransferPayload({ typeId: 'minecraft:wolf', nameTag: 'x'.repeat(65) }).error, 'invalid_name_tag');
+});
+
+test('FB122526-1226 T-14: readJson enforces 64 KiB maxBytes override with PAYLOAD_TOO_LARGE (413)', async () => {
+  const fakeReq = new EventEmitter();
+  fakeReq.headers = {};
+  fakeReq.destroy = () => {};
+  const promise = readJson(fakeReq, { maxBytes: ENTITY_MAX_REQUEST_BYTES });
+  fakeReq.emit('data', Buffer.alloc(ENTITY_MAX_REQUEST_BYTES + 1, 'a'));
+  await assert.rejects(promise, err => err.code === 'PAYLOAD_TOO_LARGE' && err.statusCode === 413);
+});
+
+test('FB122526-1226: validateEntityPortalRoute enforces active enrollment, blocklist, flow blocks, and active pair', () => {
+  const enrolled = { status: 'online', auth_token_hash: 'h' };
+  assert.equal(validateEntityPortalRoute({
+    sourceServerId: 'A', targetServerId: 'B', sourceServerRow: enrolled, targetServerRow: enrolled,
+    portalsEnabled: false, activePortalPairExists: true
+  }).error, 'portals_disabled');
+
+  assert.equal(validateEntityPortalRoute({
+    sourceServerId: 'A', targetServerId: 'B', sourceServerRow: enrolled, targetServerRow: enrolled,
+    blocklist: ['B'], portalsEnabled: true, activePortalPairExists: true
+  }).error, 'server_blocked');
+
+  assert.equal(validateEntityPortalRoute({
+    sourceServerId: 'A', targetServerId: 'B', sourceServerRow: enrolled, targetServerRow: enrolled,
+    portalsEnabled: true, blockedPairs: [portalPairKey('A', 'B')], activePortalPairExists: true
+  }).error, 'portal_flow_blocked');
+
+  assert.equal(validateEntityPortalRoute({
+    sourceServerId: 'A', targetServerId: 'B', sourceServerRow: enrolled, targetServerRow: enrolled,
+    portalsEnabled: true, activePortalPairExists: false
+  }).error, 'portal_pair_inactive');
+
+  assert.equal(validateEntityPortalRoute({
+    sourceServerId: 'A', targetServerId: 'B', sourceServerRow: enrolled, targetServerRow: enrolled,
+    portalsEnabled: true, activePortalPairExists: true
+  }).ok, true);
 });
