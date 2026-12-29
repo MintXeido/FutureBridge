@@ -25,8 +25,8 @@ FutureBridge links multiple **Minecraft Bedrock Dedicated Servers (BDS)** togeth
 
 ### Core Capabilities
 
-- **Privacy-First Identity (Zero XUIDs, Zero Raw Usernames):** FutureBridge issues persistent, opaque UUID-based **FutureBridge Player IDs (`fb_ppi`)** shared across enrolled servers. Raw Minecraft usernames are never stored in MariaDB; lookups use server-scoped keyed HMAC-SHA-256 digests (`FB_USERNAME_HASH_KEY`), and Minecraft XUIDs are never persisted.
-- **Consent-Gated Onboarding:** Mandatory and optional consent documents are tracked and versioned independently. Players who decline updated mandatory terms remain in **Visitor Mode** for protected services while retaining access to `/futurebridge:pen` and privacy/deletion controls. Unconfigured servers never block gameplay.
+- **Privacy-First Identity (Zero Raw XUIDs, Zero Raw Usernames):** FutureBridge issues persistent, opaque UUID-based **FutureBridge Player IDs (`fb_ppi`)** shared across enrolled servers. Raw Minecraft usernames and raw Minecraft XUIDs are never stored in MariaDB; lookups use domain-separated keyed HMAC-SHA-256 digests (`FB_USERNAME_HASH_KEY`, plus optional server-side `mc-api.io` XUID HMAC digests when enabled).
+- **Consent-Gated Onboarding:** Mandatory and optional consent documents are tracked and versioned independently. Players who decline updated mandatory terms remain in **Visitor Mode** for protected services while retaining access to `/pen` (`/futurebridge:pen`) and privacy/deletion controls. Unconfigured servers never block gameplay.
 - **Player Cloud Data (PCD) & Auto IF-Sync:** Synchronizes inventory and hotbar layout, equipped armor, offhand, enchantments, custom names/lore, writable and signed books, bundle/shulker box contents, health, hunger, saturation, XP, active effects, tags, selected hotbar slot, and gamemode (`Survival`, `Creative`, `Adventure`, `Spectator`). Supports personal clouds and shared **Pool** clouds with PIN protection and recovery codes.
 - **Cross-Server Portals:** Build custom-sized quartz portals (from 4×5 minimum up to 23×23 maximum, like Nether portals) to pair two enrolled Bedrock servers with color-coded flat animated portal planes, countdown transfer protection, and automatic pre-transfer state sync.
 - **Operational & Security Controls:** Built-in API outage protection, **Panic Mode**, **Lockdown Mode**, and provider-agnostic server auto-wake webhooks.
@@ -75,21 +75,21 @@ Make sure `@minecraft/server-net` and `@minecraft/server-admin` are explicitly p
 
 ### 3. In-Game Commands
 
-All commands are registered under the `futurebridge:` namespace (Bedrock also exposes short forms where unambiguous, such as `/pen`, `/sten`, and `/ctp`):
+All commands are registered under the `futurebridge:` namespace. In-game, players and operators use **`/pen`** (`/futurebridge:pen`), **`/sten`** (`/futurebridge:sten`), and **`/ctp`** (`/futurebridge:ctp`) directly:
 
 | Command | Permission | Description |
 | --- | --- | --- |
 | `/futurebridge:setup` | Operator | Opens the 2-mode **SPI Setup** wizard (**S-to-A Setup** or **A-to-S Setup**) to enroll this Bedrock server with your FutureBridge API. |
-| `/futurebridge:pen` (`/pen`) | All Players | Opens the player identity, privacy, and Cloud dashboard (**My Profile**, **My Cloud**, **Join Cloud**, **Recover**). |
-| `/futurebridge:sten` (`/sten`) | Operator | Opens the operator SPI/STEN dashboard (enrolled servers, transfer host/port setup, enrollment verification, and **My API**). |
+| `/pen` (`/futurebridge:pen`) | All Players | Opens the player identity, privacy, and Cloud dashboard (**My Profile**, **My Cloud**, **Join Cloud**, **Recover**). |
+| `/sten` (`/futurebridge:sten`) | Operator | Opens the operator SPI/STEN dashboard (enrolled servers, transfer host/port setup, enrollment verification, and **My API**). |
 | `/futurebridge:store` | All Players* | Manually uploads inventory and equipment to Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
 | `/futurebridge:restore` | All Players* | Manually restores available entries from Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
 | `/futurebridge:consent` | All Players | Reviews or accepts the active mandatory FutureBridge consent notice. |
-| `/futurebridge:ctp` (`/ctp`) | Operator | Cross-server teleport (`/ctp <victim> <dest\|x y z> [server\|@h\|@d]`). Run without arguments to open a form. |
+| `/ctp` (`/futurebridge:ctp`) | Operator | Cross-server teleport (`/ctp <victim> <dest\|x y z> [server\|@h\|@d]`). Run without arguments to open a form. |
 | `/futurebridge:version` | All Players | Displays the installed FutureBridge add-on and manifest version. |
 | `/futurebridge:help` | All Players | Lists available FutureBridge commands in chat. |
 
-### 4. Player Dashboard UX (`/futurebridge:pen`)
+### 4. Player Dashboard UX (`/pen` / `/futurebridge:pen`)
 
 In player-facing forms, FutureBridge uses approachable names for underlying system concepts:
 
@@ -157,14 +157,14 @@ Once the API is running, join your Bedrock server as an operator and run `/futur
    - Pre-create a server entry in the Web Dashboard (**SPI → Requests**) to generate a one-time **Enrollment Token** (no expiration; automatically deleted upon redemption).
    - In-game, run `/futurebridge:setup` → **A-to-S Setup**, paste your **API base URL** and **Enrollment Token**, and the server enrolls immediately.
 
-After enrollment, configure each server's public **transfer hostname and port** in `/futurebridge:sten` or the Web Dashboard so cross-server portals can transfer players cleanly.
+After enrollment, configure each server's public **transfer hostname and port** in `/sten` (`/futurebridge:sten`) or the Web Dashboard so cross-server portals can transfer players cleanly.
 
 ### 4. Using the Optional Web Dashboard
 
 When running with `--profile web`, navigate to:
 
 - **`/setup`** — Initial PEN/STEN database architecture selection.
-- **`/register`** — First-time API admin account registration (or register in-game via `/futurebridge:sten` → **My API**).
+- **`/register`** — First-time API admin account registration (or register in-game via `/sten` / `/futurebridge:sten` → **My API**).
 - **`/login`** — Sign in with your API Admin Username (or API Key) and Password.
 - **`/dashboard`** — Mobile-responsive drawer interface for managing:
   - **PPI & PCD:** Searchable lists of opted-in profiles and Cloud containers (requires player opt-in `allow_op_management` for operator interventions).

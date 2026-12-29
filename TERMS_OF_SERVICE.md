@@ -32,17 +32,17 @@ You may **not**:
 
 ## 5. Operator Authority & Safety Actions
 - Authorized server operators may:
-  - Enforce **Force Auto IF-Sync** (disabling manual `/store` and `/restore` for non-operators).
+  - Enforce **Force Auto IF-Sync** (disabling manual `/futurebridge:store` and `/futurebridge:restore` for non-operators).
   - Restrict or disable **Shared Pool Clouds** globally.
   - Temporarily **freeze** accounts, Clouds, or individual entries during incident investigation.
   - Reset a Cloud PIN upon player request (requiring the player to set a new PIN on next access).
-  - Manage Profiles/Clouds through `/stendashboard` or the web dashboard **only when the player has opted into Operator Management** (except emergency global freeze, reset, or abuse mitigation).
+  - Manage Profiles/Clouds through `/sten` (`/futurebridge:sten`) or the web dashboard **only when the player has opted into Operator Management** (except emergency global freeze, reset, or abuse mitigation).
 - Operators are bound by honesty and confidentiality: they must not misuse access to expose player data or manipulate gameplay unfairly.
 
 ## 6. Availability, Changes & Termination
 - FutureBridge may temporarily disconnect non-operator players during API outages to protect Cloud integrity.
 - Violations of these Terms may result in temporary freezes, Cloud blocklisting, removal from shared Clouds, or suspension from participating servers.
-- You may stop using FutureBridge and request deletion of your data at any time through `/futurebridge:pendashboard` → **My Profile** → **Request Deletion**.
+- You may stop using FutureBridge and request deletion of your data at any time through `/pen` (`/futurebridge:pen`) → **My Profile** → **Request Deletion**.
 
 ## 7. Updates to These Terms
 We may revise these Terms during beta and toward full release. Material updates will increment the mandatory consent version and prompt you to review them again.

@@ -1,4 +1,4 @@
-# FutureBridge — Player-State Synchronization & `/pendashboard` Architecture
+# FutureBridge — Player-State Synchronization & `/pen` Architecture
 
 **Baseline versions:** API `0.6.9` · Add-on `1.121826.316` (manifest `1.0.22`) · Bedrock Dedicated Server `1.26.71.1` · `@minecraft/server 2.11.0`.
 
@@ -83,8 +83,8 @@ Status legend:
 
 ## E. Phased Implementation Plan
 
-- **Phase 1 (Done — `0.6.9` / `1.121826.316`):** Zero-raw-XUID opaque PPI identity, keyed HMAC lookups (`minecraft-name-hmac` + optional server-side `mc-api.io` `minecraft-xuid-hmac` linked 1:1 to `fb_ppi.player_id`), unified PPI, dedicated `player_pcds`, presence tracking, consent gating, duplicate-form guards, books/bundles/equipment, clear-on-verified-store, two-pass restore, extended global/server state snapshots, PCD Quick Setup, `/pendashboard` (PPI, 12h export, 24h/48h deletion, custom FB username, PCD management/sharing/blocking, Join PCD, Recovery).
-- **Phase 2 (Next):** In-game Bedrock verification of `1.121826.316` (clear-on-store, two-pass restore, extended vitals/effects/XP/tags, `/pendashboard` flows, Shulker boxes, shared PCD join/kick/disable). Add `/stendashboard` operator UI (separate auth, never bypasses player consent).
+- **Phase 1 (Done — `0.6.9` / `1.121826.316`):** Zero-raw-XUID opaque PPI identity, keyed HMAC lookups (`minecraft-name-hmac` + optional server-side `mc-api.io` `minecraft-xuid-hmac` linked 1:1 to `fb_ppi.player_id`), unified PPI, dedicated `player_pcds`, presence tracking, consent gating, duplicate-form guards, books/bundles/equipment, clear-on-verified-store, two-pass restore, extended global/server state snapshots, PCD Quick Setup, `/pen` (`/futurebridge:pen` — PPI, 12h export, 24h/48h deletion, custom FB username, PCD management/sharing/blocking, Join PCD, Recovery).
+- **Phase 2 (Next):** In-game Bedrock verification of `1.121826.316` (clear-on-store, two-pass restore, extended vitals/effects/XP/tags, `/pen` flows, Shulker boxes, shared PCD join/kick/disable). Add `/sten` (`/futurebridge:sten`) operator UI (separate auth, never bypasses player consent).
 - **Phase 3:** Custom **Virtual Ender Chest** (API-backed GUI/block replacing vanilla Ender Chest sync), recipe-unlock tracking, pack-compatibility item mapping table (quarantine unknown modded items cleanly in PCD without deleting), death-event anti-duplication guard.
 - **Phase 4:** Hosted deployment (HTTPS, secret manager, Exaroton orchestration, backups, HMAC key-version rotation).
 

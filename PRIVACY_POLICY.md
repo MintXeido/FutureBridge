@@ -10,7 +10,7 @@
 - **No Raw Minecraft XUIDs Stored:** When XUID lookup is enabled (`FB_XUID_LOOKUP_ENABLED` / `FB_MC_API_KEY`), FutureBridge performs an optional server-side Bedrock XUID lookup via third-party processor **`mc-api.io`** using your Xbox gamertag so your account can be recognized across username changes. Raw Minecraft XUIDs are **never** stored in MariaDB, logs, caches, or exports — only a domain-separated keyed **HMAC-SHA-256 digest** (`minecraft-xuid-hmac`) is saved for lookup.
 - **No Raw Minecraft Usernames Stored:** Minecraft usernames are used temporarily in memory during onboarding and confirmation checks. Only a keyed **HMAC-SHA-256 digest** (`minecraft-name-hmac`) is stored for lookup — raw usernames are never persisted in MariaDB, logs, caches, or exports.
 - **Opaque Player Identifiers (`fb_ppi`):** Opaque FutureBridge Player IDs (`fb_ppi`) remain the sole identifier linking your Player Cloud Data (PCDs), chests, snapshots, and server presence.
-- **Player Autonomy:** You can inspect, export, or request deletion of your data at any time through `/futurebridge:pendashboard` (**My Profile**), even if you decline updated mandatory terms.
+- **Player Autonomy:** You can inspect, export, or request deletion of your data at any time through `/pen` (`/futurebridge:pen` → **My Profile**), even if you decline updated mandatory terms.
 - **Opt-In Operator Management:** Server operators cannot inspect or modify your Profile or Cloud through operator tools unless you explicitly enable **Operator Management** on your Profile or Cloud.
 
 ## 2. Information We Process
@@ -60,7 +60,7 @@ We process this data strictly to:
 ## 6. Changes & Declining Terms
 If FutureBridge updates its mandatory consent terms, you will be asked to review and accept the new version. If you decline:
 - You remain in **Visitor Mode** for protected FutureBridge services (Cloud sync, portals, cross-chat).
-- You retain full access to `/futurebridge:pendashboard` to export or delete your data.
+- You retain full access to `/pen` (`/futurebridge:pen`) to export or delete your data.
 
 ## 7. Contact
 For privacy inquiries, data issues, or security disclosures during the beta, contact your participating server operator or the FutureBridge / DynaMint Crafts Team administrators.

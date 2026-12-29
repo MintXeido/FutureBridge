@@ -1,6 +1,6 @@
 # FutureBridge Language Support
 
-FutureBridge add-on packs (`FutureBridge-RP-1.121926.34`) include **all 29 official Minecraft Bedrock Edition locales** extracted directly from Mojang's `bedrock-samples-v1/resource_pack/texts/languages.json`.
+FutureBridge add-on packs (`FutureBridge-RP-1.121926.48`, introduced in `1.121926.34`) include **all 29 official Minecraft Bedrock Edition locales** extracted directly from Mojang's `bedrock-samples-v1/resource_pack/texts/languages.json`.
 
 > The optional PHP Web Dashboard remains **English-only** for beta.
 
