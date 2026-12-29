@@ -1,0 +1,98 @@
+/* ==========================================================================
+   MENTHA UX FRAMEWORK — SURFACES, PNEUMATIC WELLS & CUSTOM CURSOR
+   Canonical source: DynaMint/projects/ui/mentha-ux-framework/css/mentha-surfaces.css
+   ========================================================================== */
+
+/* Signature Mentha Custom Cursor — opt-in via .mentha-cursor
+   CSP Note: Uses data:image/svg+xml which is allowed by img-src 'self' data: */
+.mentha-cursor {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'%3E%3Cpath d='M4 2.5 L20.5 14.2 L13.4 15.1 L16.2 21.8 C16.6 22.7 16.2 23.7 15.3 24.1 C14.4 24.5 13.4 24.1 13 23.2 L10.2 16.5 L5.2 20.6 Z' fill='%23ffffff' stroke='%23111614' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E") 4 2, auto;
+}
+
+/* Base Body & Botanical Light Background Pattern */
+.mentha-body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  font-family: var(--mentha-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  background-color: var(--mentha-bg);
+  color: var(--mentha-text-primary);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 220ms var(--mentha-ease), color 220ms var(--mentha-ease);
+}
+
+[data-theme="light"] .mentha-body--botanical {
+  background-image:
+    radial-gradient(circle at 10% 14%, rgba(28, 232, 163, 0.16) 0%, transparent 40%),
+    radial-gradient(circle at 90% 84%, rgba(41, 229, 242, 0.14) 0%, transparent 44%),
+    radial-gradient(circle at 52% 2%, rgba(220, 246, 232, 0.55) 0%, transparent 36%);
+  background-attachment: fixed;
+}
+
+/* 1. Crisp-Framed Mentha Window Container (Mint ID / Auth / Wizard) */
+.mentha-window {
+  border-radius: var(--mentha-radius-lg);
+  background: var(--mentha-surface);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  box-shadow: var(--mentha-shadow-window);
+  overflow: hidden;
+}
+
+/* 2. Pneumatic Welcome Pill / Extruded Top Track (Light & Dark Mentha) */
+.mentha-pneumatic-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 9px 20px;
+  border-radius: var(--mentha-radius-pill);
+  background: var(--mentha-pill-bg);
+  box-shadow: var(--mentha-shadow-pill);
+  border: 1px solid var(--mentha-border-soft);
+  color: var(--mentha-text-primary);
+}
+
+/* 3. Crisp Bento Card with Mint Corner Wash (Light) / Extruded Panel (Dark) */
+.mentha-bento-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 20px;
+  border-radius: var(--mentha-radius-md);
+  background: var(--mentha-surface-wash);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  color: var(--mentha-text-primary);
+  text-decoration: none;
+  transition:
+    transform var(--mentha-duration) var(--mentha-ease),
+    box-shadow var(--mentha-duration) var(--mentha-ease),
+    border-color var(--mentha-duration) var(--mentha-ease);
+}
+
+.mentha-bento-card--interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--mentha-shadow-hover);
+  text-decoration: none;
+}
+
+/* 4. Pneumatic Recessed Workspace Cavity (Dark Mentha wells / Light subtle wells) */
+.mentha-panel-recessed {
+  border-radius: var(--mentha-radius-md);
+  background: var(--mentha-surface-recessed);
+  box-shadow: var(--mentha-shadow-recessed);
+  border: 1px solid var(--mentha-border-soft);
+}
+
+/* 5. Mentha Studio Recessed Primitives (Draw Engine) */
+.mentha-studio-well {
+  background: var(--mentha-surface-subtle);
+  box-shadow: var(--mentha-shadow-recessed);
+  border: 1px solid var(--mentha-border-soft);
+}
+
+.mentha-studio-well--circle { border-radius: 50%; }
+.mentha-studio-well--square { border-radius: var(--mentha-radius-sm); }
+.mentha-studio-well--dock   { border-radius: var(--mentha-radius-sm); }
