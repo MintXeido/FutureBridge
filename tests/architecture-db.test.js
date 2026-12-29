@@ -131,7 +131,8 @@ test('initDb applies XUID-HMAC additive migration once and is idempotent on subs
         { Field: 'auth_token_hash' }, { Field: 'transfer_host' }, { Field: 'transfer_port' }, { Field: 'is_home_server' }
       ]];
       if (s === 'SHOW COLUMNS FROM fb_export_tokens') return [[{ Field: 'token_enc' }]];
-      if (s === 'SHOW COLUMNS FROM fb_portal_arrivals') return [[{ Field: 'is_home_respawn' }, { Field: 'arrival_mode' }, { Field: 'target_player_name' }]];
+      if (s === 'SHOW COLUMNS FROM fb_portals') return [[{ Field: 'axis' }, { Field: 'width' }, { Field: 'height' }]];
+      if (s === 'SHOW COLUMNS FROM fb_portal_arrivals') return [[{ Field: 'axis' }, { Field: 'width' }, { Field: 'height' }, { Field: 'is_home_respawn' }, { Field: 'arrival_mode' }, { Field: 'target_player_name' }]];
       if (s === 'SHOW COLUMNS FROM fb_super_ender_chest') return [[{ Field: 'lock_server_id' }, { Field: 'lock_token' }, { Field: 'lock_expires_ms' }]];
       if (s === 'SHOW COLUMNS FROM fb_api_admin') return [[
         { Field: 'api_key_hash', Type: 'varchar(255)' }, { Field: 'display_name' }, { Field: 'email' },
@@ -256,4 +257,114 @@ test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disc
   const activeDocs = [...docs.values()].filter(d => d.document_key === 'mandatory-core' && d.is_active === 1);
   assert.equal(activeDocs.length, 1);
   assert.equal(activeDocs[0].version, '2026-12-28-beta-2');
+});
+
+test('FB122526-1021 schema defines width and height TINYINT UNSIGNED defaults (4x5) on fb_portals and fb_portal_arrivals in STEN_SCHEMA', () => {
+  const portalsStmt = STEN_SCHEMA.find(s => /CREATE TABLE IF NOT EXISTS\s+fb_portals\b/i.test(s));
+  assert.ok(portalsStmt, 'fb_portals must be in STEN_SCHEMA');
+  assert.match(portalsStmt, /axis\s+ENUM\('x','z'\)\s+NOT NULL,\s*width\s+TINYINT UNSIGNED NOT NULL DEFAULT 4,\s*height\s+TINYINT UNSIGNED NOT NULL DEFAULT 5,/i);
+
+  const arrivalsStmt = STEN_SCHEMA.find(s => /CREATE TABLE IF NOT EXISTS\s+fb_portal_arrivals\b/i.test(s));
+  assert.ok(arrivalsStmt, 'fb_portal_arrivals must be in STEN_SCHEMA');
+  assert.match(arrivalsStmt, /axis\s+ENUM\('x','z'\)\s+NOT NULL,\s*width\s+TINYINT UNSIGNED NOT NULL DEFAULT 4,\s*height\s+TINYINT UNSIGNED NOT NULL DEFAULT 5,/i);
+});
+
+test('detectTargetEnv routes FB122526-1021 portal dimension migration DDL and marker strictly to STEN', () => {
+  assert.equal(detectTargetEnv('SHOW COLUMNS FROM fb_portals'), 'sten');
+  assert.equal(detectTargetEnv('ALTER TABLE fb_portals ADD COLUMN width TINYINT UNSIGNED NOT NULL DEFAULT 4 AFTER axis'), 'sten');
+  assert.equal(detectTargetEnv('ALTER TABLE fb_portals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width'), 'sten');
+  assert.equal(detectTargetEnv('SHOW COLUMNS FROM fb_portal_arrivals'), 'sten');
+  assert.equal(detectTargetEnv('ALTER TABLE fb_portal_arrivals ADD COLUMN width TINYINT UNSIGNED NOT NULL DEFAULT 4 AFTER axis'), 'sten');
+  assert.equal(detectTargetEnv('ALTER TABLE fb_portal_arrivals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width'), 'sten');
+  assert.equal(detectTargetEnv("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-dimensions-v1')"), 'sten');
+});
+
+test('initDb applies portal-dimensions-v1 additive migration once and is idempotent on subsequent startups', async () => {
+  const state = {
+    portalCols: ['portal_id', 'pattern_key', 'server_id', 'dimension_id', 'origin_x', 'origin_y', 'origin_z', 'axis', 'color_key', 'active', 'target_server_id'],
+    arrivalCols: ['player_id', 'target_server_id', 'dimension_id', 'origin_x', 'origin_y', 'origin_z', 'axis', 'is_home_respawn', 'arrival_mode', 'target_player_name', 'expires_at_ms'],
+    migrations: new Set()
+  };
+  let executedSql = [];
+
+  const mockPool = {
+    async query(sql) {
+      const s = String(sql).trim();
+      executedSql.push(s);
+      if (s === 'SHOW TABLES') return [[]];
+      if (s === 'SHOW COLUMNS FROM fb_ppi') return [[
+        { Field: 'player_id' }, { Field: 'display_name' }, { Field: 'fb_username' },
+        { Field: 'auto_if_sync' }, { Field: 'cross_messaging' }, { Field: 'sync_messages' },
+        { Field: 'allow_op_management' }, { Field: 'frozen' }
+      ]];
+      if (s === 'SHOW INDEX FROM fb_ppi') return [[{ Key_name: 'uq_fb_username' }]];
+      if (s === 'SHOW COLUMNS FROM fb_presence') return [[{ Field: 'last_server_id' }, { Field: 'last_position_json' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcds') return [[{ Field: 'player_id', Null: 'YES' }, { Field: 'allow_op_management' }, { Field: 'frozen' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcd_chest') return [[{ Field: 'player_id', Null: 'YES' }, { Field: 'frozen' }, { Field: 'sync_origin' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcd_members') return [[{ Field: 'join_mode', Type: "enum('dormant','merge')" }, { Field: 'prev_sharing_enabled' }]];
+      if (s === 'SHOW COLUMNS FROM fb_sten_servers') return [[
+        { Field: 'status', Type: "enum('registered','pending_approval','online','starting','stopping','offline','suspended')" },
+        { Field: 'server_provider' }, { Field: 'mc_version' }, { Field: 'approval_token_hash' },
+        { Field: 'auth_token_hash' }, { Field: 'transfer_host' }, { Field: 'transfer_port' }, { Field: 'is_home_server' }
+      ]];
+      if (s === 'SHOW COLUMNS FROM fb_export_tokens') return [[{ Field: 'token_enc' }]];
+      if (s === 'SHOW COLUMNS FROM fb_super_ender_chest') return [[{ Field: 'lock_server_id' }, { Field: 'lock_token' }, { Field: 'lock_expires_ms' }]];
+      if (s === 'SHOW COLUMNS FROM fb_api_admin') return [[
+        { Field: 'api_key_hash', Type: 'varchar(255)' }, { Field: 'display_name' }, { Field: 'email' },
+        { Field: 'role' }, { Field: 'prefs_json' }, { Field: 'last_login_at' }, { Field: 'last_login_ip' }
+      ]];
+      if (s === 'SHOW COLUMNS FROM fb_identities') return [[{ Field: 'provider' }, { Field: 'subject' }, { Field: 'player_id' }, { Field: 'xuid_owner_player_id' }]];
+      if (s === 'SHOW INDEX FROM fb_identities') return [[{ Key_name: 'PRIMARY' }, { Key_name: 'idx_identity_player_provider' }, { Key_name: 'uq_identity_one_xuid_per_player' }]];
+      if (s === 'SHOW COLUMNS FROM fb_onboarding') return [[{ Field: 'session_id' }, { Field: 'username_hash' }, { Field: 'xuid_hash' }]];
+      if (s === 'SHOW INDEX FROM fb_onboarding') return [[{ Key_name: 'PRIMARY' }, { Key_name: 'idx_onboarding_xuid' }]];
+      if (s === 'SHOW COLUMNS FROM fb_portals') return [state.portalCols.map(Field => ({ Field }))];
+      if (s === 'SHOW COLUMNS FROM fb_portal_arrivals') return [state.arrivalCols.map(Field => ({ Field }))];
+
+      if (s === 'ALTER TABLE fb_portals ADD COLUMN width TINYINT UNSIGNED NOT NULL DEFAULT 4 AFTER axis') state.portalCols.push('width');
+      if (s === 'ALTER TABLE fb_portals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width') state.portalCols.push('height');
+      if (s === 'ALTER TABLE fb_portal_arrivals ADD COLUMN width TINYINT UNSIGNED NOT NULL DEFAULT 4 AFTER axis') state.arrivalCols.push('width');
+      if (s === 'ALTER TABLE fb_portal_arrivals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width') state.arrivalCols.push('height');
+
+      if (s.startsWith('SELECT COUNT(*) AS c FROM fb_sten_servers')) return [[{ c: 1 }]];
+      return [[]];
+    },
+    async execute(sql) {
+      const s = String(sql).trim();
+      executedSql.push(s);
+      const migMatch = /INSERT IGNORE INTO fb_migrations\(migration_key\) VALUES \('([^']+)'\)/.exec(s);
+      if (migMatch) state.migrations.add(migMatch[1]);
+      if (s.includes("WHERE migration_key='ppi-op-mgmt-default-on-v1'")) return [[{ 1: 1 }]];
+      if (s.startsWith('SELECT document_key FROM fb_consent_docs')) return [[{ document_key: 'mandatory-core' }]];
+      return [[]];
+    }
+  };
+
+  const deps = {
+    pool: mockPool,
+    config: { allowList: false },
+    ensureAssignedFbUsername: async () => {},
+    refreshOfflineServers: async () => {},
+    runTempDataCleanup: async () => {},
+    runDeletionSweeper: async () => {}
+  };
+
+  // Run 1: Existing deployment missing width/height on fb_portals and fb_portal_arrivals.
+  await initDb(deps);
+  const portalAltersRun1 = executedSql.filter(s =>
+    s.startsWith('ALTER TABLE fb_portals') || s.startsWith('ALTER TABLE fb_portal_arrivals')
+  );
+  assert.equal(portalAltersRun1.length, 4);
+  assert.equal(state.portalCols.includes('width'), true);
+  assert.equal(state.portalCols.includes('height'), true);
+  assert.equal(state.arrivalCols.includes('width'), true);
+  assert.equal(state.arrivalCols.includes('height'), true);
+  assert.equal(state.migrations.has('portal-dimensions-v1'), true);
+
+  // Run 2: Already-migrated DB — must execute zero portal ALTER TABLE statements.
+  executedSql = [];
+  await initDb(deps);
+  const portalAltersRun2 = executedSql.filter(s =>
+    s.startsWith('ALTER TABLE fb_portals') || s.startsWith('ALTER TABLE fb_portal_arrivals')
+  );
+  assert.equal(portalAltersRun2.length, 0);
 });

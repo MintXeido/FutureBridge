@@ -204,6 +204,8 @@ const schema = [
   origin_y INT NOT NULL,
   origin_z INT NOT NULL,
   axis ENUM('x','z') NOT NULL,
+  width TINYINT UNSIGNED NOT NULL DEFAULT 4,
+  height TINYINT UNSIGNED NOT NULL DEFAULT 5,
   color_key VARCHAR(24) NOT NULL DEFAULT 'cyan',
   active TINYINT(1) NOT NULL DEFAULT 0,
   target_server_id VARCHAR(80) NULL,
@@ -251,6 +253,8 @@ const schema = [
   origin_y INT NOT NULL,
   origin_z INT NOT NULL,
   axis ENUM('x','z') NOT NULL,
+  width TINYINT UNSIGNED NOT NULL DEFAULT 4,
+  height TINYINT UNSIGNED NOT NULL DEFAULT 5,
   expires_at_ms BIGINT NOT NULL,
   KEY idx_arrival_exp(expires_at_ms)
 ) ENGINE=InnoDB`,
@@ -559,6 +563,18 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
     await pool.query('ALTER TABLE fb_onboarding ADD KEY idx_onboarding_xuid(xuid_hash, server_id, expires_at_ms)');
   }
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('xuid-hmac-identity-v1')");
+
+  // FB122526-1021 (#14): Additive, idempotent schema migration for custom portal dimensions (4x5 to 23x23).
+  const [portalCols] = await pool.query('SHOW COLUMNS FROM fb_portals');
+  const portalNames = new Set(portalCols.map(c => c.Field));
+  if (!portalNames.has('width')) await pool.query('ALTER TABLE fb_portals ADD COLUMN width TINYINT UNSIGNED NOT NULL DEFAULT 4 AFTER axis');
+  if (!portalNames.has('height')) await pool.query('ALTER TABLE fb_portals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width');
+
+  const [arrDimCols] = await pool.query('SHOW COLUMNS FROM fb_portal_arrivals');
+  const arrDimNames = new Set(arrDimCols.map(c => c.Field));
+  if (!arrDimNames.has('width')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN width TINYINT UNSIGNED NOT NULL DEFAULT 4 AFTER axis');
+  if (!arrDimNames.has('height')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width');
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-dimensions-v1')");
 
   // Extend fb_api_admin with profile/preference metadata columns & scrypt-sized api_key_hash.
   const [admCols097] = await pool.query('SHOW COLUMNS FROM fb_api_admin');
