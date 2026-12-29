@@ -39,6 +39,15 @@ const {
   ensureFutureBridgeProfileTx,
   recoverFreshIdentityBranch2Tx
 } = require('./xuid-resolution');
+const {
+  portalPairKey,
+  isServerActivelyEnrolled,
+  recalculatePortalPair: recalculatePortalPairWithConn,
+  deactivatePortalsForServer: deactivatePortalsForServerWithConn,
+  evaluatePortalList,
+  resolveConsentJoinPolicies,
+  evaluateLastSessionRedirect
+} = require('./portal-policy');
 
 const API_VERSION = '0.9.19';
 const SPI_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -479,23 +488,12 @@ async function getChest(playerId) {
   return { pcdId: effective.pcdId, ownPcdId: effective.ownPcdId, isSharedMember: effective.isSharedMember, playerId, entries, revision: effective.revision, availableCount: entries.filter(e => !e.frozen && (!e.claim || e.claim.expiresAt <= now)).length, presence };
 }
 
-function portalPairKey(serverA, serverB) {
-  return `pair:${[String(serverA), String(serverB)].sort().join('<->')}`;
+async function recalculatePortalPair(serverA, serverB, conn = pool) {
+  return recalculatePortalPairWithConn(conn, serverA, serverB);
 }
 
-async function recalculatePortalPair(serverA, serverB) {
-  const pairKey = portalPairKey(serverA, serverB);
-  const colorKey = portalColorKey(pairKey);
-  const [rows] = await pool.execute('SELECT portal_id, server_id, target_server_id FROM fb_portals WHERE pattern_key=? ORDER BY created_at ASC', [pairKey]);
-  const hasAtoB = rows.some(r => r.server_id === serverA && r.target_server_id === serverB);
-  const hasBtoA = rows.some(r => r.server_id === serverB && r.target_server_id === serverA);
-  const isPaired = hasAtoB && hasBtoA;
-  if (isPaired) {
-    await pool.execute('UPDATE fb_portals SET active=1, color_key=? WHERE pattern_key=?', [colorKey, pairKey]);
-    return { status: 'active', active: true, pairKey, colorKey };
-  }
-  await pool.execute('UPDATE fb_portals SET active=0, color_key=? WHERE pattern_key=?', [colorKey, pairKey]);
-  return { status: 'pending_pair', active: false, pairKey, colorKey };
+async function deactivatePortalsForServer(serverId, conn = pool) {
+  return deactivatePortalsForServerWithConn(conn, serverId, () => { portalVersion++; });
 }
 
 async function getSetting(key, fallback, conn = pool) {
@@ -683,6 +681,7 @@ async function getLockdownMode(conn = pool) { return (await getSetting('lockdown
 async function revokeServerAccess(serverId, nextStatus = 'offline', conn = pool) {
   await conn.execute('UPDATE fb_sten_servers SET auth_token_hash=NULL, approval_token_hash=NULL, status=? WHERE server_id=?', [nextStatus, serverId]);
   await conn.execute('DELETE FROM fb_onboarding WHERE server_id=?', [serverId]);
+  await deactivatePortalsForServer(serverId, conn);
 }
 
 async function setLockdownMode(enabled, actor = 'admin') {
@@ -1005,7 +1004,26 @@ async function handler(req, res) {
     const lastSessionJoin = await getLastSessionJoin();
     const forceNewcomersHome = await getForceNewcomersHome();
     const homeServer = await getHomeServer();
-    return sendJson(res, 200, { playerId: playerId || null, mandatoryConsent: !!playerId && !!mandatory && mandatory.accepted, requiredDocument: mandatory ? { documentKey: mandatory.documentKey, version: mandatory.version, title: mandatory.title } : null, documents: statuses, history: accepted, freezeStatus, blockInfo, lastServerId: presence?.lastServerId || presence?.currentServerId || null, lastPosition: presence?.lastPosition || null, homeJoinOnly, lastSessionJoin, forceNewcomersHome, homeServer });
+    const mandatoryConsent = !!playerId && !!mandatory && mandatory.accepted;
+    const joinPolicies = resolveConsentJoinPolicies({
+      playerId,
+      mandatoryConsent,
+      presence,
+      homeJoinOnly,
+      lastSessionJoin,
+      forceNewcomersHome,
+      homeServer
+    });
+    return sendJson(res, 200, {
+      playerId: playerId || null,
+      mandatoryConsent,
+      requiredDocument: mandatory ? { documentKey: mandatory.documentKey, version: mandatory.version, title: mandatory.title } : null,
+      documents: statuses,
+      history: accepted,
+      freezeStatus,
+      blockInfo,
+      ...joinPolicies
+    });
   }
   if (req.method === 'POST' && url.pathname === '/v1/consent/accept') {
     try {
@@ -1845,7 +1863,7 @@ async function handler(req, res) {
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     await refreshOfflineServers();
     const [rows] = await pool.execute(
-      "SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE server_id<>? AND status<>'suspended' ORDER BY display_name ASC",
+      "SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE server_id<>? AND status NOT IN ('suspended','pending_approval') AND auth_token_hash IS NOT NULL ORDER BY display_name ASC",
       [serverId]
     );
     return sendJson(res, 200, { targets: rows });
@@ -1860,7 +1878,7 @@ async function handler(req, res) {
         return sendJson(res, 400, { error: 'cannot_target_self', message: 'Select a different registered server as the portal destination.' });
       }
       if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-      const [srvRows] = await pool.execute("SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status FROM fb_sten_servers WHERE server_id=? AND status<>'suspended' LIMIT 1", [b.targetServerId]);
+      const [srvRows] = await pool.execute("SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status FROM fb_sten_servers WHERE server_id=? AND status NOT IN ('suspended','pending_approval') AND auth_token_hash IS NOT NULL LIMIT 1", [b.targetServerId]);
       if (!srvRows.length) return sendJson(res, 404, { error: 'target_server_not_found', message: 'Selected target server is not enrolled.' });
 
       const pairKey = portalPairKey(b.serverId, b.targetServerId);
@@ -1903,12 +1921,17 @@ async function handler(req, res) {
       const blockedPairs = await getPortalFlowBlocked();
       const flowBlocked = !portalsOn || blockedPairs.includes(p.pattern_key);
       let target = null;
+      let targetEnrolled = false;
       if (p.target_server_id) {
         await refreshOfflineServers();
-        const [srv] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status FROM fb_sten_servers WHERE server_id=? LIMIT 1', [p.target_server_id]);
-        target = srv[0] || null;
+        const [srv] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, transfer_host AS transferHost, transfer_port AS transferPort, status, auth_token_hash FROM fb_sten_servers WHERE server_id=? LIMIT 1', [p.target_server_id]);
+        if (srv.length) {
+          targetEnrolled = isServerActivelyEnrolled(srv[0]);
+          const { auth_token_hash: _ignored, ...safeTarget } = srv[0];
+          target = safeTarget;
+        }
       }
-      return sendJson(res, 200, { portalId: p.portal_id, pairKey: p.pattern_key, colorKey: p.color_key, active: !!p.active && !flowBlocked, flowBlocked, targetServer: target });
+      return sendJson(res, 200, { portalId: p.portal_id, pairKey: p.pattern_key, colorKey: p.color_key, active: !!p.active && !flowBlocked && targetEnrolled, flowBlocked, targetEnrolled, targetServer: target });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/portals/unregister') {
@@ -1931,7 +1954,22 @@ async function handler(req, res) {
     if (!validId(serverId, 80)) return sendJson(res, 400, { error: 'Expected serverId' });
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
     const [rows] = await pool.execute('SELECT portal_id AS portalId, pattern_key AS pairKey, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, color_key AS colorKey, active, target_server_id AS targetServerId FROM fb_portals WHERE server_id=?', [serverId]);
-    return sendJson(res, 200, { portals: rows.map(r => ({ ...r, active: !!r.active })) });
+    const portalsEnabled = await getPortalsEnabled();
+    const blockedPairs = await getPortalFlowBlocked();
+    const targetIds = [...new Set(rows.map(r => r.targetServerId).filter(Boolean))];
+    const enrolledServerIds = new Set();
+    if (targetIds.length) {
+      const placeholders = targetIds.map(() => '?').join(',');
+      const [srvRows] = await pool.execute(
+        `SELECT server_id, status, auth_token_hash FROM fb_sten_servers WHERE server_id IN (${placeholders})`,
+        targetIds
+      );
+      for (const s of srvRows) {
+        if (isServerActivelyEnrolled(s)) enrolledServerIds.add(s.server_id);
+      }
+    }
+    const portals = evaluatePortalList(rows, { portalsEnabled, blockedPairs, enrolledServerIds });
+    return sendJson(res, 200, { portals, portalVersion });
   }
   if (req.method === 'POST' && url.pathname === '/v1/portals/wake') {
     try {
@@ -2383,22 +2421,35 @@ async function handler(req, res) {
       return sendJson(res, 200, { status: 'updated', forceNewcomersHome: b.enabled });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
-  // Last Session Join redirect: queues arrival ticket on player's last_server_id (never same-server!)
+  // Last Session Join redirect: queues arrival ticket on player's last_server_id (never same-server or newcomer!)
   if (req.method === 'POST' && url.pathname === '/v1/last-session/redirect') {
     try {
       const b = await readJson(req);
       if (!validId(b.serverId, 80) || !validUuid(b.playerId)) return sendJson(res, 400, { error: 'Expected serverId and playerId' });
       if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-      if (!(await getLastSessionJoin())) return sendJson(res, 200, { redirect: false, reason: 'feature_disabled' });
+      const lastSessionJoin = await getLastSessionJoin();
+      const forceNewcomersHome = await getForceNewcomersHome();
+      const homeServer = await getHomeServer();
       const presence = await getPresence(b.playerId);
-      const targetId = presence.lastServerId;
-      if (!targetId || targetId === b.serverId) return sendJson(res, 200, { redirect: false, reason: 'same_or_unknown_server' });
-      await refreshOfflineServers();
-      const [srvRows] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, status, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE server_id=? LIMIT 1', [targetId]);
-      if (!srvRows.length) return sendJson(res, 200, { redirect: false, reason: 'target_missing' });
-      const srv = srvRows[0];
-      if (srv.status !== 'online') return sendJson(res, 409, { redirect: false, error: 'target_offline', serverId: srv.serverId, serverName: srv.serverName });
-      if (!srv.transferHost || !srv.transferPort) return sendJson(res, 409, { redirect: false, error: 'missing_endpoint', serverId: srv.serverId, serverName: srv.serverName });
+      const targetId = presence?.lastServerId || null;
+      let targetServer = null;
+      if (lastSessionJoin && targetId && targetId !== b.serverId) {
+        await refreshOfflineServers();
+        const [srvRows] = await pool.execute('SELECT server_id AS serverId, display_name AS serverName, status, auth_token_hash, transfer_host AS transferHost, transfer_port AS transferPort FROM fb_sten_servers WHERE server_id=? LIMIT 1', [targetId]);
+        targetServer = srvRows[0] || null;
+      }
+      const decision = evaluateLastSessionRedirect({
+        serverId: b.serverId,
+        lastSessionJoin,
+        forceNewcomersHome,
+        presence,
+        targetServer,
+        homeServer
+      });
+      if (!decision.shouldQueueArrival) {
+        return sendJson(res, decision.status, decision.body);
+      }
+      const srv = decision.server;
       const pos = normalizeLastPosition(presence.lastPosition);
       if (pos) {
         // Round Y upward on fractional heights (slabs/stairs/jumps) so players never land planted inside the ground.
@@ -2843,6 +2894,7 @@ async function handler(req, res) {
       if (!rows.length || rows[0].status !== 'pending_approval') return sendJson(res, 404, { error: 'no_pending_approval' });
       if (!b.approve) {
         await pool.execute("UPDATE fb_sten_servers SET status='offline', approval_token_hash=NULL WHERE server_id=?", [b.serverId]);
+        await deactivatePortalsForServer(b.serverId);
         await auditEvent('spi_manual_approval_declined', 'declined', { serverId: b.serverId });
         return sendJson(res, 200, { status: 'declined', serverId: b.serverId });
       }
@@ -3060,6 +3112,8 @@ const adminOps = createAdminOps({
   getPortalsEnabled, setPortalsEnabled: v => { portalVersion++; return setSetting('portals_enabled', !!v); },
   getPortalFlowBlocked, setPortalFlowBlocked: v => { portalVersion++; return setSetting('portal_flow_blocked', v); },
   bumpPortalVersion: () => { portalVersion++; },
+  recalculatePortalPair,
+  deactivatePortalsForServer,
   pushAdminMessage: ({ scope, targetServerId, targetPlayerId, senderDisplay, title, message }) => {
     const now = Date.now();
     pruneChatRing(now);

@@ -73,17 +73,17 @@ test('unifiedUsernameSubject produces server-independent HMAC subject', () => {
 
 test('serverScopedSubject isolates same username across servers', () => {
   const digest = hashUsername('SameName', KEY_A);
-  const cocoa = serverScopedSubject('CocoaSMP', digest);
-  const gildma = serverScopedSubject('Gildma', digest);
-  assert.notEqual(cocoa, gildma);
-  assert.equal(cocoa, `CocoaSMP:${digest}`);
-  assert.equal(gildma, `Gildma:${digest}`);
+  const hub = serverScopedSubject('HubServer', digest);
+  const survival = serverScopedSubject('SurvivalServer', digest);
+  assert.notEqual(hub, survival);
+  assert.equal(hub, `HubServer:${digest}`);
+  assert.equal(survival, `SurvivalServer:${digest}`);
   assert.throws(() => serverScopedSubject('bad server!', digest), RangeError);
-  assert.throws(() => serverScopedSubject('CocoaSMP', 'not-a-digest'), RangeError);
+  assert.throws(() => serverScopedSubject('HubServer', 'not-a-digest'), RangeError);
 });
 
 test('validId and validUuid enforce expected formats', () => {
-  assert.equal(validId('CocoaSMP'), true);
+  assert.equal(validId('HubServer'), true);
   assert.equal(validId('server_1-test'), true);
   assert.equal(validId('bad id'), false);
   assert.equal(validId(''), false);
@@ -104,13 +104,13 @@ test('safeTokenEqual and sha256 work properly', () => {
 test('hasXuidField detects xuid case-insensitively', () => {
   assert.equal(hasXuidField({ name: 'a', xuid: '12345' }), true);
   assert.equal(hasXuidField({ name: 'a', XUID: '12345' }), true);
-  assert.equal(hasXuidField({ name: 'a', serverId: 'CocoaSMP' }), false);
+  assert.equal(hasXuidField({ name: 'a', serverId: 'HubServer' }), false);
   assert.equal(hasXuidField(null), false);
 });
 
 test('stripRawPlayerName removes raw username keys without mutating item data', () => {
   const input = {
-    sourceServer: 'CocoaSMP',
+    sourceServer: 'HubServer',
     playerName: 'RawName',
     displayName: 'RawDisplay',
     username: 'RawUser',
@@ -120,7 +120,7 @@ test('stripRawPlayerName removes raw username keys without mutating item data', 
   assert.equal('playerName' in clean, false);
   assert.equal('displayName' in clean, false);
   assert.equal('username' in clean, false);
-  assert.equal(clean.sourceServer, 'CocoaSMP');
+  assert.equal(clean.sourceServer, 'HubServer');
   assert.deepEqual(clean.inventory, input.inventory);
 });
 

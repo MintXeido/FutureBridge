@@ -19,7 +19,7 @@ test('generatePcdName always produces non-empty valid PCD names', () => {
 
 test('validatePcdImportPayload accepts valid checksummed payload and rejects tampering', () => {
   const pcd = { pcdName: 'SolarVault42', sharingEnabled: false, allowOpManagement: true, frozen: false, revision: 3 };
-  const entries = [{ kind: 'inventory', sourceServer: 'CocoaSMP', record: { typeId: 'minecraft:diamond', amount: 8, slot: 0 } }];
+  const entries = [{ kind: 'inventory', sourceServer: 'HubServer', record: { typeId: 'minecraft:diamond', amount: 8, slot: 0 } }];
   const goodChecksum = sha256(JSON.stringify({ pcd, entries }));
   const ok = validatePcdImportPayload({ format: 'futurebridge-pcd-v1', pcd, entries, checksum: goodChecksum });
   assert.equal(ok.ok, true);
@@ -28,7 +28,7 @@ test('validatePcdImportPayload accepts valid checksummed payload and rejects tam
   const tampered = validatePcdImportPayload({
     format: 'futurebridge-pcd-v1',
     pcd,
-    entries: [{ kind: 'inventory', sourceServer: 'CocoaSMP', record: { typeId: 'minecraft:diamond', amount: 64, slot: 0 } }],
+    entries: [{ kind: 'inventory', sourceServer: 'HubServer', record: { typeId: 'minecraft:diamond', amount: 64, slot: 0 } }],
     checksum: goodChecksum
   });
   assert.equal(tampered.ok, false);

@@ -61,6 +61,8 @@ function createAdminOps({
   getPortalFlowBlocked,
   setPortalFlowBlocked,
   bumpPortalVersion,
+  recalculatePortalPair = null,
+  deactivatePortalsForServer = null,
   pushAdminMessage,
   getAdminMessageLog,
   wakeServerById,
@@ -694,10 +696,14 @@ function createAdminOps({
         return true;
       }
       if (action === 'delete') {
-        const [pRows] = await pool.execute('SELECT pattern_key FROM fb_portals WHERE portal_id=? LIMIT 1', [portalId]);
+        const [pRows] = await pool.execute('SELECT pattern_key, server_id, target_server_id FROM fb_portals WHERE portal_id=? LIMIT 1', [portalId]);
         if (!pRows.length) { sendJson(res, 404, { error: 'portal_not_found' }); return true; }
         await pool.execute('DELETE FROM fb_portals WHERE portal_id=?', [portalId]);
-        await pool.execute('UPDATE fb_portals SET active=0 WHERE pattern_key=?', [pRows[0].pattern_key]);
+        if (typeof recalculatePortalPair === 'function' && pRows[0].server_id && pRows[0].target_server_id) {
+          await recalculatePortalPair(pRows[0].server_id, pRows[0].target_server_id);
+        } else {
+          await pool.execute('UPDATE fb_portals SET active=0 WHERE pattern_key=?', [pRows[0].pattern_key]);
+        }
         bumpPortalVersion();
         sendJson(res, 200, { status: 'deleted', portalId });
         return true;
@@ -1004,6 +1010,9 @@ function createAdminOps({
         "INSERT INTO fb_sten_servers(server_id, display_name, status, transfer_host, transfer_port, server_provider, mc_version, approval_token_hash, auth_token_hash) VALUES (?,?,'pending_approval',?,?,?,?,?,NULL) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), status='pending_approval', server_provider=VALUES(server_provider), mc_version=VALUES(mc_version), approval_token_hash=VALUES(approval_token_hash), auth_token_hash=NULL",
         [serverId, displayName, transferHost, transferPort, provider, mcVersion, sha256(approvalCode)]
       );
+      if (typeof deactivatePortalsForServer === 'function') {
+        await deactivatePortalsForServer(serverId);
+      }
       await auditEvent('spi_manual_created', 'pending_approval', { serverId });
       sendJson(res, 201, { status: 'pending_approval', serverId, displayName, serverProvider: provider, mcVersion, approvalCode, note: 'Share this one-time approval code with the operator joining this server.' });
       return true;
@@ -1262,6 +1271,9 @@ function createAdminOps({
         try { await penConn.query('SET FOREIGN_KEY_CHECKS=1'); } catch {}
         if (stenConn !== penConn) { try { await stenConn.query('SET FOREIGN_KEY_CHECKS=1'); } catch {} stenConn.release(); }
         penConn.release();
+      }
+      if (action === 'factory' || action === 'spi') {
+        bumpPortalVersion();
       }
       if (requiresRejoin && typeof enqueuePlayerKick === 'function') {
         for (const p of activePlayers) {

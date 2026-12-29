@@ -173,7 +173,7 @@ test('Gamertag change: XUID match takes precedence and atomically refreshes mine
     pool,
     usernameHash: NAME_NEW,
     xuidResult: { status: 'found', xuidHash: XUID_ALICE },
-    serverId: 'CocoaSMP'
+    serverId: 'HubServer'
   });
 
   assert.deepEqual(res, { ok: true, playerId: 'ppi-alice', xuidHash: XUID_ALICE });
@@ -196,7 +196,7 @@ test('Anti-hijack block: attacker claiming an XUID-bound player old gamertag get
     pool,
     usernameHash: NAME_OLD,
     xuidResult: { status: 'found', xuidHash: XUID_ATTACKER },
-    serverId: 'CocoaSMP',
+    serverId: 'HubServer',
     auditEvent: async (type, outcome, meta) => audits.push({ type, outcome, meta })
   });
 
@@ -245,7 +245,7 @@ test('Legacy open-beta PPI: safely lazy-binds XUID when active & unfrozen, skips
     pool,
     usernameHash: NAME_OLD,
     xuidResult: { status: 'found', xuidHash: XUID_ALICE },
-    serverId: 'CocoaSMP',
+    serverId: 'HubServer',
     auditEvent: async (type, outcome, meta) => audits.push({ type, outcome, meta })
   });
   assert.deepEqual(rLegacy, { ok: true, playerId: 'ppi-legacy', xuidHash: XUID_ALICE });
@@ -260,7 +260,7 @@ test('Legacy open-beta PPI: safely lazy-binds XUID when active & unfrozen, skips
     pool,
     usernameHash: NAME_NEW,
     xuidResult: { status: 'found', xuidHash: XUID_ATTACKER },
-    serverId: 'CocoaSMP'
+    serverId: 'HubServer'
   });
   assert.deepEqual(rFrozen, { ok: true, playerId: 'ppi-frozen', xuidHash: XUID_ATTACKER });
   assert.equal(
@@ -274,7 +274,7 @@ test('Legacy open-beta PPI: safely lazy-binds XUID when active & unfrozen, skips
     pool,
     usernameHash: hashUsername('DeletedGuy', KEY_USER),
     xuidResult: { status: 'found', xuidHash: hashXuid('2535400000000007', KEY_USER, KEY_XUID) },
-    serverId: 'CocoaSMP'
+    serverId: 'HubServer'
   });
   assert.equal(rDeleted.ok, true);
   assert.equal(rDeleted.playerId, null);
@@ -299,7 +299,7 @@ test('Fail-closed (503) for XUID-bound PPI on unavailable/not_found; fail-open f
     pool,
     usernameHash: NAME_OLD,
     xuidResult: { status: 'unavailable' },
-    serverId: 'CocoaSMP',
+    serverId: 'HubServer',
     auditEvent: async (type, outcome, meta) => audits.push({ type, outcome, meta })
   });
   assert.equal(fc1.ok, false);
@@ -312,7 +312,7 @@ test('Fail-closed (503) for XUID-bound PPI on unavailable/not_found; fail-open f
     pool,
     usernameHash: NAME_OLD,
     xuidResult: { status: 'not_found' },
-    serverId: 'CocoaSMP'
+    serverId: 'HubServer'
   });
   assert.equal(fc2.ok, false);
   assert.equal(fc2.status, 503);
@@ -322,7 +322,7 @@ test('Fail-closed (503) for XUID-bound PPI on unavailable/not_found; fail-open f
     pool,
     usernameHash: NAME_NEW,
     xuidResult: { status: 'unavailable' },
-    serverId: 'CocoaSMP'
+    serverId: 'HubServer'
   });
   assert.deepEqual(foLegacy, { ok: true, playerId: 'ppi-legacy', xuidHash: null });
 
@@ -331,7 +331,7 @@ test('Fail-closed (503) for XUID-bound PPI on unavailable/not_found; fail-open f
     pool,
     usernameHash: hashUsername('OfflineMock', KEY_USER),
     xuidResult: { status: 'not_found' },
-    serverId: 'CocoaSMP'
+    serverId: 'HubServer'
   });
   assert.deepEqual(foNew, { ok: true, playerId: null, xuidHash: null });
 
@@ -340,7 +340,7 @@ test('Fail-closed (503) for XUID-bound PPI on unavailable/not_found; fail-open f
     pool,
     usernameHash: NAME_OLD,
     xuidResult: { status: 'disabled' },
-    serverId: 'CocoaSMP'
+    serverId: 'HubServer'
   });
   assert.deepEqual(dis, { ok: true, playerId: 'ppi-bound', xuidHash: null });
 
@@ -380,7 +380,7 @@ test('/v1/pcd/recover Branch 2 revokes old XUID binding, binds recoverer XUID, i
     session: { session_id: 'sess-recoverer', username_hash: NAME_NEW, xuid_hash: XUID_ALICE },
     previousOwnerId: 'ppi-alice',
     matchedPcdId: 'pcd-alice',
-    serverId: 'CocoaSMP',
+    serverId: 'HubServer',
     enqueuePlayerKick: (pid, reason) => kicks.push({ pid, reason }),
     auditEvent: async (type, outcome, meta) => audits.push({ type, outcome, meta })
   });

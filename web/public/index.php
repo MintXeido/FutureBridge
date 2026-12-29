@@ -190,7 +190,7 @@ if ($path === '/setup') {
                 <div class="flex items-center gap-2"><?= ico('sliders') ?><span><strong>Configure Environment</strong> — core API options &amp; sync defaults</span></div>
                 <div class="flex items-center gap-2"><?= ico('db') ?><span><strong>Database Verification</strong> — confirm live MariaDB connectivity</span></div>
                 <div class="flex items-center gap-2"><?= ico('shield') ?><span><strong>Security &amp; Operator Access</strong> — create primary Admin account &amp; API key</span></div>
-                <div class="flex items-center gap-2"><?= ico('check') ?><span><strong>Review &amp; Install</strong> — start managing CocoaSMP, Gildma, or your own servers</span></div>
+                <div class="flex items-center gap-2"><?= ico('check') ?><span><strong>Review &amp; Install</strong> — start managing your connected Minecraft Bedrock servers</span></div>
               </div>
             </div>
           </div>
@@ -2079,7 +2079,7 @@ docker compose --profile web --profile db-console up -d</div>
             <?php endif; ?>
 
             <?php if (!empty($rep['packUpdateIncluded'])): ?>
-              <div class="flash flash-warn"><span>This release includes Bedrock BP/RP zip archives — remember to update CocoaSMP &amp; Gildma packs together with the API to avoid version drift.</span></div>
+              <div class="flash flash-warn"><span>This release includes Bedrock BP/RP zip archives — remember to update your connected servers&apos; packs together with the API to avoid version drift.</span></div>
             <?php endif; ?>
 
             <?php if (!empty($rep['updateCommand'])): ?>

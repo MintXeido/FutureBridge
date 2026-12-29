@@ -15,8 +15,8 @@ test('/ctp parser handles coords, targets, ~ offsets, @h, @d, and server tokens'
   fs.unlinkSync(tmpMjs);
 
   // Coords first with server
-  assert.deepEqual(parseCtpArgs(['10', '64', '-5', 'Alice', 'Gildma']), {
-    victimToken: 'Alice', destType: 'coords', coordTokens: ['10', '64', '-5'], destTargetToken: null, serverToken: 'Gildma', connectionFlag: null
+  assert.deepEqual(parseCtpArgs(['10', '64', '-5', 'Alice', 'SurvivalServer']), {
+    victimToken: 'Alice', destType: 'coords', coordTokens: ['10', '64', '-5'], destTargetToken: null, serverToken: 'SurvivalServer', connectionFlag: null
   });
   // Victim first with ~ coords and @h
   assert.deepEqual(parseCtpArgs(['@s', '~', '~5', '~-2', '@h']), {
