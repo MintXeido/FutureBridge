@@ -1,0 +1,174 @@
+/* ==========================================================================
+   MENTHA UX FRAMEWORK — DESIGN TOKENS (FutureBridge Web Edition)
+   Canonical source: DynaMint/projects/ui/mentha-ux-framework/css/mentha-tokens.css
+   Supports:
+     - Light Mode (Botanical Mint Bento / Mint ID):   [data-theme="light"]
+     - Dark Mode  (Charcoal Pneumatic Workspace):     [data-theme="dark"]
+   CSP-Safe: Zero external fonts or CDN URLs (system sans & mono stacks only).
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* --- Botanical Light Substrates (Early Mentha / Mint ID) --- */
+  --mentha-bg: #f4faf7;
+  --mentha-bg-leaf: #e2f5eb;
+  --mentha-surface: #ffffff;
+  --mentha-surface-subtle: #f6f8f7;
+  --mentha-surface-recessed: #ebf1ee;
+  --mentha-surface-elevated: #ffffff;
+  --mentha-surface-wash: linear-gradient(135deg, #dcf6e8 0%, #f5fcf8 48%, #ffffff 100%);
+  --mentha-header-wash: linear-gradient(90deg, #b9ebd2 0%, #e7f8ef 52%, #ffffff 100%);
+  --mentha-pill-bg: linear-gradient(180deg, #eefbf4 0%, #d4f0e2 100%);
+
+  /* --- Signature Crisp Outline & Borders --- */
+  --mentha-outline: #121615;
+  --mentha-outline-width: 2px;
+  --mentha-border-soft: rgba(18, 22, 21, 0.14);
+  --mentha-border-strong: rgba(18, 22, 21, 0.28);
+
+  /* --- Typography (CSP-safe system stack, zero external web fonts) --- */
+  --mentha-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mentha-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --mentha-text-primary: #121615;
+  --mentha-text-secondary: #41544c; /* >= 7.5:1 on #FFFFFF & #F4FAF7 (WCAG AAA) */
+  --mentha-text-muted: #566860;     /* >= 5.4:1 on #FFFFFF, >= 5.0:1 on #F4FAF7 (WCAG AA) */
+
+  /* --- Brand Accents & Gradients --- */
+  --mentha-mint: #1ce8a3;
+  --mentha-mint-deep: #0b7a53;      /* >= 5.2:1 with white text / >= 4.9:1 on #FFFFFF */
+  --mentha-mint-soft: rgba(28, 232, 163, 0.2);
+  --mentha-mint-border: #0fa974;
+  --mentha-cyan: #29e5f2;
+  --mentha-sky: #007eb3;
+  --mentha-active-pastel: #68e89a;  /* Draw Engine active rail glow */
+  --mentha-grad-tunehub: linear-gradient(135deg, #1af09e 0%, #34ecf5 100%);
+  --mentha-grad-gem-mint: linear-gradient(145deg, #27e5a1 0%, #097a54 100%);
+  --mentha-grad-gem-silver: linear-gradient(145deg, #dce2e6 0%, #6c7378 100%);
+  --mentha-grad-gem-amber: linear-gradient(145deg, #fbbf24 0%, #b45309 100%);
+  --mentha-grad-gem-crimson: linear-gradient(145deg, #ff5f52 0%, #b91c1c 100%);
+
+  /* --- Semantic Feedback (WCAG AA verified in Light Mode) --- */
+  --mentha-ok-bg: #dcfce7;
+  --mentha-ok-border: #15803d;
+  --mentha-ok-text: #14532d;
+  --mentha-warn-bg: #fef3c7;
+  --mentha-warn-border: #b45309;
+  --mentha-warn-text: #78350f;
+  --mentha-danger-bg: #fee2e2;
+  --mentha-danger-border: #dc2626;
+  --mentha-danger-text: #991b1b;
+  --mentha-danger-solid: #c81e1e;
+  --mentha-danger-solid-hover: #a61414;
+  --mentha-code-bg: #161b19;
+  --mentha-code-text: #a7f3d0;
+
+  /* --- Pill Tags for PEN / STEN --- */
+  --mentha-pen-bg: #e0f2fe;
+  --mentha-pen-border: #0369a1;
+  --mentha-pen-text: #0c4a6e;
+  --mentha-sten-bg: #fee2e2;
+  --mentha-sten-border: #b91c1c;
+  --mentha-sten-text: #7f1d1d;
+
+  /* --- Pneumatic & Soft-White Shadows (Light Mode) --- */
+  --mentha-shadow-pill:
+    0 6px 16px rgba(24, 92, 62, 0.14),
+    inset 0 2px 4px rgba(255, 255, 255, 0.92),
+    inset 0 -3px 6px rgba(22, 118, 78, 0.12);
+  --mentha-shadow-soft-btn:
+    0 4px 12px rgba(20, 42, 34, 0.08),
+    0 1px 2px rgba(20, 42, 34, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --mentha-shadow-recessed:
+    inset 3px 3px 8px rgba(132, 152, 144, 0.28),
+    inset -3px -3px 8px rgba(255, 255, 255, 0.92);
+  --mentha-shadow-window: 0 18px 46px rgba(17, 48, 36, 0.1);
+  --mentha-shadow-hover: 0 10px 24px rgba(15, 169, 116, 0.18);
+
+  /* --- Geometry, Spacing & Motion --- */
+  --mentha-radius-xs: 8px;
+  --mentha-radius-sm: 12px;
+  --mentha-radius-md: 18px;
+  --mentha-radius-lg: 24px;
+  --mentha-radius-pill: 9999px;
+
+  --mentha-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mentha-duration: 180ms;
+  --mentha-focus-ring: 0 0 0 3px rgba(11, 122, 83, 0.45);
+  --mentha-focus-outline: 2px solid #0b7a53;
+}
+
+/* ==========================================================================
+   DARK MENTHA UX — MATTE CHARCOAL PNEUMATIC WORKSPACE
+   Directly bridges DM Neumorphism -> Scroy UI
+   ========================================================================== */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --mentha-bg: #383838;
+  --mentha-bg-leaf: #303030;
+  --mentha-surface: #343434;
+  --mentha-surface-subtle: #3d3d3d;
+  --mentha-surface-recessed: #2b2b2b;
+  --mentha-surface-elevated: #3f3f3f;
+  --mentha-surface-wash: linear-gradient(180deg, #363636 0%, #2e2e2e 100%);
+  --mentha-header-wash: linear-gradient(180deg, #3f3f3f 0%, #313131 100%);
+  --mentha-pill-bg: linear-gradient(180deg, #434343 0%, #2f2f2f 100%);
+
+  --mentha-outline: rgba(255, 255, 255, 0.09);
+  --mentha-outline-width: 1px;
+  --mentha-border-soft: rgba(255, 255, 255, 0.08);
+  --mentha-border-strong: rgba(255, 255, 255, 0.16);
+
+  --mentha-text-primary: #f2f6f4;   /* >= 10.6:1 on #343434, >= 12.8:1 on #2B2B2B */
+  --mentha-text-secondary: #bcc7c2; /* >= 6.8:1 on #343434 (WCAG AA+) */
+  --mentha-text-muted: #a9b4af;     /* >= 5.5:1 on #343434, >= 6.6:1 on #2B2B2B (WCAG AA) */
+
+  --mentha-mint: #1ce8a3;
+  --mentha-mint-deep: #14b880;
+  --mentha-mint-soft: rgba(28, 232, 163, 0.16);
+  --mentha-mint-border: rgba(28, 232, 163, 0.48);
+  --mentha-cyan: #29e5f2;
+  --mentha-sky: #38bdf8;
+
+  /* --- Semantic Feedback (WCAG AA verified on #2B2B2B / #343434) --- */
+  --mentha-ok-bg: rgba(28, 232, 163, 0.15);
+  --mentha-ok-border: rgba(28, 232, 163, 0.45);
+  --mentha-ok-text: #86efac;
+  --mentha-warn-bg: rgba(250, 204, 21, 0.15);
+  --mentha-warn-border: rgba(250, 204, 21, 0.45);
+  --mentha-warn-text: #fde68a;
+  --mentha-danger-bg: rgba(239, 68, 68, 0.2);
+  --mentha-danger-border: rgba(248, 113, 113, 0.5);
+  --mentha-danger-text: #fecaca;
+  --mentha-danger-solid: #b91c1c;
+  --mentha-danger-solid-hover: #dc2626;
+  --mentha-code-bg: #202020;
+  --mentha-code-text: #86efac;
+
+  --mentha-pen-bg: rgba(56, 189, 248, 0.14);
+  --mentha-pen-border: rgba(56, 189, 248, 0.4);
+  --mentha-pen-text: #bae6fd;
+  --mentha-sten-bg: rgba(248, 113, 113, 0.14);
+  --mentha-sten-border: rgba(248, 113, 113, 0.4);
+  --mentha-sten-text: #fecaca;
+
+  /* --- Dark Pneumatic Depth (dark_mentha_ux_concept.png) --- */
+  --mentha-shadow-pill:
+    0 5px 12px rgba(0, 0, 0, 0.52),
+    inset 0 2px 3px rgba(255, 255, 255, 0.1),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.45);
+  --mentha-shadow-soft-btn:
+    0 4px 10px rgba(0, 0, 0, 0.44),
+    inset 0 1px 2px rgba(255, 255, 255, 0.08);
+  --mentha-shadow-recessed:
+    inset 0 6px 14px rgba(0, 0, 0, 0.62),
+    inset 0 -2px 6px rgba(255, 255, 255, 0.07);
+  --mentha-shadow-window: 0 22px 48px rgba(0, 0, 0, 0.52);
+  --mentha-shadow-hover: 0 10px 24px rgba(0, 0, 0, 0.45);
+
+  --mentha-focus-ring: 0 0 0 3px rgba(28, 232, 163, 0.52);
+  --mentha-focus-outline: 2px solid #1ce8a3;
+}

@@ -1,0 +1,1751 @@
+/* ==========================================================================
+   MENTHA UX FRAMEWORK — PRODUCTION & FUTUREBRIDGE COMPONENTS
+   Zero inline styles required. 100% strict-CSP compliant (style-src 'self').
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Accessible focus rings across all interactive elements */
+:where(
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: var(--mentha-focus-outline);
+  outline-offset: 2px;
+  box-shadow: var(--mentha-focus-ring);
+}
+
+/* Skip link for keyboard & screen-reader accessibility */
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 200;
+  padding: 10px 16px;
+  border-radius: var(--mentha-radius-pill);
+  background: var(--mentha-mint-deep);
+  color: #ffffff;
+  font-weight: 700;
+  text-decoration: none;
+  transition: top 120ms ease;
+}
+
+.skip-link:focus {
+  top: 12px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+a {
+  color: var(--mentha-mint-deep);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+[data-theme="dark"] a {
+  color: var(--mentha-mint);
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+.mono {
+  font-family: var(--mentha-font-mono);
+  font-size: 12.5px;
+}
+
+/* Utility classes (eliminates all inline style="" attributes from index.php) */
+.muted { color: var(--mentha-text-secondary); }
+.dim { color: var(--mentha-text-muted); }
+.small { font-size: 12px; }
+.strong { font-weight: 700; }
+.text-right { text-align: right; }
+.text-ok { color: var(--mentha-ok-text); }
+.text-warn { color: var(--mentha-warn-text); }
+.text-danger { color: var(--mentha-danger-text); }
+.m-0 { margin: 0; }
+.mt-0 { margin-top: 0; }
+.mt-1 { margin-top: 8px; }
+.mt-2 { margin-top: 14px; }
+.mt-3 { margin-top: 20px; }
+.mt-auto { margin-top: auto; }
+.mb-0 { margin-bottom: 0; }
+.mb-1 { margin-bottom: 8px; }
+.mb-2 { margin-bottom: 14px; }
+.flex { display: flex; }
+.flex-col { display: flex; flex-direction: column; }
+.flex-1 { flex: 1; min-width: 0; }
+.items-center { align-items: center; }
+.items-start { align-items: flex-start; }
+.justify-between { justify-content: space-between; }
+.justify-end { justify-content: flex-end; }
+.gap-1 { gap: 8px; }
+.gap-2 { gap: 12px; }
+.gap-3 { gap: 18px; }
+.wrap { flex-wrap: wrap; }
+.w-full { width: 100%; }
+.w-auto { width: auto; }
+.max-w-620 { max-width: 620px; }
+.max-w-680 { max-width: 680px; }
+.max-w-860 { max-width: 860px; }
+.min-w-90 { min-width: 90px; }
+.min-w-140 { min-width: 140px; }
+.min-w-200 { min-width: 200px; }
+.w-136 { width: 136px; }
+.w-140 { width: 140px; }
+.max-w-200 { max-width: 200px; }
+.is-invisible { visibility: hidden; }
+[hidden] { display: none !important; }
+
+/* Icons */
+.ico {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+.ico-lg { width: 22px; height: 22px; }
+.ico-xl { width: 44px; height: 44px; stroke-width: 1.8; }
+
+/* ==========================================================================
+   0. AUTH / SETUP THEME CONTROLS & SUBMIT FEEDBACK
+   ========================================================================== */
+.auth-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+.btn.is-submitting {
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+/* ==========================================================================
+   1. FACETED GEM STATUS BADGES (Mentha TuneHub Signature)
+   ========================================================================== */
+.mentha-gem {
+  display: inline-block;
+  width: 14px;
+  height: 19px;
+  flex-shrink: 0;
+  clip-path: polygon(50% 0%, 100% 35%, 82% 100%, 18% 100%, 0% 35%);
+  background: var(--mentha-grad-gem-mint);
+  filter: drop-shadow(0 2px 5px rgba(15, 169, 116, 0.35));
+}
+
+.mentha-gem--lg {
+  width: 22px;
+  height: 30px;
+}
+
+.mentha-gem--silver {
+  background: var(--mentha-grad-gem-silver);
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.25));
+}
+
+.mentha-gem--amber {
+  background: var(--mentha-grad-gem-amber);
+  filter: drop-shadow(0 2px 5px rgba(180, 83, 9, 0.35));
+}
+
+.mentha-gem--crimson {
+  background: var(--mentha-grad-gem-crimson);
+  filter: drop-shadow(0 2px 5px rgba(185, 28, 28, 0.35));
+}
+
+/* ==========================================================================
+   2. BUTTONS (Early DynaMint Soft-White + Mentha Primary/Danger/Ghost)
+   ========================================================================== */
+.btn,
+.mentha-soft-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border-radius: var(--mentha-radius-sm);
+  border: 1.5px solid var(--mentha-border-strong);
+  background: var(--mentha-surface-elevated);
+  color: var(--mentha-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  box-shadow: var(--mentha-shadow-soft-btn);
+  transition:
+    transform var(--mentha-duration) var(--mentha-ease),
+    box-shadow var(--mentha-duration) var(--mentha-ease),
+    border-color var(--mentha-duration) var(--mentha-ease),
+    background var(--mentha-duration) var(--mentha-ease);
+}
+
+[data-theme="light"] .btn,
+[data-theme="light"] .mentha-soft-btn {
+  border-color: var(--mentha-outline);
+}
+
+.btn:hover,
+.mentha-soft-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--mentha-mint-deep);
+  text-decoration: none;
+}
+
+.btn:active,
+.mentha-soft-btn:active {
+  transform: translateY(0);
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.btn-sm {
+  padding: 6px 11px;
+  font-size: 12px;
+  border-radius: var(--mentha-radius-xs);
+}
+
+.btn-primary {
+  background: var(--mentha-mint-deep);
+  border-color: var(--mentha-outline);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .btn-primary {
+  background: linear-gradient(180deg, #16a373 0%, #0e7c56 100%);
+  border-color: var(--mentha-mint-border);
+  color: #ffffff;
+}
+
+.btn-primary:hover {
+  background: #096444;
+  border-color: var(--mentha-outline);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .btn-primary:hover {
+  background: linear-gradient(180deg, #1bc289 0%, #119366 100%);
+  border-color: var(--mentha-mint);
+}
+
+.btn-danger {
+  background: var(--mentha-danger-bg);
+  border-color: var(--mentha-danger-border);
+  color: var(--mentha-danger-text);
+}
+
+.btn-danger:hover {
+  background: var(--mentha-danger-solid);
+  border-color: var(--mentha-danger-solid);
+  color: #ffffff;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: var(--mentha-border-soft);
+  color: var(--mentha-text-secondary);
+  box-shadow: none;
+}
+
+.btn-ghost:hover {
+  background: var(--mentha-surface-subtle);
+  color: var(--mentha-text-primary);
+  border-color: var(--mentha-border-strong);
+}
+
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--mentha-radius-sm);
+  background: var(--mentha-surface-elevated);
+  border: 1.5px solid var(--mentha-border-strong);
+  color: var(--mentha-text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  position: relative;
+  text-decoration: none;
+  box-shadow: var(--mentha-shadow-soft-btn);
+  transition: transform var(--mentha-duration) var(--mentha-ease), border-color var(--mentha-duration) var(--mentha-ease);
+}
+
+[data-theme="light"] .icon-btn {
+  border-color: var(--mentha-outline);
+}
+
+.icon-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--mentha-mint-deep);
+  text-decoration: none;
+}
+
+.icon-btn .notif-dot {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mentha-mint);
+  border: 1.5px solid var(--mentha-outline);
+}
+
+/* ==========================================================================
+   3. MINT ID AUTH & 6-STEP SETUP WIZARD SHELLS (/login, /register, /setup)
+   ========================================================================== */
+.auth-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 18px 48px;
+}
+
+.mentha-window__header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 22px 24px 16px;
+  background: var(--mentha-header-wash);
+  border-bottom: var(--mentha-outline-width) solid var(--mentha-outline);
+}
+
+.mentha-welcome-pill {
+  position: relative;
+  width: min(520px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 11px 46px;
+  border-radius: var(--mentha-radius-pill);
+  background: var(--mentha-pill-bg);
+  box-shadow: var(--mentha-shadow-pill);
+  border: 1px solid var(--mentha-border-soft);
+  font-weight: 800;
+  font-size: 1.12rem;
+  color: var(--mentha-text-primary);
+}
+
+.mentha-welcome-pill__orb {
+  position: absolute;
+  left: 9px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--mentha-pill-bg);
+  box-shadow: var(--mentha-shadow-recessed);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mentha-welcome-pill__orb img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.mentha-subtitle-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 15px;
+  border-radius: var(--mentha-radius-pill);
+  background: var(--mentha-surface);
+  border: 1.5px solid var(--mentha-border-strong);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--mentha-text-secondary);
+}
+
+.mentha-subtitle-tab strong {
+  color: var(--mentha-mint-deep);
+}
+
+[data-theme="dark"] .mentha-subtitle-tab strong {
+  color: var(--mentha-mint);
+}
+
+.auth-shell {
+  width: 100%;
+  max-width: 880px;
+}
+
+.auth-grid {
+  display: grid;
+  grid-template-columns: 290px 1fr;
+}
+
+.auth-brand {
+  padding: 28px 24px;
+  background: var(--mentha-surface-wash);
+  border-right: var(--mentha-outline-width) solid var(--mentha-outline);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+[data-theme="dark"] .auth-brand {
+  background: var(--mentha-surface-recessed);
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.auth-brand__top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-brand__logo {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+}
+
+.auth-brand h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.auth-brand__sup {
+  color: var(--mentha-mint-deep);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+[data-theme="dark"] .auth-brand__sup {
+  color: var(--mentha-mint);
+}
+
+.auth-bento-stack {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.mentha-bento-mini {
+  padding: 13px 15px;
+  border-radius: var(--mentha-radius-sm);
+  background: var(--mentha-surface-wash);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  color: var(--mentha-text-primary);
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform var(--mentha-duration) var(--mentha-ease), box-shadow var(--mentha-duration) var(--mentha-ease);
+}
+
+.mentha-bento-mini:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--mentha-shadow-hover);
+}
+
+.mentha-bento-mini__label {
+  align-self: flex-end;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.auth-body {
+  padding: 30px 34px;
+  background: var(--mentha-surface);
+}
+
+.auth-body h1 {
+  margin: 0 0 4px;
+  font-size: 21px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.auth-body .subtitle {
+  margin: 0 0 18px;
+  color: var(--mentha-text-secondary);
+  font-size: 13px;
+}
+
+/* Setup Wizard */
+.setup-shell {
+  width: 100%;
+  max-width: 980px;
+  display: grid;
+  grid-template-columns: 256px 1fr;
+  min-height: 540px;
+}
+
+.setup-steps {
+  padding: 22px 16px;
+  background: var(--mentha-surface-wash);
+  border-right: var(--mentha-outline-width) solid var(--mentha-outline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+[data-theme="dark"] .setup-steps {
+  background: var(--mentha-surface-recessed);
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.step-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--mentha-radius-sm);
+  border: 1.5px solid transparent;
+  background: transparent;
+  color: var(--mentha-text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--mentha-duration) var(--mentha-ease), border-color var(--mentha-duration) var(--mentha-ease);
+}
+
+.step-item:hover {
+  background: var(--mentha-surface-subtle);
+  color: var(--mentha-text-primary);
+}
+
+.step-item .step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--mentha-surface-recessed);
+  border: 1px solid var(--mentha-border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.step-item.active {
+  background: var(--mentha-surface-elevated);
+  border-color: var(--mentha-outline);
+  color: var(--mentha-text-primary);
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+[data-theme="light"] .step-item.active {
+  background: var(--mentha-active-pastel);
+}
+
+.step-item.active .step-num {
+  background: var(--mentha-mint-deep);
+  border-color: var(--mentha-mint-deep);
+  color: #ffffff;
+}
+
+.step-item.done .step-num {
+  background: var(--mentha-ok-bg);
+  border-color: var(--mentha-ok-border);
+  color: var(--mentha-ok-text);
+}
+
+.setup-main {
+  padding: 26px 32px;
+  display: flex;
+  flex-direction: column;
+  background: var(--mentha-surface);
+}
+
+.setup-pane { display: none; flex: 1; }
+.setup-pane.active { display: block; }
+
+.setup-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--mentha-border-soft);
+}
+
+/* ==========================================================================
+   4. AUTHENTICATED DASHBOARD SHELL (/dashboard)
+   ========================================================================== */
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.sidebar {
+  width: 248px;
+  flex-shrink: 0;
+  background: var(--mentha-surface);
+  border-right: var(--mentha-outline-width) solid var(--mentha-outline);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 14px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+[data-theme="dark"] .sidebar {
+  background: var(--mentha-surface-recessed);
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.brand-box {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 6px 8px 16px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--mentha-border-soft);
+}
+
+.brand-box img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+}
+
+.brand-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.brand-title sup {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--mentha-mint-deep);
+  margin-left: 3px;
+}
+
+[data-theme="dark"] .brand-title sup {
+  color: var(--mentha-mint);
+}
+
+.brand-sub {
+  font-size: 11.5px;
+  color: var(--mentha-text-muted);
+  margin-top: 2px;
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--mentha-radius-sm);
+  color: var(--mentha-text-secondary);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 650;
+  text-decoration: none;
+  background: transparent;
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--mentha-duration) var(--mentha-ease), color var(--mentha-duration) var(--mentha-ease), border-color var(--mentha-duration) var(--mentha-ease);
+}
+
+.nav-item:hover {
+  background: var(--mentha-surface-subtle);
+  color: var(--mentha-text-primary);
+  text-decoration: none;
+}
+
+.nav-item.active {
+  background: var(--mentha-surface-elevated);
+  color: var(--mentha-text-primary);
+  border-color: var(--mentha-outline);
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+[data-theme="light"] .nav-item.active {
+  background: var(--mentha-surface-wash);
+}
+
+[data-theme="dark"] .nav-item.active {
+  background: var(--mentha-surface-elevated);
+  color: var(--mentha-mint);
+  border-color: var(--mentha-mint-border);
+}
+
+.nav-badge {
+  margin-left: auto;
+  background: var(--mentha-mint-soft);
+  border: 1px solid var(--mentha-mint-border);
+  color: var(--mentha-mint-deep);
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: var(--mentha-radius-pill);
+  font-weight: 800;
+}
+
+[data-theme="dark"] .nav-badge {
+  color: var(--mentha-mint);
+}
+
+.sidebar-status {
+  margin-top: 12px;
+  background: var(--mentha-surface-wash);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  border-radius: var(--mentha-radius-md);
+  padding: 12px 14px;
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.dot-green { background: #16a34a; box-shadow: 0 0 8px rgba(28, 232, 163, 0.55); }
+.dot-red { background: #dc2626; box-shadow: 0 0 8px rgba(248, 113, 113, 0.55); }
+.dot-yellow { background: #d97706; box-shadow: 0 0 8px rgba(250, 204, 21, 0.45); }
+.dot-gray { background: #6b7280; }
+
+/* Main Workspace Area */
+.main-area {
+  flex: 1;
+  min-width: 0;
+  padding: 20px 26px 48px;
+  max-width: 1480px;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border-radius: var(--mentha-radius-md);
+  background: var(--mentha-header-wash);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.page-head-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--mentha-radius-sm);
+  background: var(--mentha-surface);
+  border: 1.5px solid var(--mentha-outline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mentha-mint-deep);
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+[data-theme="dark"] .page-head-icon {
+  color: var(--mentha-mint);
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.page-head p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--mentha-text-secondary);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.search-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--mentha-surface-recessed);
+  border: 1.5px solid var(--mentha-border-strong);
+  border-radius: var(--mentha-radius-pill);
+  padding: 7px 14px;
+  min-width: 230px;
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.search-pill input {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--mentha-text-primary);
+  font-size: 13px;
+  width: 100%;
+  padding: 0;
+}
+
+.search-pill input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.search-pill:focus-within {
+  box-shadow: var(--mentha-focus-ring);
+  border-color: var(--mentha-mint-deep);
+}
+
+/* ==========================================================================
+   5. CARDS, KPIS, SUBTABS, GRIDS & ROWS
+   ========================================================================== */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.kpi-card {
+  background: var(--mentha-surface-wash);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  border-radius: var(--mentha-radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+.kpi-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--mentha-radius-sm);
+  background: var(--mentha-surface-recessed);
+  box-shadow: var(--mentha-shadow-recessed);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mentha-mint-deep);
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .kpi-icon {
+  color: var(--mentha-mint);
+}
+
+.kpi-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--mentha-text-muted);
+  margin-bottom: 2px;
+}
+
+.kpi-value {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.kpi-value.ok { color: var(--mentha-ok-text); }
+.kpi-value.sm { font-size: 15px; }
+
+/* Subtabs Pill Bar (Extruded Pneumatic Track) */
+.subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--mentha-surface-recessed);
+  border: 1.5px solid var(--mentha-border-strong);
+  border-radius: var(--mentha-radius-pill);
+  padding: 4px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.subtab {
+  padding: 7px 15px;
+  border-radius: var(--mentha-radius-pill);
+  color: var(--mentha-text-secondary);
+  background: transparent;
+  border: 1.5px solid transparent;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all var(--mentha-duration) var(--mentha-ease);
+}
+
+.subtab:hover {
+  color: var(--mentha-text-primary);
+  text-decoration: none;
+}
+
+.subtab.active {
+  background: var(--mentha-surface-elevated);
+  color: var(--mentha-text-primary);
+  border-color: var(--mentha-outline);
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+[data-theme="dark"] .subtab.active {
+  color: var(--mentha-mint);
+  border-color: var(--mentha-mint-border);
+}
+
+/* Grid Layouts */
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.grid-main-side { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+.grid-main-side-eq { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.stack-sm { display: flex; flex-direction: column; gap: 8px; }
+.stack-xs { display: flex; flex-direction: column; gap: 6px; }
+
+/* Mentha Cards */
+.card {
+  background: var(--mentha-surface);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  border-radius: var(--mentha-radius-md);
+  padding: 18px 20px;
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+.card-recessed {
+  background: var(--mentha-surface-recessed);
+  border: 1px solid var(--mentha-border-soft);
+  border-radius: var(--mentha-radius-sm);
+  padding: 14px 16px;
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.card-danger {
+  background: var(--mentha-danger-bg);
+  border: 1px solid var(--mentha-danger-border);
+  border-radius: var(--mentha-radius-sm);
+  padding: 12px 14px;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.card-desc {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--mentha-text-secondary);
+}
+
+/* Policy & Activity Rows */
+.policy-row,
+.activity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--mentha-border-soft);
+}
+
+.policy-row:first-of-type,
+.activity-row:first-of-type {
+  border-top: none;
+  padding-top: 4px;
+}
+
+.policy-row:last-of-type,
+.activity-row:last-of-type {
+  padding-bottom: 2px;
+}
+
+.policy-title {
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.policy-sub {
+  font-size: 12px;
+  color: var(--mentha-text-secondary);
+  margin-top: 2px;
+}
+
+/* Slide Toggle */
+.toggle-btn {
+  width: 46px;
+  height: 26px;
+  border-radius: var(--mentha-radius-pill);
+  background: var(--mentha-surface-recessed);
+  border: 1.5px solid var(--mentha-border-strong);
+  box-shadow: var(--mentha-shadow-recessed);
+  position: relative;
+  cursor: pointer;
+  padding: 0;
+  transition: background var(--mentha-duration) var(--mentha-ease), border-color var(--mentha-duration) var(--mentha-ease);
+  flex-shrink: 0;
+}
+
+.toggle-btn::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--mentha-surface);
+  border: 1.5px solid var(--mentha-outline);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
+  transition: transform var(--mentha-duration) var(--mentha-ease);
+}
+
+.toggle-btn.on {
+  background: var(--mentha-mint-deep);
+  border-color: var(--mentha-outline);
+}
+
+.toggle-btn.on::after {
+  transform: translateX(20px);
+  background: #ffffff;
+}
+
+/* ==========================================================================
+   6. FORMS, RECESSED INPUTS & ARCHITECTURE CARDS
+   ========================================================================== */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.field label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--mentha-text-secondary);
+}
+
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="number"],
+input[type="search"],
+select,
+textarea {
+  background: var(--mentha-surface-recessed);
+  border: 1.5px solid var(--mentha-border-strong);
+  border-radius: var(--mentha-radius-sm);
+  color: var(--mentha-text-primary);
+  padding: 9px 12px;
+  font-size: 13px;
+  font-family: inherit;
+  width: 100%;
+  box-shadow: var(--mentha-shadow-recessed);
+  transition: border-color var(--mentha-duration) var(--mentha-ease);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--mentha-text-muted);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--mentha-mint-deep);
+}
+
+select {
+  appearance: none;
+  padding-right: 34px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23566860' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 14px 14px;
+}
+
+[data-theme="dark"] select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23adb8b3' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+}
+
+textarea { min-height: 92px; resize: vertical; }
+
+textarea.code-editor {
+  font-family: var(--mentha-font-mono);
+  font-size: 12px;
+  min-height: 220px;
+  line-height: 1.5;
+}
+
+textarea.code-editor--sm { min-height: 170px; }
+textarea.code-editor--lg { min-height: 380px; }
+
+.arch-db-fields[hidden] { display: none; }
+
+.input-with-eye {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input-with-eye input { padding-right: 40px; }
+
+.eye-toggle {
+  position: absolute;
+  right: 8px;
+  background: transparent;
+  border: none;
+  color: var(--mentha-text-secondary);
+  cursor: pointer;
+  padding: 5px;
+  display: inline-flex;
+  border-radius: 6px;
+}
+
+.eye-toggle:hover { color: var(--mentha-text-primary); }
+
+.arch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.arch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 15px;
+  border-radius: var(--mentha-radius-md);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  background: var(--mentha-surface-wash);
+  cursor: pointer;
+  transition: transform var(--mentha-duration) var(--mentha-ease), box-shadow var(--mentha-duration) var(--mentha-ease);
+}
+
+.arch-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--mentha-shadow-hover);
+}
+
+.arch-card input[type="radio"] {
+  width: auto;
+  accent-color: var(--mentha-mint-deep);
+  margin: 0;
+}
+
+.arch-card:has(input:checked) {
+  border-color: var(--mentha-mint-deep);
+  box-shadow: 0 0 0 2px var(--mentha-mint-soft), var(--mentha-shadow-soft-btn);
+}
+
+.arch-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+}
+
+.inline-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--mentha-text-primary);
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.inline-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--mentha-mint-deep);
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   7. TABLES, BADGES, FLASH BANNERS & SPECIALIZED WIDGETS
+   ========================================================================== */
+.table-wrap { overflow-x: auto; }
+
+table.fb-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+table.fb-table th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--mentha-text-muted);
+  padding: 10px 10px;
+  border-bottom: 1.5px solid var(--mentha-border-strong);
+  white-space: nowrap;
+}
+
+table.fb-table td {
+  padding: 11px 10px;
+  border-bottom: 1px solid var(--mentha-border-soft);
+  vertical-align: middle;
+  font-size: 13px;
+}
+
+table.fb-table tr:last-child td { border-bottom: none; }
+
+table.fb-table tr.selected td {
+  background: var(--mentha-mint-soft);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 750;
+  padding: 3px 9px;
+  border-radius: var(--mentha-radius-pill);
+  border: 1px solid var(--mentha-border-strong);
+  background: var(--mentha-surface-subtle);
+  color: var(--mentha-text-secondary);
+}
+
+.badge-green,
+.badge-home {
+  background: var(--mentha-ok-bg);
+  border-color: var(--mentha-ok-border);
+  color: var(--mentha-ok-text);
+}
+
+.badge-home { letter-spacing: 0.04em; }
+
+.badge-red {
+  background: var(--mentha-danger-bg);
+  border-color: var(--mentha-danger-border);
+  color: var(--mentha-danger-text);
+}
+
+.badge-yellow {
+  background: var(--mentha-warn-bg);
+  border-color: var(--mentha-warn-border);
+  color: var(--mentha-warn-text);
+}
+
+.badge-gray {
+  background: var(--mentha-surface-recessed);
+  border-color: var(--mentha-border-strong);
+  color: var(--mentha-text-secondary);
+}
+
+.color-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 6px;
+  border: 1px solid var(--mentha-outline);
+}
+.sw-cyan { background: #29e5f2; }
+.sw-emerald { background: #1ce8a3; }
+.sw-amber { background: #f59e0b; }
+.sw-rose { background: #f43f5e; }
+.sw-violet { background: #8b5cf6; }
+
+/* Flash & Health Banners */
+.flash {
+  padding: 12px 16px;
+  border-radius: var(--mentha-radius-sm);
+  margin-bottom: 16px;
+  border: 1.5px solid var(--mentha-border-strong);
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flash-ok { background: var(--mentha-ok-bg); border-color: var(--mentha-ok-border); color: var(--mentha-ok-text); }
+.flash-err { background: var(--mentha-danger-bg); border-color: var(--mentha-danger-border); color: var(--mentha-danger-text); }
+.flash-warn { background: var(--mentha-warn-bg); border-color: var(--mentha-warn-border); color: var(--mentha-warn-text); }
+.flash-stack { flex-direction: column; align-items: flex-start; gap: 6px; }
+
+.health-banner {
+  background: var(--mentha-ok-bg);
+  border: 1.5px solid var(--mentha-ok-border);
+  border-radius: var(--mentha-radius-sm);
+  padding: 13px 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--mentha-ok-text);
+  font-weight: 750;
+}
+
+.health-banner.warn {
+  background: var(--mentha-danger-bg);
+  border-color: var(--mentha-danger-border);
+  color: var(--mentha-danger-text);
+}
+
+/* Bento Tiles & Quick Access */
+.tile-btn {
+  background: var(--mentha-surface-wash);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  border-radius: var(--mentha-radius-md);
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--mentha-text-primary);
+  font-weight: 750;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+  font-family: inherit;
+  box-shadow: var(--mentha-shadow-soft-btn);
+  transition: transform var(--mentha-duration) var(--mentha-ease), box-shadow var(--mentha-duration) var(--mentha-ease);
+}
+
+.tile-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--mentha-shadow-hover);
+  text-decoration: none;
+}
+
+.quick-link-card {
+  background: var(--mentha-surface-wash);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  border-radius: var(--mentha-radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--mentha-text-primary);
+  text-decoration: none;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  box-shadow: var(--mentha-shadow-soft-btn);
+  transition: transform var(--mentha-duration) var(--mentha-ease), box-shadow var(--mentha-duration) var(--mentha-ease);
+}
+
+.quick-link-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--mentha-shadow-hover);
+  text-decoration: none;
+}
+
+.server-row,
+.entry-chip,
+.template-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  background: var(--mentha-surface-recessed);
+  border: 1px solid var(--mentha-border-soft);
+  border-radius: var(--mentha-radius-sm);
+  box-shadow: var(--mentha-shadow-recessed);
+}
+
+.code-box {
+  background: var(--mentha-code-bg);
+  border: 1.5px solid var(--mentha-border-strong);
+  border-radius: var(--mentha-radius-sm);
+  padding: 11px 13px;
+  font-family: var(--mentha-font-mono);
+  font-size: 12px;
+  color: var(--mentha-code-text);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.pill-list { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.table-pill {
+  font-family: var(--mentha-font-mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--mentha-border-strong);
+}
+.table-pill.pen { background: var(--mentha-pen-bg); border-color: var(--mentha-pen-border); color: var(--mentha-pen-text); }
+.table-pill.sten { background: var(--mentha-sten-bg); border-color: var(--mentha-sten-border); color: var(--mentha-sten-text); }
+
+.integrity-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  background: var(--mentha-surface-recessed);
+  border: 1px solid var(--mentha-border-soft);
+  border-radius: var(--mentha-radius-sm);
+  padding: 11px;
+  box-shadow: var(--mentha-shadow-recessed);
+}
+.integrity-item { font-size: 12px; color: var(--mentha-text-secondary); }
+.integrity-item strong { display: block; margin-top: 2px; color: var(--mentha-ok-text); }
+.integrity-item.bad strong { color: var(--mentha-danger-text); }
+
+.mc-badge-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--mentha-surface);
+  border: 1.5px solid var(--mentha-outline);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.mc-icon {
+  width: 28px;
+  height: 28px;
+  image-rendering: pixelated;
+  border-radius: 6px;
+  background: var(--mentha-surface);
+  border: 1px solid var(--mentha-border-strong);
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   8. FRAMELESS TRANSLUCENT CONFIRMATION MODAL (Draw Engine / Mentha UX)
+   Exact specification: rgba(72,72,72,0.78) backdrop, bold centered icon,
+   crisp white horizontal divider, hollow ghost-outlined Yes (#FF2E1F) & No (#FFF).
+   ========================================================================== */
+.mentha-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(72, 72, 72, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.mentha-modal-frameless {
+  width: min(460px, 100%);
+  text-align: center;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.mentha-modal-frameless__icon {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.9);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+}
+
+.mentha-modal-frameless__title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.mentha-modal-frameless__desc {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.mentha-modal-frameless__divider {
+  width: 100%;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.88);
+  border: none;
+  margin: 4px 0;
+}
+
+.mentha-modal-frameless__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  width: 100%;
+}
+
+.mentha-ghost-btn {
+  min-width: 130px;
+  padding: 11px 24px;
+  border-radius: var(--mentha-radius-pill);
+  background: transparent;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 150ms ease, transform 150ms ease;
+}
+
+.mentha-ghost-btn--yes {
+  border: 2.5px solid #ff2e1f;
+  color: #ff5b4f;
+}
+
+.mentha-ghost-btn--yes:hover {
+  background: rgba(255, 46, 31, 0.22);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.mentha-ghost-btn--no {
+  border: 2.5px solid #ffffff;
+  color: #ffffff;
+}
+
+.mentha-ghost-btn--no:hover {
+  background: rgba(255, 255, 255, 0.18);
+  transform: translateY(-1px);
+}
+
+/* ==========================================================================
+   9. LOADING, EMPTY & ERROR STATES (First-class Mentha States)
+   ========================================================================== */
+.state-panel {
+  border-radius: var(--mentha-radius-md);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  background: var(--mentha-surface-wash);
+  padding: 36px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+.state-panel--compact {
+  padding: 22px 16px;
+  gap: 8px;
+}
+
+.state-panel--error {
+  border-color: var(--mentha-danger-border);
+  background: var(--mentha-danger-bg);
+}
+
+.state-panel__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.state-panel__desc {
+  margin: 0;
+  max-width: 480px;
+  font-size: 13.5px;
+  color: var(--mentha-text-secondary);
+}
+
+.state-panel--error .state-panel__title,
+.state-panel--error .state-panel__desc {
+  color: var(--mentha-danger-text);
+}
+
+@keyframes mentha-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+
+.skeleton {
+  border-radius: var(--mentha-radius-xs);
+  background: var(--mentha-surface-recessed);
+  box-shadow: var(--mentha-shadow-recessed);
+  animation: mentha-pulse 1.5s ease-in-out infinite;
+}
+
+.skeleton--line { height: 14px; width: 100%; }
+.skeleton--short { height: 14px; width: 55%; }
+.skeleton--title { height: 22px; width: 42%; }
+.skeleton--kpi { height: 66px; border-radius: var(--mentha-radius-md); }
+.skeleton--card { height: 160px; border-radius: var(--mentha-radius-md); }
+
+/* ==========================================================================
+   10. RESPONSIVE MOBILE DRAWER & BREAKPOINTS
+   ========================================================================== */
+.mobile-menu-btn {
+  display: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--mentha-radius-sm);
+  background: var(--mentha-surface);
+  border: var(--mentha-outline-width) solid var(--mentha-outline);
+  color: var(--mentha-text-primary);
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: var(--mentha-shadow-soft-btn);
+}
+
+.sidebar-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(18, 22, 21, 0.56);
+  z-index: 70;
+}
+
+@media (max-width: 1120px) {
+  .grid-main-side,
+  .grid-main-side-eq,
+  .grid-2 { grid-template-columns: 1fr; }
+  .grid-4 { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 860px) {
+  .app-shell { flex-direction: column; }
+  .mobile-menu-btn { display: inline-flex; }
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 274px;
+    max-width: 84vw;
+    height: 100vh;
+    z-index: 80;
+    transform: translateX(-106%);
+    transition: transform 200ms var(--mentha-ease);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  }
+  body.nav-open .sidebar { transform: translateX(0); }
+  body.nav-open .sidebar-backdrop { display: block; }
+  body.nav-open { overflow: hidden; }
+  .main-area { padding: 14px 14px 36px; }
+  .topbar { flex-wrap: wrap; align-items: flex-start; padding: 12px 14px; }
+  .topbar-right { width: 100%; }
+  .search-pill { min-width: 0; flex: 1; }
+  .subtabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    scrollbar-width: none;
+  }
+  .subtabs::-webkit-scrollbar { display: none; }
+  .subtab { white-space: nowrap; flex-shrink: 0; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .arch-grid { grid-template-columns: 1fr; }
+  .integrity-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .auth-grid,
+  .setup-shell { grid-template-columns: 1fr; }
+  .auth-brand,
+  .setup-steps { border-right: none; border-bottom: var(--mentha-outline-width) solid var(--mentha-outline); }
+  .auth-body,
+  .setup-main { padding: 22px 18px; }
+  .policy-row,
+  .server-row { flex-direction: column; align-items: flex-start; }
+  .btn, .icon-btn, input[type="text"], input[type="password"], input[type="email"], input[type="number"], select { min-height: 40px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

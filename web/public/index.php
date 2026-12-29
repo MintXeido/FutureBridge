@@ -59,16 +59,34 @@ function fmt_date(?string $iso): string {
 }
 
 function render_head(string $title): void {
-    echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
+    echo '<!doctype html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
     echo '<title>' . h($title) . ' · FutureBridge</title>';
     echo '<link rel="icon" type="image/png" href="/assets/fb-logo.png">';
     echo '<link rel="apple-touch-icon" href="/assets/fb-logo.png">';
-    echo '<link rel="stylesheet" href="/assets/styles.css?v=0918">';
-    echo '<script src="/assets/app.js?v=0918" defer></script>';
-    echo '</head><body>';
+    echo '<link rel="stylesheet" href="/assets/styles.css?v=0919">';
+    echo '<script src="/assets/app.js?v=0919" defer></script>';
+    echo '</head><body class="mentha-body mentha-body--botanical">';
+    echo '<a class="skip-link" href="#main-content">Skip to main content</a>';
+}
+
+function render_theme_controls(): void {
+    echo '<button type="button" id="fb-theme-toggle" class="btn btn-sm" aria-pressed="false">Dark Mentha</button>';
+    echo '<button type="button" id="fb-cursor-toggle" class="btn btn-sm" aria-pressed="false">Cursor: System</button>';
 }
 
 function render_foot(): void {
+    echo '<div id="mentha-confirm-modal" class="mentha-modal-overlay" role="alertdialog" aria-modal="true" aria-labelledby="mentha-modal-title" aria-describedby="mentha-modal-desc" hidden>';
+    echo '<div class="mentha-modal-frameless">';
+    echo '<div class="mentha-modal-frameless__icon" aria-hidden="true">';
+    echo '<svg class="ico ico-xl" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+    echo '</div>';
+    echo '<h2 id="mentha-modal-title" class="mentha-modal-frameless__title">Confirm Action</h2>';
+    echo '<p id="mentha-modal-desc" class="mentha-modal-frameless__desc">Are you sure you want to proceed?</p>';
+    echo '<hr class="mentha-modal-frameless__divider">';
+    echo '<div class="mentha-modal-frameless__actions">';
+    echo '<button type="button" id="mentha-modal-yes" class="mentha-ghost-btn mentha-ghost-btn--yes">Yes</button>';
+    echo '<button type="button" id="mentha-modal-no" class="mentha-ghost-btn mentha-ghost-btn--no">No</button>';
+    echo '</div></div></div>';
     echo '</body></html>';
 }
 
@@ -154,128 +172,144 @@ if ($path === '/setup') {
     $flash = consume_flash();
     render_head('API Setup');
     ?>
-    <div class="auth-page">
-      <form id="fb-setup-wizard" class="setup-shell" method="post" action="/setup" novalidate>
+    <main id="main-content" class="auth-page">
+      <div class="auth-controls max-w-860">
+        <?php render_theme_controls(); ?>
+      </div>
+      <form id="fb-setup-wizard" class="mentha-window setup-shell" method="post" action="/setup" novalidate>
         <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-        <div class="setup-steps">
-          <div class="brand-box" style="padding:0 4px 14px">
+        <aside class="setup-steps" aria-label="Setup steps">
+          <div class="brand-box">
             <img src="/assets/fb-logo.png" alt="FutureBridge">
             <div><div class="brand-title">FutureBridge<sup>API</sup></div><div class="brand-sub">Setup Wizard</div></div>
           </div>
           <?php
           $steps = [1=>'Welcome', 2=>'Environment', 3=>'Database', 4=>'API Config', 5=>'Security', 6=>'Review & Install'];
           foreach ($steps as $n => $label): ?>
-            <div class="step-item<?= $n === 1 ? ' active' : '' ?>" data-step="<?= $n ?>">
+            <button type="button" class="step-item<?= $n === 1 ? ' active' : '' ?>" data-step="<?= $n ?>"<?= $n === 1 ? ' aria-current="step"' : '' ?>>
               <span class="step-num"><?= $n ?></span><span><?= h($label) ?></span>
-            </div>
+            </button>
           <?php endforeach; ?>
-          <div class="mt-3 dim small" style="margin-top:auto">v0.9.18 (API Setup)</div>
-        </div>
+          <div class="mt-auto dim small">v0.9.18 · Mentha UX</div>
+        </aside>
         <div class="setup-main">
-          <div class="flex justify-between items-center mb-2">
+          <div class="flex justify-between items-center mb-2 wrap gap-1">
             <div>
-              <h1 class="mt-0" style="margin:0;font-size:20px">FutureBridge API Setup</h1>
-              <p class="muted small" style="margin:3px 0 0">Initialize and configure a new FutureBridge API instance on this server.</p>
+              <h1 class="m-0">FutureBridge API Setup</h1>
+              <p class="muted small m-0 mt-1">Initialize and configure a new FutureBridge API instance on this server.</p>
             </div>
-            <span id="setup-step-label" class="badge">Step 1 of 6</span>
+            <span id="setup-step-label" class="mentha-pneumatic-pill small strong">Step 1 of 6</span>
           </div>
-          <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
-          <div id="setup-inline-err" class="flash flash-err" hidden></div>
+          <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>" role="alert"><?= h($flash['msg']) ?></div><?php endif; ?>
+          <div id="setup-inline-err" class="flash flash-err" role="alert" hidden></div>
 
           <div class="setup-pane active" data-step="1">
-            <div class="card" style="background:var(--bg-input)">
-              <h2 class="card-title" style="font-size:18px">Welcome to FutureBridge API</h2>
-              <p class="muted">This setup guides you through initializing your self-hosted / VPS FutureBridge API for Minecraft Bedrock cross-server synchronization.</p>
-              <div class="stack mt-2" style="gap:10px">
-                <div class="flex items-center gap-2"><?= ico('sliders') ?><span><strong>Configure Environment</strong> — core API options &amp; sync defaults</span></div>
-                <div class="flex items-center gap-2"><?= ico('db') ?><span><strong>Database Verification</strong> — confirm live MariaDB connectivity</span></div>
-                <div class="flex items-center gap-2"><?= ico('shield') ?><span><strong>Security &amp; Operator Access</strong> — create primary Admin account &amp; API key</span></div>
-                <div class="flex items-center gap-2"><?= ico('check') ?><span><strong>Review &amp; Install</strong> — start managing your connected Minecraft Bedrock servers</span></div>
+            <div class="mentha-bento-card">
+              <h2 class="card-title mb-1">Welcome to FutureBridge API</h2>
+              <p class="muted mt-0">This setup guides you through initializing your self-hosted / VPS FutureBridge API for Minecraft Bedrock cross-server synchronization.</p>
+              <div class="stack-sm mt-2">
+                <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Configure Environment</strong> — core API options &amp; sync defaults</span></div>
+                <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Database Verification</strong> — confirm live MariaDB connectivity</span></div>
+                <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Security &amp; Operator Access</strong> — create primary Admin account &amp; API key</span></div>
+                <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Review &amp; Install</strong> — start managing your connected Minecraft Bedrock servers</span></div>
               </div>
             </div>
           </div>
 
           <div class="setup-pane" data-step="2">
-            <div class="card" style="background:var(--bg-input)">
-              <h3 class="card-title mb-1">Environment &amp; Architecture</h3>
+            <div class="card-recessed">
+              <h2 class="card-title mb-1">Environment &amp; Architecture</h2>
               <p class="muted small mt-0 mb-2">Choose your database layout carefully. <strong>Once selected, this cannot be changed unless you perform a Factory Reset (unlocking architecture).</strong></p>
               <div class="arch-grid mb-2">
                 <label class="arch-card">
-                  <div class="arch-card-head"><input type="radio" name="architecture_mode" value="communal" <?= (($st['architectureMode'] ?? 'communal') === 'communal') ? 'checked' : '' ?>> Communal (Shared DB)</div>
-                  <div class="small muted">Single MariaDB database holding both <strong>PEN</strong> (player data) and <strong>STEN</strong> (server/world data). Simplest setup &amp; lowest RAM.</div>
+                  <span class="arch-card-head"><input type="radio" name="architecture_mode" value="communal" <?= (($st['architectureMode'] ?? 'communal') === 'communal') ? 'checked' : '' ?>> Communal (Shared DB)</span>
+                  <span class="small muted">Single MariaDB database holding both <strong>PEN</strong> (player data) and <strong>STEN</strong> (server/world data). Simplest setup &amp; lowest RAM.</span>
                 </label>
                 <label class="arch-card">
-                  <div class="arch-card-head"><input type="radio" name="architecture_mode" value="individual" <?= (($st['architectureMode'] ?? '') === 'individual') ? 'checked' : '' ?>> Individual (PEN + STEN DBs)</div>
-                  <div class="small muted">Two separate MariaDB databases: <strong>PEN</strong> (PDS, PCD, PPI, IF Sync, Cross-Msg, PPI Blocks) &amp; <strong>STEN</strong> (SPI, World Sync, Portals, Admin, Settings).</div>
+                  <span class="arch-card-head"><input type="radio" name="architecture_mode" value="individual" <?= (($st['architectureMode'] ?? '') === 'individual') ? 'checked' : '' ?>> Individual (PEN + STEN DBs)</span>
+                  <span class="small muted">Two separate MariaDB databases: <strong>PEN</strong> (PDS, PCD, PPI, IF Sync, Cross-Msg, PPI Blocks) &amp; <strong>STEN</strong> (SPI, World Sync, Portals, Admin, Settings).</span>
                 </label>
               </div>
-              <div id="arch-individual-fields" class="arch-db-fields grid-2" hidden>
-                <div class="field"><label>PEN Database Name</label><input type="text" name="pen_database" value="<?= h(($st['penDatabase'] ?? '') !== ($st['stenDatabase'] ?? '') ? ($st['penDatabase'] ?? 'futurebridge_pen') : 'futurebridge_pen') ?>" pattern="[A-Za-z0-9_]{1,64}" placeholder="futurebridge_pen"></div>
-                <div class="field"><label>STEN Database Name</label><input type="text" name="sten_database" value="<?= h(($st['penDatabase'] ?? '') !== ($st['stenDatabase'] ?? '') ? ($st['stenDatabase'] ?? 'futurebridge_sten') : 'futurebridge_sten') ?>" pattern="[A-Za-z0-9_]{1,64}" placeholder="futurebridge_sten"></div>
+              <div id="arch-individual-fields" class="arch-db-fields grid-2 mb-1" hidden>
+                <div class="field"><label for="setup-pen-db">PEN Database Name</label><input id="setup-pen-db" type="text" name="pen_database" value="<?= h(($st['penDatabase'] ?? '') !== ($st['stenDatabase'] ?? '') ? ($st['penDatabase'] ?? 'futurebridge_pen') : 'futurebridge_pen') ?>" pattern="[A-Za-z0-9_]{1,64}" placeholder="futurebridge_pen"></div>
+                <div class="field"><label for="setup-sten-db">STEN Database Name</label><input id="setup-sten-db" type="text" name="sten_database" value="<?= h(($st['penDatabase'] ?? '') !== ($st['stenDatabase'] ?? '') ? ($st['stenDatabase'] ?? 'futurebridge_sten') : 'futurebridge_sten') ?>" pattern="[A-Za-z0-9_]{1,64}" placeholder="futurebridge_sten"></div>
               </div>
               <div class="grid-2">
-                <div class="field"><label>API Version</label><input type="text" value="v0.9.18" readonly></div>
-                <div class="field"><label>Default Synced Difficulty</label>
-                  <select name="difficulty"><option value="peaceful">Peaceful</option><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
+                <div class="field"><label for="setup-api-ver">API Version</label><input id="setup-api-ver" type="text" value="v0.9.18" readonly></div>
+                <div class="field"><label for="setup-diff">Default Synced Difficulty</label>
+                  <select id="setup-diff" name="difficulty"><option value="peaceful">Peaceful</option><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
                 </div>
               </div>
             </div>
           </div>
 
           <div class="setup-pane" data-step="3">
-            <div class="card" style="background:var(--bg-input)">
-              <h3 class="card-title mb-2">Database Status</h3>
-              <div class="health-banner<?= empty($st['dbOk']) ? ' warn' : '' ?>">
-                <?= ico('db') ?>
+            <div class="card-recessed">
+              <h2 class="card-title mb-2">Database Status</h2>
+              <div class="health-banner<?= empty($st['dbOk']) ? ' warn' : '' ?> mb-2">
+                <span class="mentha-gem<?= empty($st['dbOk']) ? ' mentha-gem--crimson' : '' ?>" aria-hidden="true"></span>
                 <span>MariaDB Connection: <?= !empty($st['dbOk']) ? 'Healthy &amp; Connected' : 'Unreachable — check DB container' ?></span>
               </div>
-              <p class="muted small mt-2">Schema migrations run automatically on API startup (`fb_ppi`, `fb_pcds`, `fb_pcd_chest`, `fb_sten_servers`, `fb_portals`, `fb_super_ender_chest`, `fb_entity_transfers`, `fb_operator_requests`).</p>
+              <p class="muted small mt-0">Schema migrations run automatically on API startup with zero cross-database foreign keys between PEN and STEN:</p>
+              <div class="pill-list mt-1">
+                <span class="table-pill pen">fb_ppi</span>
+                <span class="table-pill pen">fb_pcds</span>
+                <span class="table-pill pen">fb_pcd_chest</span>
+                <span class="table-pill pen">fb_super_ender_chest</span>
+                <span class="table-pill sten">fb_sten_servers</span>
+                <span class="table-pill sten">fb_portals</span>
+                <span class="table-pill sten">fb_entity_transfers</span>
+                <span class="table-pill sten">fb_operator_requests</span>
+              </div>
             </div>
           </div>
 
           <div class="setup-pane" data-step="4">
-            <div class="card" style="background:var(--bg-input)">
-              <h3 class="card-title mb-2">Default API Policies</h3>
-              <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="force_auto_ifsync" checked style="width:auto"> Force Auto IF-Sync (blocks manual /store &amp; /restore for players)</label>
-              <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="home_join_only" checked style="width:auto"> Home-Only Direct Join Lock (non-ops must join via Home Server)</label>
-              <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="cross_messaging" checked style="width:auto"> Cross-Messaging Enabled by default</label>
-              <label class="flex items-center gap-2"><input type="checkbox" name="world_sync" style="width:auto"> Enable World Sync (gamerules, weather &amp; time)</label>
+            <div class="card-recessed">
+              <h2 class="card-title mb-2">Default API Policies</h2>
+              <label class="inline-check"><input type="checkbox" name="force_auto_ifsync" checked><span><strong>Force Auto IF-Sync</strong> — blocks manual /store &amp; /restore for players</span></label>
+              <label class="inline-check"><input type="checkbox" name="home_join_only" checked><span><strong>Home-Only Direct Join Lock</strong> — non-ops must join via Home Server</span></label>
+              <label class="inline-check"><input type="checkbox" name="cross_messaging" checked><span><strong>Cross-Messaging Enabled</strong> — relay portal-linked chat &amp; death events</span></label>
+              <label class="inline-check"><input type="checkbox" name="world_sync"><span><strong>Enable World Sync</strong> — synchronize gamerules, weather &amp; time</span></label>
             </div>
           </div>
 
           <div class="setup-pane" data-step="5">
-            <div class="card" style="background:var(--bg-input)">
-              <h3 class="card-title mb-2">Create Operator Admin Account</h3>
+            <div class="card-recessed">
+              <h2 class="card-title mb-2">Create Operator Admin Account</h2>
               <div class="grid-2">
-                <div class="field"><label>Username</label><input type="text" name="username" required minlength="3" maxlength="64" placeholder="admin"></div>
-                <div class="field"><label>Display Name</label><input type="text" name="display_name" placeholder="Mint (Operator)"></div>
+                <div class="field"><label for="setup-username">Username</label><input id="setup-username" type="text" name="username" required minlength="3" maxlength="64" placeholder="admin"></div>
+                <div class="field"><label for="setup-display">Display Name</label><input id="setup-display" type="text" name="display_name" placeholder="Mint (Operator)"></div>
               </div>
-              <div class="field"><label>Email (optional)</label><input type="email" name="email" placeholder="operator@example.com"></div>
-              <div class="field"><label>Password (8+ chars, leave blank to auto-generate)</label>
-                <div class="input-with-eye"><input id="setup-pw" type="password" name="password" minlength="8" placeholder="Leave blank to auto-generate"><button type="button" class="eye-toggle" data-eye-target="setup-pw"><?= ico('eye') ?></button></div>
+              <div class="field"><label for="setup-email">Email (optional)</label><input id="setup-email" type="email" name="email" placeholder="operator@example.com"></div>
+              <div class="field"><label for="setup-pw">Password (8+ chars, leave blank to auto-generate)</label>
+                <div class="input-with-eye"><input id="setup-pw" type="password" name="password" minlength="8" placeholder="Leave blank to auto-generate"><button type="button" class="eye-toggle" data-eye-target="setup-pw" aria-label="Show password"><?= ico('eye') ?></button></div>
               </div>
             </div>
           </div>
 
           <div class="setup-pane" data-step="6">
-            <div class="card" style="background:var(--bg-input)">
-              <h3 class="card-title mb-2">Review &amp; Install</h3>
-              <p class="muted">When you click <strong>Initialize API</strong>, FutureBridge creates your permanent admin credentials, generates a scoped `fbk_...` API key, saves your policy defaults, and logs you into the dashboard.</p>
-              <p class="small dim">Remember to copy your one-time API key &amp; password shown immediately after installation.</p>
+            <div class="mentha-bento-card">
+              <h2 class="card-title mb-2">Review &amp; Install</h2>
+              <div class="policy-row"><span class="muted">Architecture Mode</span><strong id="review-arch">Communal (Shared MariaDB)</strong></div>
+              <div class="policy-row"><span class="muted">Synced Difficulty</span><strong id="review-diff">NORMAL</strong></div>
+              <div class="policy-row"><span class="muted">Primary Admin</span><strong id="review-user">admin</strong></div>
+              <p class="muted small mt-2 mb-1">When you click <strong>Initialize API</strong>, FutureBridge creates your permanent admin credentials, generates a scoped <code>fbk_...</code> API key, saves your policy defaults, and logs you into the dashboard.</p>
+              <p class="small dim m-0">Remember to copy your one-time API key &amp; password shown immediately after installation.</p>
             </div>
           </div>
 
           <div class="setup-footer">
             <a href="/login" class="btn btn-ghost">Cancel</a>
             <div class="flex gap-1">
-              <button type="button" id="setup-prev" class="btn">← Back</button>
+              <button type="button" id="setup-prev" class="btn is-invisible">← Back</button>
               <button type="button" id="setup-next" class="btn btn-primary">Next →</button>
               <button type="submit" id="setup-finish" class="btn btn-primary" hidden>✓ Initialize API</button>
             </div>
           </div>
         </div>
       </form>
-    </div>
+    </main>
     <?php
     render_foot();
     exit;
@@ -304,38 +338,65 @@ if ($path === '/login') {
     $flash = consume_flash();
     render_head('Operator Login');
     ?>
-    <div class="auth-page">
-      <div class="auth-shell">
-        <div class="auth-brand">
-          <img src="/assets/fb-logo.png" alt="FutureBridge">
-          <div>
-            <h2>FB <sup style="color:var(--accent);font-size:11px">API</sup></h2>
-            <h2 style="font-size:18px;margin-top:2px">FutureBridge</h2>
+    <main id="main-content" class="auth-page">
+      <div class="auth-controls max-w-860">
+        <?php render_theme_controls(); ?>
+      </div>
+      <div class="mentha-window auth-shell">
+        <div class="mentha-window__header">
+          <div class="mentha-welcome-pill">
+            <span class="mentha-welcome-pill__orb" aria-hidden="true">
+              <img src="/assets/fb-logo.png" alt="">
+            </span>
+            <span>Welcome to FutureBridge!</span>
           </div>
-          <p>Cross-Server Player Synchronization for Minecraft Bedrock</p>
+          <div class="mentha-subtitle-tab">
+            Connected to <strong>FutureBridge API</strong> · v0.9.18
+          </div>
         </div>
-        <div class="auth-body">
-          <h1><?= ico('lock') ?> Operator Login</h1>
-          <p class="subtitle">Access the FutureBridge API dashboard.</p>
-          <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
-          <?php if ($needsSetup): ?>
-            <div class="flash flash-warn"><span>API is not set up yet.</span><a class="btn btn-sm btn-primary" href="/setup">Open Setup Wizard</a></div>
-          <?php endif; ?>
-          <form method="post" action="/login">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-            <div class="field"><label>Username or API Key</label><input type="text" name="username" required autocomplete="username" placeholder="Username"></div>
-            <div class="field"><label>Password</label>
-              <div class="input-with-eye"><input id="login-pw" type="password" name="password" required autocomplete="current-password" placeholder="Password"><button type="button" class="eye-toggle" data-eye-target="login-pw"><?= ico('eye') ?></button></div>
+        <div class="auth-grid">
+          <aside class="auth-brand">
+            <div class="auth-brand__top">
+              <img class="auth-brand__logo" src="/assets/fb-logo.png" alt="FutureBridge">
+              <div>
+                <h2>FB <sup class="auth-brand__sup">API</sup></h2>
+                <p class="muted small mt-1 mb-0">Cross-Server Player Synchronization for Minecraft Bedrock</p>
+              </div>
             </div>
-            <button type="submit" class="btn btn-primary w-full mt-1" style="padding:10px">→ Sign In</button>
-          </form>
-          <div class="mt-2 small muted flex justify-between wrap gap-1">
-            <a href="/register">Request an Operator Account</a>
-            <a href="/setup">API Setup Wizard</a>
+            <div class="auth-bento-stack">
+              <a class="mentha-bento-mini" href="/register">
+                <span class="small muted">Need operator access?</span>
+                <span class="mentha-bento-mini__label">New Operator →</span>
+              </a>
+              <a class="mentha-bento-mini" href="/setup">
+                <span class="small muted">First-time server initialization</span>
+                <span class="mentha-bento-mini__label">Setup Wizard →</span>
+              </a>
+            </div>
+          </aside>
+          <div class="auth-body">
+            <h1><?= ico('lock', 'ico ico-lg') ?> <span>Operator Login</span></h1>
+            <p class="subtitle">Access the FutureBridge API dashboard.</p>
+            <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>" role="alert"><?= h($flash['msg']) ?></div><?php endif; ?>
+            <?php if ($needsSetup): ?>
+              <div class="flash flash-warn"><span>API is not set up yet.</span><a class="btn btn-sm btn-primary" href="/setup">Open Setup Wizard</a></div>
+            <?php endif; ?>
+            <form method="post" action="/login">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <div class="field"><label for="login-user">Username or API Key</label><input id="login-user" type="text" name="username" required autocomplete="username" placeholder="Username"></div>
+              <div class="field"><label for="login-pw">Password</label>
+                <div class="input-with-eye"><input id="login-pw" type="password" name="password" required autocomplete="current-password" placeholder="Password"><button type="button" class="eye-toggle" data-eye-target="login-pw" aria-label="Show password"><?= ico('eye') ?></button></div>
+              </div>
+              <button type="submit" class="btn btn-primary w-full mt-1">→ Sign In</button>
+            </form>
+            <div class="mt-2 small muted flex justify-between wrap gap-1">
+              <a href="/register">Request an Operator Account</a>
+              <a href="/setup">API Setup Wizard</a>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </main>
     <?php
     render_foot();
     exit;
@@ -364,31 +425,54 @@ if ($path === '/register') {
     $flash = consume_flash();
     render_head('Request Operator Account');
     ?>
-    <div class="auth-page">
-      <div class="auth-shell">
-        <div class="auth-brand">
-          <img src="/assets/fb-logo.png" alt="FutureBridge">
-          <div>
-            <h2>FB <sup style="color:var(--accent);font-size:11px">API</sup></h2>
-            <h2 style="font-size:18px;margin-top:2px">FutureBridge</h2>
+    <main id="main-content" class="auth-page">
+      <div class="auth-controls max-w-860">
+        <?php render_theme_controls(); ?>
+      </div>
+      <div class="mentha-window auth-shell">
+        <div class="mentha-window__header">
+          <div class="mentha-welcome-pill">
+            <span class="mentha-welcome-pill__orb" aria-hidden="true">
+              <img src="/assets/fb-logo.png" alt="">
+            </span>
+            <span>Request Operator Access</span>
           </div>
-          <p>Cross-Server Player Synchronization for Minecraft Bedrock</p>
+          <div class="mentha-subtitle-tab">
+            Requires approval by <strong>FutureBridge API Admin</strong>
+          </div>
         </div>
-        <div class="auth-body">
-          <h1><?= ico('user') ?> Request an Operator Account</h1>
-          <p class="subtitle">Submit a request to create an operator account. Accounts require approval by the FutureBridge API administrator.</p>
-          <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>"><?= h($flash['msg']) ?></div><?php endif; ?>
-          <form method="post" action="/register">
-            <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
-            <div class="field"><label>Desired Username</label><input type="text" name="username" required minlength="3" maxlength="64" placeholder="Desired Username"></div>
-            <div class="field"><label>Email</label><input type="email" name="email" required placeholder="you@example.com"></div>
-            <div class="field"><label>Reason for access</label><textarea name="reason" required minlength="5" maxlength="500" placeholder="e.g., server operation, maintenance, etc."></textarea></div>
-            <button type="submit" class="btn btn-primary w-full mt-1" style="padding:10px"><?= ico('send') ?> Submit Request</button>
-          </form>
-          <div class="mt-2 small muted"><a href="/login">← Back to Operator Login</a></div>
+        <div class="auth-grid">
+          <aside class="auth-brand">
+            <div class="auth-brand__top">
+              <img class="auth-brand__logo" src="/assets/fb-logo.png" alt="FutureBridge">
+              <div>
+                <h2>FB <sup class="auth-brand__sup">API</sup></h2>
+                <p class="muted small mt-1 mb-0">Cross-Server Player Synchronization for Minecraft Bedrock</p>
+              </div>
+            </div>
+            <div class="auth-bento-stack">
+              <a class="mentha-bento-mini" href="/login">
+                <span class="small muted">Already approved?</span>
+                <span class="mentha-bento-mini__label">← Operator Login</span>
+              </a>
+            </div>
+          </aside>
+          <div class="auth-body">
+            <h1><?= ico('user', 'ico ico-lg') ?> <span>Request an Operator Account</span></h1>
+            <p class="subtitle">Submit a request to create an operator account. Accounts require approval by the FutureBridge API administrator.</p>
+            <?php if ($flash): ?><div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : 'err' ?>" role="alert"><?= h($flash['msg']) ?></div><?php endif; ?>
+            <form method="post" action="/register">
+              <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+              <div class="field"><label for="reg-user">Desired Username</label><input id="reg-user" type="text" name="username" required minlength="3" maxlength="64" placeholder="Desired Username"></div>
+              <div class="field"><label for="reg-email">Email</label><input id="reg-email" type="email" name="email" required placeholder="you@example.com"></div>
+              <div class="field"><label for="reg-reason">Reason for access</label><textarea id="reg-reason" name="reason" required minlength="5" maxlength="500" placeholder="e.g., server operation, maintenance, etc."></textarea></div>
+              <button type="submit" class="btn btn-primary w-full mt-1"><?= ico('send') ?> Submit Request</button>
+            </form>
+            <div class="mt-2 small muted"><a href="/login">← Back to Operator Login</a></div>
+          </div>
         </div>
       </div>
-    </div>
+    </main>
     <?php
     render_foot();
     exit;
@@ -786,8 +870,8 @@ unset($_SESSION['once_secret']);
 render_head($pageMeta[1]);
 ?>
 <div class="app-shell">
-  <div id="fb-sidebar-backdrop" class="sidebar-backdrop"></div>
-  <aside class="sidebar">
+  <div id="fb-sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+  <aside class="sidebar" aria-label="Dashboard navigation">
     <div class="brand-box">
       <img src="/assets/fb-logo.png" alt="FutureBridge">
       <div>
@@ -795,7 +879,7 @@ render_head($pageMeta[1]);
         <div class="brand-sub">FutureBridge · API Dashboard</div>
       </div>
     </div>
-    <nav class="nav-list">
+    <nav class="nav-list" aria-label="Primary sections">
       <?php
       $navItems = [
           'overview' => ['home', 'Overview', 0],
@@ -808,7 +892,7 @@ render_head($pageMeta[1]);
           'account'  => ['key', 'API Account', $pendingOpCount + ($updateAvailable ? 1 : 0)],
       ];
       foreach ($navItems as $key => [$iconName, $label, $badge]): ?>
-        <a class="nav-item<?= $tab === $key ? ' active' : '' ?>" href="/dashboard?tab=<?= h($key) ?>">
+        <a class="nav-item<?= $tab === $key ? ' active' : '' ?>" href="/dashboard?tab=<?= h($key) ?>"<?= $tab === $key ? ' aria-current="page"' : '' ?>>
           <?= ico($iconName) ?>
           <span><?= h($label) ?></span>
           <?php if ($badge > 0): ?><span class="nav-badge"><?= $badge ?></span><?php endif; ?>
@@ -816,11 +900,11 @@ render_head($pageMeta[1]);
       <?php endforeach; ?>
     </nav>
     <div class="sidebar-status">
-      <div class="flex items-center gap-1" style="font-weight:600;font-size:13px">
-        <span class="status-dot <?= $apiOnline ? 'dot-green' : 'dot-red' ?>"></span>
+      <div class="flex items-center gap-1 strong small">
+        <span class="mentha-gem<?= $apiOnline ? '' : ' mentha-gem--crimson' ?>" aria-hidden="true"></span>
         <span><?= $apiOnline ? 'API Online' : 'API Offline' ?></span>
       </div>
-      <div class="dim small mt-1">v0.9.18<?php if ($updateAvailable): ?> · <a href="/dashboard?tab=account&sub=updates" style="color:#6ee7b7">Update ↑</a><?php endif; ?></div>
+      <div class="dim small mt-1">v0.9.18<?php if ($updateAvailable): ?> · <a href="/dashboard?tab=account&sub=updates">Update ↑</a><?php endif; ?></div>
       <form method="post" action="/logout" class="mt-2">
         <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
         <button type="submit" class="btn btn-ghost btn-sm w-full"><?= ico('logout') ?> Sign Out</button>
@@ -828,44 +912,57 @@ render_head($pageMeta[1]);
     </div>
   </aside>
 
-  <main class="main-area">
+  <main id="main-content" class="main-area">
     <header class="topbar">
       <div class="page-head">
-        <button type="button" id="fb-mobile-menu" class="mobile-menu-btn" aria-label="Open navigation menu"><?= ico('menu') ?></button>
-        <div class="page-head-icon"><?= ico($pageMeta[0], 'ico ico-lg') ?></div>
+        <button type="button" id="fb-mobile-menu" class="mobile-menu-btn" aria-label="Open navigation menu" aria-expanded="false"><?= ico('menu') ?></button>
+        <div class="page-head-icon" aria-hidden="true"><?= ico($pageMeta[0], 'ico ico-lg') ?></div>
         <div>
           <h1><?= h($pageMeta[1]) ?></h1>
           <p><?= h($pageMeta[2]) ?></p>
         </div>
       </div>
       <div class="topbar-right">
-        <form class="search-pill" method="get" action="/dashboard">
+        <form class="search-pill" role="search" method="get" action="/dashboard">
           <input type="hidden" name="tab" value="<?= h($tab) ?>">
           <?= ico('search') ?>
-          <input type="text" name="q" value="<?= h($q) ?>" placeholder="<?= h($pageMeta[3]) ?>">
+          <label class="sr-only" for="fb-dash-search">Search dashboard</label>
+          <input id="fb-dash-search" type="search" name="q" value="<?= h($q) ?>" placeholder="<?= h($pageMeta[3]) ?>">
         </form>
-        <a class="icon-btn" href="/dashboard?tab=account&sub=access" title="Operator account requests">
+        <?php render_theme_controls(); ?>
+        <a class="icon-btn" href="/dashboard?tab=account&sub=access" title="Operator account requests" aria-label="Operator account requests">
           <?= ico('bell') ?>
-          <?php if ($pendingOpCount > 0): ?><span class="notif-dot"></span><?php endif; ?>
+          <?php if ($pendingOpCount > 0): ?><span class="notif-dot" aria-hidden="true"></span><?php endif; ?>
         </a>
-        <a class="icon-btn" href="/dashboard?tab=account" title="API Account">
+        <a class="icon-btn" href="/dashboard?tab=account" title="API Account" aria-label="API Account">
           <?= ico('user') ?>
         </a>
       </div>
     </header>
 
+    <?php if (!$apiOnline): ?>
+      <div class="state-panel state-panel--error mb-2" role="alert">
+        <span class="mentha-gem mentha-gem--crimson mentha-gem--lg" aria-hidden="true"></span>
+        <h2 class="state-panel__title">FutureBridge API Unreachable</h2>
+        <p class="state-panel__desc">The web dashboard could not reach <code><?= h(api_base_url()) ?>/v1/api-admin/summary</code> over the internal network. Verify the API container is healthy and retry.</p>
+        <div class="flex gap-1 wrap">
+          <a class="btn btn-primary" href="/dashboard?tab=<?= h($tab) ?><?= $sub !== '' ? '&sub=' . h($sub) : '' ?>">Retry Connection</a>
+        </div>
+      </div>
+    <?php endif; ?>
+
     <?php if ($flash): ?>
-      <div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : ($flash['type'] === 'warn' ? 'warn' : 'err') ?>">
+      <div class="flash flash-<?= $flash['type'] === 'ok' ? 'ok' : ($flash['type'] === 'warn' ? 'warn' : 'err') ?>" role="status" aria-live="polite">
         <span><?= h($flash['msg']) ?></span>
       </div>
     <?php endif; ?>
 
     <?php if ($onceSecret): ?>
-      <div class="flash flash-warn" style="flex-direction:column;align-items:flex-start;gap:6px">
+      <div class="flash flash-warn flash-stack" role="status" aria-live="polite">
         <strong><?= h($onceSecret['title'] ?? 'Save these one-time credentials now (not shown again):') ?></strong>
         <?php foreach ($onceSecret as $sk => $sv): if ($sk === 'title' || $sv === '' || $sv === null) continue; ?>
           <div class="flex items-center gap-2 small">
-            <span class="dim" style="min-width:90px"><?= h(ucfirst((string)$sk)) ?>:</span>
+            <span class="dim min-w-90"><?= h(ucfirst((string)$sk)) ?>:</span>
             <code class="mono"><?= h((string)$sv) ?></code>
             <button type="button" class="btn btn-sm btn-ghost" data-copy="<?= h((string)$sv) ?>">Copy</button>
           </div>
@@ -878,8 +975,8 @@ render_head($pageMeta[1]);
     if ($tab === 'overview'):
     ?>
       <div class="card mb-2">
-        <div class="card-header" style="margin-bottom:10px"><h2 class="card-title">System Summary</h2></div>
-        <div class="kpi-strip" style="margin-bottom:0">
+        <div class="card-header mb-1"><h2 class="card-title">System Summary</h2></div>
+        <div class="kpi-strip mb-0">
           <div class="kpi-card"><div class="kpi-icon"><?= ico('db','ico ico-lg') ?></div><div><div class="kpi-label">DB Scopes</div><div class="kpi-value">8</div></div></div>
           <div class="kpi-card"><div class="kpi-icon"><?= ico('spi','ico ico-lg') ?></div><div><div class="kpi-label">SPIs</div><div class="kpi-value"><?= (int)$stats['spi'] ?></div></div></div>
           <div class="kpi-card"><div class="kpi-icon"><?= ico('ppi','ico ico-lg') ?></div><div><div class="kpi-label">PPIs</div><div class="kpi-value"><?= (int)$stats['ppi'] ?></div></div></div>
@@ -896,9 +993,14 @@ render_head($pageMeta[1]);
             <h2 class="card-title">Servers</h2>
             <a class="btn btn-sm btn-ghost" href="/dashboard?tab=spi">Manage Servers →</a>
           </div>
-          <div class="stack" style="gap:10px">
+          <div class="stack-sm">
             <?php if (empty($servers)): ?>
-              <div class="muted small">No servers registered yet.</div>
+              <div class="state-panel state-panel--compact">
+                <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                <div class="state-panel__title">No Servers Registered Yet</div>
+                <p class="state-panel__desc">Enroll your first Bedrock Dedicated Server via A-to-S token or approve an incoming S-to-A request.</p>
+                <a class="btn btn-sm btn-primary" href="/dashboard?tab=spi&sub=requests">Open SPI Requests</a>
+              </div>
             <?php else: foreach ($servers as $srv):
               $online = ($srv['status'] ?? '') === 'online';
             ?>
@@ -906,16 +1008,16 @@ render_head($pageMeta[1]);
                 <div class="flex items-center gap-2">
                   <?= ico('server') ?>
                   <div>
-                    <div style="font-weight:650"><?= h($srv['serverName'] ?: $srv['serverId']) ?></div>
+                    <div class="strong"><?= h($srv['serverName'] ?: $srv['serverId']) ?></div>
                     <div class="flex items-center gap-1 mt-1">
                       <?php if (!empty($srv['isHomeServer'])): ?><span class="badge badge-home">HOME</span><?php endif; ?>
-                      <span class="badge"><?= h($srv['serverId']) ?></span>
+                      <span class="badge mono"><?= h($srv['serverId']) ?></span>
                     </div>
                   </div>
                 </div>
                 <div class="flex items-center gap-2">
                   <span class="flex items-center gap-1 small"><span class="status-dot <?= $online ? 'dot-green' : 'dot-gray' ?>"></span><?= h(ucfirst((string)$srv['status'])) ?></span>
-                  <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_wake"><input type="hidden" name="return_tab" value="overview"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm" title="Send wake trigger">▷</button></form>
+                  <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="spi_wake"><input type="hidden" name="return_tab" value="overview"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm" title="Send wake trigger" aria-label="Send wake trigger">▷</button></form>
                 </div>
               </div>
             <?php endforeach; endif; ?>
@@ -927,7 +1029,7 @@ render_head($pageMeta[1]);
             <h2 class="card-title">System Controls</h2>
             <a class="btn btn-sm btn-ghost" href="/dashboard?tab=database">View All →</a>
           </div>
-          <div class="grid-2" style="gap:10px">
+          <div class="grid-2 gap-2">
             <a class="tile-btn" href="/dashboard?tab=database&sub=policies"><?= ico('bolt','ico ico-lg') ?><span>Policies</span></a>
             <a class="tile-btn" href="/dashboard?tab=database&sub=freezes"><?= ico('snow','ico ico-lg') ?><span>Freezes</span></a>
             <a class="tile-btn" href="/dashboard?tab=database&sub=resets"><?= ico('sliders','ico ico-lg') ?><span>Refactors</span></a>
@@ -937,12 +1039,12 @@ render_head($pageMeta[1]);
       </div>
 
       <div class="card mb-2">
-        <div class="card-header" style="margin-bottom:10px"><h2 class="card-title">Quick Access</h2></div>
+        <div class="card-header mb-1"><h2 class="card-title">Quick Access</h2></div>
         <div class="grid-4">
-          <a class="quick-link-card" href="/dashboard?tab=database"><div class="flex items-center gap-2"><?= ico('db') ?><div><div style="font-weight:600">Database</div><div class="dim small">Policies, locks, data</div></div></div><span>→</span></a>
-          <a class="quick-link-card" href="/dashboard?tab=spi"><div class="flex items-center gap-2"><?= ico('spi') ?><div><div style="font-weight:600">SPI &amp; Servers</div><div class="dim small">Providers, allowlists</div></div></div><span>→</span></a>
-          <a class="quick-link-card" href="/dashboard?tab=portals"><div class="flex items-center gap-2"><?= ico('portals') ?><div><div style="font-weight:600">Portals</div><div class="dim small">Links, flow, pairs</div></div></div><span>→</span></a>
-          <a class="quick-link-card" href="/dashboard?tab=pcd"><div class="flex items-center gap-2"><?= ico('ppi') ?><div><div style="font-weight:600">Player Data</div><div class="dim small">PPI &amp; PCD tools</div></div></div><span>→</span></a>
+          <a class="quick-link-card" href="/dashboard?tab=database"><div class="flex items-center gap-2"><?= ico('db') ?><div><div class="strong">Database</div><div class="dim small">Policies, locks, data</div></div></div><span>→</span></a>
+          <a class="quick-link-card" href="/dashboard?tab=spi"><div class="flex items-center gap-2"><?= ico('spi') ?><div><div class="strong">SPI &amp; Servers</div><div class="dim small">Providers, allowlists</div></div></div><span>→</span></a>
+          <a class="quick-link-card" href="/dashboard?tab=portals"><div class="flex items-center gap-2"><?= ico('portals') ?><div><div class="strong">Portals</div><div class="dim small">Links, flow, pairs</div></div></div><span>→</span></a>
+          <a class="quick-link-card" href="/dashboard?tab=pcd"><div class="flex items-center gap-2"><?= ico('ppi') ?><div><div class="strong">Player Data</div><div class="dim small">PPI &amp; PCD tools</div></div></div><span>→</span></a>
         </div>
       </div>
 
@@ -950,7 +1052,11 @@ render_head($pageMeta[1]);
         <div class="card">
           <div class="card-header"><h2 class="card-title">Recent Activity</h2><span class="badge">Audit</span></div>
           <?php if (empty($recentActivity)): ?>
-            <div class="muted small">No recent audit events recorded yet.</div>
+            <div class="state-panel state-panel--compact">
+              <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+              <div class="state-panel__title">No Audit Events Yet</div>
+              <p class="state-panel__desc">Recent administrative actions and security events will appear here automatically.</p>
+            </div>
           <?php else: foreach ($recentActivity as $ev): ?>
             <div class="activity-row">
               <div class="flex items-center gap-2">
@@ -971,11 +1077,11 @@ render_head($pageMeta[1]);
               else echo 'All systems operational';
             ?></span>
           </div>
-          <div class="grid-2 mt-2" style="gap:10px">
-            <div><div class="dim small">API Uptime</div><div style="font-weight:650"><?= h(fmt_uptime((int)($sum['uptimeSeconds'] ?? 0))) ?></div></div>
-            <div><div class="dim small">Database</div><div class="flex items-center gap-1" style="font-weight:650"><span class="status-dot dot-green"></span>Online</div></div>
-            <div><div class="dim small">Last PDS Save</div><div style="font-weight:650" class="small"><?= h(fmt_date($sum['lastPdsSaveAt'] ?? null)) ?></div></div>
-            <div><div class="dim small">Difficulty</div><div style="font-weight:650"><?= h(strtoupper((string)($settings['difficulty'] ?? 'normal'))) ?></div></div>
+          <div class="grid-2 gap-2 mt-2">
+            <div><div class="dim small">API Uptime</div><div class="strong"><?= h(fmt_uptime((int)($sum['uptimeSeconds'] ?? 0))) ?></div></div>
+            <div><div class="dim small">Database</div><div class="flex items-center gap-1 strong"><span class="status-dot dot-green"></span>Online</div></div>
+            <div><div class="dim small">Last PDS Save</div><div class="strong small"><?= h(fmt_date($sum['lastPdsSaveAt'] ?? null)) ?></div></div>
+            <div><div class="dim small">Difficulty</div><div class="strong"><?= h(strtoupper((string)($settings['difficulty'] ?? 'normal'))) ?></div></div>
           </div>
         </div>
       </div>
@@ -1020,7 +1126,7 @@ render_head($pageMeta[1]);
                 : 'Both PEN (Player Environment) and STEN (Stance Environment) share a single MariaDB database. Changing modes requires a Factory Reset with architecture unlock.' ?>
             </p>
             <div class="grid-2 mt-2">
-              <div class="card" style="background:var(--bg-input)">
+              <div class="card-recessed">
                 <div class="flex justify-between items-center mb-1"><strong>PEN Database</strong><span class="mono small"><?= h($penDb) ?></span></div>
                 <div class="pill-list">
                   <?php foreach (($dbInfo['penTables'] ?? ['fb_ppi','fb_pcds','fb_pcd_chest','fb_state_snapshots','fb_ppi_blocks']) as $t): ?>
@@ -1028,7 +1134,7 @@ render_head($pageMeta[1]);
                   <?php endforeach; ?>
                 </div>
               </div>
-              <div class="card" style="background:var(--bg-input)">
+              <div class="card-recessed">
                 <div class="flex justify-between items-center mb-1"><strong>STEN Database</strong><span class="mono small"><?= h($stenDb) ?></span></div>
                 <div class="pill-list">
                   <?php foreach (($dbInfo['stenTables'] ?? ['fb_sten_servers','fb_spi_requests','fb_portals','fb_settings','fb_api_admin']) as $t): ?>
@@ -1064,7 +1170,7 @@ docker compose --profile web --profile db-console up -d</div>
           </div>
         </div>
       <?php elseif ($sub === 'freezes'): ?>
-        <div class="card" style="max-width:680px">
+        <div class="card max-w-680">
           <div class="card-header"><div class="card-title-wrap"><?= ico('snow') ?><h2 class="card-title">Global Freezes</h2></div></div>
           <p class="muted small mt-0">Freeze individual FutureBridge data scopes globally. Refactoring and factory resets remain blocked until all scopes are unfrozen.</p>
           <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): $fr = !empty($freezes[$sc]); ?>
@@ -1089,7 +1195,7 @@ docker compose --profile web --profile db-console up -d</div>
             <p class="muted small mt-0">Regenerates UUIDs/keys across the selected scope (useful after a suspected breach). Connected players may need to rejoin.</p>
             <div class="flex wrap gap-1 mt-2">
               <?php foreach (['PDS','PCD','PPI','SPI'] as $sc): ?>
-                <form method="post" action="/dashboard" data-confirm="Refactor all <?= $sc ?> IDs? Connected players may need to rejoin.">
+                <form method="post" action="/dashboard" data-confirm-title="Refactor <?= $sc ?> IDs?" data-confirm="Refactor all <?= $sc ?> IDs? Connected players may need to rejoin.">
                   <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                   <input type="hidden" name="return_tab" value="database">
                   <input type="hidden" name="return_sub" value="resets">
@@ -1104,12 +1210,12 @@ docker compose --profile web --profile db-console up -d</div>
           <div class="card">
             <div class="card-header"><div class="card-title-wrap"><?= ico('db') ?><h2 class="card-title">Reset / Wipe Data</h2></div><span class="badge"><?= ico('lock') ?> Requires API Password</span></div>
             <p class="muted small mt-0">Irreversibly wipes selected records or resets the entire database to initial state.</p>
-            <form method="post" action="/dashboard" data-confirm="This reset operation is irreversible. Continue?">
+            <form method="post" action="/dashboard" data-confirm-title="Execute Database Reset?" data-confirm="This reset operation is irreversible. Continue?">
               <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
               <input type="hidden" name="return_tab" value="database">
               <input type="hidden" name="return_sub" value="resets">
               <input type="hidden" name="action" value="reset_db">
-              <div class="field"><select name="target">
+              <div class="field"><select name="target" aria-label="Reset target">
                 <option value="pds">Wipe PDS Snapshots</option>
                 <option value="pcd">Wipe PCDs &amp; Entries</option>
                 <option value="ppi">Wipe PPIs</option>
@@ -1128,7 +1234,7 @@ docker compose --profile web --profile db-console up -d</div>
           </div>
         </div>
       <?php else: ?>
-        <div class="card" style="max-width:860px">
+        <div class="card max-w-860">
           <div class="card-header"><div class="card-title-wrap"><?= ico('sliders') ?><h2 class="card-title">Global Policies &amp; Emergency Modes</h2></div></div>
           <?php
           $policyRows = [
@@ -1148,7 +1254,7 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="return_sub" value="policies">
                 <input type="hidden" name="action" value="<?= h($actionName) ?>">
                 <input type="hidden" name="enabled" value="<?= $on ? '0' : '1' ?>">
-                <button type="submit" class="toggle-btn<?= $on ? ' on' : '' ?>" title="Toggle <?= h($title) ?>"></button>
+                <button type="submit" class="toggle-btn<?= $on ? ' on' : '' ?>" title="Toggle <?= h($title) ?>" aria-label="Toggle <?= h($title) ?>" aria-pressed="<?= $on ? 'true' : 'false' ?>"></button>
               </form>
             </div>
           <?php endforeach; ?>
@@ -1160,7 +1266,7 @@ docker compose --profile web --profile db-console up -d</div>
               <input type="hidden" name="return_tab" value="database">
               <input type="hidden" name="return_sub" value="policies">
               <input type="hidden" name="action" value="set_difficulty">
-              <select name="difficulty" style="width:136px">
+              <select name="difficulty" class="w-136" aria-label="Synced difficulty">
                 <?php foreach (['peaceful','easy','normal','hard'] as $d): ?>
                   <option value="<?= $d ?>"<?= ($settings['difficulty'] ?? 'normal') === $d ? ' selected' : '' ?>><?= ucfirst($d) ?></option>
                 <?php endforeach; ?>
@@ -1171,7 +1277,7 @@ docker compose --profile web --profile db-console up -d</div>
 
           <div class="policy-row">
             <div><div class="policy-title">Panic Mode</div><div class="policy-sub">API instability safety pause (operators stay connected).</div></div>
-            <form method="post" action="/dashboard">
+            <form method="post" action="/dashboard" data-confirm-title="<?= !empty($settings['panicMode']) ? 'Disable Panic Mode?' : 'Activate Panic Mode?' ?>" data-confirm="<?= !empty($settings['panicMode']) ? 'Resume normal player sync across connected servers?' : 'Pause non-operator player sync due to API instability?' ?>">
               <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
               <input type="hidden" name="return_tab" value="database">
               <input type="hidden" name="return_sub" value="policies">
@@ -1183,13 +1289,13 @@ docker compose --profile web --profile db-console up -d</div>
 
           <div class="policy-row">
             <div><div class="policy-title">Lockdown Mode</div><div class="policy-sub">Breach response: freezes ALL scopes &amp; halts sync.</div></div>
-            <form method="post" action="/dashboard" class="flex items-center gap-1">
+            <form method="post" action="/dashboard" class="flex items-center gap-1" data-confirm-title="<?= !empty($settings['lockdownMode']) ? 'Lift Lockdown Mode?' : 'Activate Lockdown Mode?' ?>" data-confirm="<?= !empty($settings['lockdownMode']) ? 'Lift Lockdown Mode and unlock frozen scopes?' : 'Breach response freezes ALL scopes (PDS, PCD, PPI, SPI) and halts cross-server sync immediately.' ?>">
               <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
               <input type="hidden" name="return_tab" value="database">
               <input type="hidden" name="return_sub" value="policies">
               <input type="hidden" name="action" value="toggle_lockdown">
               <input type="hidden" name="enabled" value="<?= !empty($settings['lockdownMode']) ? '0' : '1' ?>">
-              <?php if (!empty($settings['lockdownMode'])): ?><input type="password" name="confirm_password" placeholder="API Password" required style="width:130px"><?php endif; ?>
+              <?php if (!empty($settings['lockdownMode'])): ?><input type="password" name="confirm_password" placeholder="API Password" required class="w-136"><?php endif; ?>
               <button class="btn btn-sm btn-danger" type="submit"><?= !empty($settings['lockdownMode']) ? 'Lift Lockdown' : 'Activate Lockdown' ?></button>
             </form>
           </div>
@@ -1212,7 +1318,7 @@ docker compose --profile web --profile db-console up -d</div>
 
       <div class="subtabs">
         <a class="subtab<?= $sub === 'servers' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=servers">Servers</a>
-        <a class="subtab<?= $sub === 'requests' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=requests">Requests<?php if ($pendingReqBadge > 0): ?> <span class="badge badge-yellow" style="margin-left:4px"><?= $pendingReqBadge ?></span><?php endif; ?></a>
+        <a class="subtab<?= $sub === 'requests' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=requests">Requests<?php if ($pendingReqBadge > 0): ?> <span class="badge badge-yellow"><?= $pendingReqBadge ?></span><?php endif; ?></a>
         <a class="subtab<?= $sub === 'lists' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=lists">Allowlist &amp; Blocklist</a>
         <a class="subtab<?= $sub === 'blocks' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=blocks">Player Blocks</a>
         <a class="subtab<?= $sub === 'worldsync' ? ' active' : '' ?>" href="/dashboard?tab=spi&sub=worldsync">World Sync</a>
@@ -1226,58 +1332,78 @@ docker compose --profile web --profile db-console up -d</div>
           ?>
             <div class="card">
               <div class="card-header"><div><h2 class="card-title">Pending S-to-A Setup Requests (<?= count($sToAList) ?>)</h2><p class="card-desc">Servers requesting enrollment via <code>/futurebridge:setup</code> → <strong>S-to-A Setup</strong>. Requests expire and auto-discard after <strong>5 minutes</strong>. Allowlisted servers skip approval when Allowlist is ON.</p></div></div>
+              <?php if (empty($sToAList)): ?>
+                <div class="state-panel state-panel--compact">
+                  <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                  <div class="state-panel__title">No Pending S-to-A Requests</div>
+                  <p class="state-panel__desc">Incoming server enrollment requests from <code>/futurebridge:setup</code> will appear here for approval.</p>
+                </div>
+              <?php else: ?>
               <div class="table-wrap"><table class="fb-table">
                 <thead><tr><th>Server</th><th>Provider / MC</th><th>Home?</th><th>Expires In</th><th>Actions</th></tr></thead>
                 <tbody>
-                <?php if (empty($sToAList)): ?><tr><td colspan="5" class="muted">No pending S-to-A requests.</td></tr><?php endif; ?>
                 <?php foreach ($sToAList as $rq):
                   $rem = (int)($rq['remainingSeconds'] ?? 0);
                   $mm = intdiv($rem, 60); $ss = $rem % 60;
                 ?>
                   <tr>
-                    <td><div style="font-weight:650"><?= h($rq['displayName'] ?: $rq['serverId']) ?></div><div class="dim small mono"><?= h($rq['serverId']) ?></div></td>
+                    <td><div class="strong"><?= h($rq['displayName'] ?: $rq['serverId']) ?></div><div class="dim small mono"><?= h($rq['serverId']) ?></div></td>
                     <td><div><?= h($rq['serverProvider'] ?: 'Self-hosted') ?></div><div class="dim small">MC <?= h($rq['mcVersion'] ?: '—') ?></div></td>
                     <td><?= !empty($rq['isHomeServer']) ? '<span class="badge badge-home">HOME</span>' : '<span class="dim small">No</span>' ?></td>
                     <td><span class="badge <?= $rem < 60 ? 'badge-red' : 'badge-yellow' ?>"><?= sprintf('%d:%02d', $mm, $ss) ?></span></td>
                     <td>
                       <div class="flex gap-1">
                         <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="requests"><input type="hidden" name="action" value="spi_request_decide"><input type="hidden" name="request_id" value="<?= h($rq['requestId']) ?>"><input type="hidden" name="decision" value="approve"><button class="btn btn-sm btn-primary" type="submit">Approve</button></form>
-                        <form method="post" action="/dashboard" data-confirm="Decline and discard request for <?= h($rq['serverId']) ?>?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="requests"><input type="hidden" name="action" value="spi_request_decide"><input type="hidden" name="request_id" value="<?= h($rq['requestId']) ?>"><input type="hidden" name="decision" value="decline"><button class="btn btn-sm btn-danger" type="submit">Decline</button></form>
+                        <form method="post" action="/dashboard" data-confirm-title="Decline Enrollment Request?" data-confirm="Decline and discard request for <?= h($rq['serverId']) ?>?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="requests"><input type="hidden" name="action" value="spi_request_decide"><input type="hidden" name="request_id" value="<?= h($rq['requestId']) ?>"><input type="hidden" name="decision" value="decline"><button class="btn btn-sm btn-danger" type="submit">Decline</button></form>
                       </div>
                     </td>
                   </tr>
                 <?php endforeach; ?>
                 </tbody>
               </table></div>
+              <?php endif; ?>
             </div>
 
             <div class="card">
               <div class="card-header"><div><h2 class="card-title">Pending A-to-S Pre-Created Servers (<?= count($aToSList) ?>)</h2><p class="card-desc">No time limit. Enter the one-time Enrollment Token in-game via <code>/futurebridge:setup</code> → <strong>A-to-S Setup</strong>. Token is deleted permanently once redeemed.</p></div></div>
+              <?php if (empty($aToSList)): ?>
+                <div class="state-panel state-panel--compact">
+                  <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                  <div class="state-panel__title">No Pre-Created Servers Awaiting Enrollment</div>
+                  <p class="state-panel__desc">Use the Create SPI (A-to-S Setup) panel on the right to generate a one-time enrollment token.</p>
+                </div>
+              <?php else: ?>
               <div class="table-wrap"><table class="fb-table">
                 <thead><tr><th>Server</th><th>Provider / MC</th><th>Endpoint</th><th>Status</th><th>Action</th></tr></thead>
                 <tbody>
-                <?php if (empty($aToSList)): ?><tr><td colspan="5" class="muted">No pre-created servers awaiting enrollment.</td></tr><?php endif; ?>
                 <?php foreach ($aToSList as $ps): ?>
                   <tr>
-                    <td><div style="font-weight:650"><?= h($ps['displayName'] ?: $ps['serverId']) ?></div><div class="dim small mono"><?= h($ps['serverId']) ?></div></td>
+                    <td><div class="strong"><?= h($ps['displayName'] ?: $ps['serverId']) ?></div><div class="dim small mono"><?= h($ps['serverId']) ?></div></td>
                     <td><div><?= h($ps['serverProvider'] ?: 'Self-hosted') ?></div><div class="dim small">MC <?= h($ps['mcVersion'] ?: '—') ?></div></td>
                     <td class="mono small"><?= h($ps['transferHost'] ?: '—') ?>:<?= h((string)($ps['transferPort'] ?: '—')) ?></td>
                     <td><span class="badge badge-gray">Awaiting Token · No Expiry</span></td>
                     <td>
-                      <form method="post" action="/dashboard" data-confirm="Cancel &amp; remove pending SPI <?= h($ps['serverId']) ?>?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="requests"><input type="hidden" name="action" value="spi_revoke"><input type="hidden" name="server_id" value="<?= h($ps['serverId']) ?>"><button class="btn btn-sm btn-danger" type="submit">Cancel</button></form>
+                      <form method="post" action="/dashboard" data-confirm-title="Cancel Pending SPI?" data-confirm="Cancel &amp; remove pending SPI <?= h($ps['serverId']) ?>?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="requests"><input type="hidden" name="action" value="spi_revoke"><input type="hidden" name="server_id" value="<?= h($ps['serverId']) ?>"><button class="btn btn-sm btn-danger" type="submit">Cancel</button></form>
                     </td>
                   </tr>
                 <?php endforeach; ?>
                 </tbody>
               </table></div>
+              <?php endif; ?>
             </div>
           <?php elseif ($sub === 'blocks'): ?>
             <div class="card">
               <div class="card-header"><div><h2 class="card-title">PPI Player Blocks (Server &amp; Global Bans)</h2><p class="card-desc">Players blocked from connecting to specific registered servers or all servers (<code>*</code>).</p></div></div>
+              <?php if (empty($spiBlocks)): ?>
+                <div class="state-panel state-panel--compact">
+                  <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                  <div class="state-panel__title">No Players Currently Blocked</div>
+                  <p class="state-panel__desc">Server-specific and global player blocks applied from the PPI tab will be listed here.</p>
+                </div>
+              <?php else: ?>
               <div class="table-wrap"><table class="fb-table">
                 <thead><tr><th>Player</th><th>Scope</th><th>Reason</th><th>By</th><th>Action</th></tr></thead>
                 <tbody>
-                <?php if (empty($spiBlocks)): ?><tr><td colspan="5" class="muted">No players are currently blocked.</td></tr><?php endif; ?>
                 <?php foreach ($spiBlocks as $blk): ?>
                   <tr>
                     <td><strong><?= h($blk['fbUsername'] ?: 'Player') ?></strong><div class="dim mono small"><?= h(substr((string)$blk['playerId'],0,12)) ?>…</div></td>
@@ -1300,16 +1426,18 @@ docker compose --profile web --profile db-console up -d</div>
                 <?php endforeach; ?>
                 </tbody>
               </table></div>
+              <?php endif; ?>
             </div>
           <?php elseif ($sub === 'lists'): ?>
             <div class="card">
               <div class="card-header">
                 <h2 class="card-title">Allowlist &amp; Blocklist</h2>
-                <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="toggle_allowlist"><input type="hidden" name="enabled" value="<?= !empty($settings['allowlistEnabled']) ? '0' : '1' ?>"><button class="toggle-btn<?= !empty($settings['allowlistEnabled']) ? ' on' : '' ?>"></button></form>
+                <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="toggle_allowlist"><input type="hidden" name="enabled" value="<?= !empty($settings['allowlistEnabled']) ? '0' : '1' ?>"><button class="toggle-btn<?= !empty($settings['allowlistEnabled']) ? ' on' : '' ?>" type="submit" aria-label="Toggle Allowlist" aria-pressed="<?= !empty($settings['allowlistEnabled']) ? 'true' : 'false' ?>"></button></form>
               </div>
               <div class="grid-2">
                 <div>
                   <h3 class="small muted mt-0">ALLOWLIST</h3>
+                  <?php if (empty($lists['allowlist'])): ?><p class="muted small">No servers allowlisted.</p><?php endif; ?>
                   <?php foreach (($lists['allowlist'] ?? []) as $sid): ?>
                     <div class="policy-row"><span class="mono"><?= h($sid) ?></span><form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="list_mutate"><input type="hidden" name="list" value="allowlist"><input type="hidden" name="op" value="remove"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><button class="btn btn-sm btn-danger">Remove</button></form></div>
                   <?php endforeach; ?>
@@ -1317,6 +1445,7 @@ docker compose --profile web --profile db-console up -d</div>
                 </div>
                 <div>
                   <h3 class="small muted mt-0">BLOCKLIST</h3>
+                  <?php if (empty($lists['blocklist'])): ?><p class="muted small">No servers blocklisted.</p><?php endif; ?>
                   <?php foreach (($lists['blocklist'] ?? []) as $sid): ?>
                     <div class="policy-row"><span class="mono"><?= h($sid) ?></span><form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="return_sub" value="lists"><input type="hidden" name="action" value="list_mutate"><input type="hidden" name="list" value="blocklist"><input type="hidden" name="op" value="remove"><input type="hidden" name="server_id" value="<?= h($sid) ?>"><button class="btn btn-sm">Unblock</button></form></div>
                   <?php endforeach; ?>
@@ -1333,14 +1462,14 @@ docker compose --profile web --profile db-console up -d</div>
             <div class="stack">
               <!-- Card 0: World Difficulty (Synced across all enrolled servers) -->
               <div class="card">
-                <div class="card-header">
+                <div class="card-header wrap">
                   <div><h2 class="card-title">World Difficulty (Synced)</h2><p class="card-desc">Enforced across all connected Bedrock servers on heartbeat.</p></div>
                   <form method="post" action="/dashboard" class="flex items-center gap-2">
                     <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                     <input type="hidden" name="return_tab" value="spi">
                     <input type="hidden" name="return_sub" value="worldsync">
                     <input type="hidden" name="action" value="set_difficulty">
-                    <select name="difficulty" style="min-width:140px">
+                    <select name="difficulty" class="min-w-140" aria-label="World difficulty">
                       <?php foreach (['peaceful','easy','normal','hard'] as $d): ?>
                         <option value="<?= $d ?>"<?= ($settings['difficulty'] ?? 'normal') === $d ? ' selected' : '' ?>><?= ucfirst($d) ?></option>
                       <?php endforeach; ?>
@@ -1360,7 +1489,7 @@ docker compose --profile web --profile db-console up -d</div>
                     <input type="hidden" name="return_sub" value="worldsync">
                     <input type="hidden" name="action" value="toggle_world_sync_gamerules">
                     <input type="hidden" name="enabled" value="<?= $grEn ? '0' : '1' ?>">
-                    <button class="toggle-btn<?= $grEn ? ' on' : '' ?>" type="submit" title="Toggle Gamerules Sync"></button>
+                    <button class="toggle-btn<?= $grEn ? ' on' : '' ?>" type="submit" title="Toggle Gamerules Sync" aria-label="Toggle Gamerules Sync" aria-pressed="<?= $grEn ? 'true' : 'false' ?>"></button>
                   </form>
                 </div>
                 <form method="post" action="/dashboard">
@@ -1370,10 +1499,10 @@ docker compose --profile web --profile db-console up -d</div>
                   <input type="hidden" name="action" value="update_world_sync_gamerules">
                   <input type="hidden" name="gamerules_enabled" value="<?= $grEn ? '1' : '0' ?>">
                   <div class="grid-2 mt-1">
-                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_keepinventory"<?= !empty($gr['keepinventory']) ? ' checked' : '' ?> style="width:auto"> keepInventory</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_pvp"<?= ($gr['pvp'] ?? true) ? ' checked' : '' ?> style="width:auto"> pvp</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_dodaylightcycle"<?= ($gr['dodaylightcycle'] ?? true) ? ' checked' : '' ?> style="width:auto"> doDaylightCycle</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" name="gr_mobgriefing"<?= ($gr['mobgriefing'] ?? true) ? ' checked' : '' ?> style="width:auto"> mobGriefing</label>
+                    <label class="inline-check"><input type="checkbox" name="gr_keepinventory"<?= !empty($gr['keepinventory']) ? ' checked' : '' ?>><span>keepInventory</span></label>
+                    <label class="inline-check"><input type="checkbox" name="gr_pvp"<?= ($gr['pvp'] ?? true) ? ' checked' : '' ?>><span>pvp</span></label>
+                    <label class="inline-check"><input type="checkbox" name="gr_dodaylightcycle"<?= ($gr['dodaylightcycle'] ?? true) ? ' checked' : '' ?>><span>doDaylightCycle</span></label>
+                    <label class="inline-check"><input type="checkbox" name="gr_mobgriefing"<?= ($gr['mobgriefing'] ?? true) ? ' checked' : '' ?>><span>mobGriefing</span></label>
                   </div>
                   <button class="btn btn-primary btn-sm mt-2" type="submit">Save Gamerules</button>
                 </form>
@@ -1389,7 +1518,7 @@ docker compose --profile web --profile db-console up -d</div>
                     <input type="hidden" name="return_sub" value="worldsync">
                     <input type="hidden" name="action" value="toggle_world_sync_weather">
                     <input type="hidden" name="enabled" value="<?= $wxEn ? '0' : '1' ?>">
-                    <button class="toggle-btn<?= $wxEn ? ' on' : '' ?>" type="submit" title="Toggle Weather Sync"></button>
+                    <button class="toggle-btn<?= $wxEn ? ' on' : '' ?>" type="submit" title="Toggle Weather Sync" aria-label="Toggle Weather Sync" aria-pressed="<?= $wxEn ? 'true' : 'false' ?>"></button>
                   </form>
                 </div>
                 <form method="post" action="/dashboard" class="flex items-center gap-2">
@@ -1398,7 +1527,7 @@ docker compose --profile web --profile db-console up -d</div>
                   <input type="hidden" name="return_sub" value="worldsync">
                   <input type="hidden" name="action" value="update_world_sync_weather">
                   <input type="hidden" name="weather_enabled" value="<?= $wxEn ? '1' : '0' ?>">
-                  <select name="weather" style="max-width:200px"><?php foreach (['clear','rain','thunder'] as $w): ?><option value="<?= $w ?>"<?= ($worldSync['weather'] ?? 'clear') === $w ? ' selected' : '' ?>><?= ucfirst($w) ?></option><?php endforeach; ?></select>
+                  <select name="weather" class="max-w-200" aria-label="Synced weather"><?php foreach (['clear','rain','thunder'] as $w): ?><option value="<?= $w ?>"<?= ($worldSync['weather'] ?? 'clear') === $w ? ' selected' : '' ?>><?= ucfirst($w) ?></option><?php endforeach; ?></select>
                   <button class="btn btn-primary btn-sm" type="submit">Save Weather</button>
                 </form>
               </div>
@@ -1413,7 +1542,7 @@ docker compose --profile web --profile db-console up -d</div>
                     <input type="hidden" name="return_sub" value="worldsync">
                     <input type="hidden" name="action" value="toggle_world_sync_time">
                     <input type="hidden" name="enabled" value="<?= $tmEn ? '0' : '1' ?>">
-                    <button class="toggle-btn<?= $tmEn ? ' on' : '' ?>" type="submit" title="Toggle Time Sync"></button>
+                    <button class="toggle-btn<?= $tmEn ? ' on' : '' ?>" type="submit" title="Toggle Time Sync" aria-label="Toggle Time Sync" aria-pressed="<?= $tmEn ? 'true' : 'false' ?>"></button>
                   </form>
                 </div>
                 <form method="post" action="/dashboard" class="flex items-center gap-2">
@@ -1422,7 +1551,7 @@ docker compose --profile web --profile db-console up -d</div>
                   <input type="hidden" name="return_sub" value="worldsync">
                   <input type="hidden" name="action" value="update_world_sync_time">
                   <input type="hidden" name="time_enabled" value="<?= $tmEn ? '1' : '0' ?>">
-                  <input type="number" name="time_of_day" min="0" max="24000" value="<?= (int)($worldSync['timeOfDay'] ?? 1000) ?>" style="max-width:180px">
+                  <input type="number" name="time_of_day" min="0" max="24000" value="<?= (int)($worldSync['timeOfDay'] ?? 1000) ?>" class="max-w-200" aria-label="Time of day ticks">
                   <button class="btn btn-primary btn-sm" type="submit">Save Time</button>
                 </form>
                 <div class="flex gap-1 wrap mt-2">
@@ -1443,15 +1572,22 @@ docker compose --profile web --profile db-console up -d</div>
           <?php else: ?>
             <div class="card">
               <div class="card-header"><div class="card-title-wrap"><?= ico('server') ?><h2 class="card-title">Enrolled Servers (<?= count($enrolledServers) ?>)</h2></div></div>
+              <?php if (empty($enrolledServers)): ?>
+                <div class="state-panel state-panel--compact">
+                  <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                  <div class="state-panel__title">No Enrolled Servers Yet</div>
+                  <p class="state-panel__desc">Use <strong>Requests</strong> to create an A-to-S enrollment token or approve an incoming S-to-A request.</p>
+                  <a class="btn btn-sm btn-primary" href="/dashboard?tab=spi&sub=requests">Open Requests</a>
+                </div>
+              <?php else: ?>
               <div class="table-wrap">
                 <table class="fb-table">
                   <thead><tr><th>Server</th><th>Status</th><th>Provider / MC</th><th>Endpoint</th><th>Actions</th></tr></thead>
                   <tbody>
-                  <?php if (empty($enrolledServers)): ?><tr><td colspan="5" class="muted">No enrolled servers yet. Use <strong>Requests</strong> to create an A-to-S token or approve an S-to-A request.</td></tr><?php endif; ?>
                   <?php foreach ($enrolledServers as $srv): $online = ($srv['status'] ?? '') === 'online'; ?>
                     <tr>
                       <td>
-                        <div style="font-weight:650"><?= h($srv['serverName'] ?: $srv['serverId']) ?></div>
+                        <div class="strong"><?= h($srv['serverName'] ?: $srv['serverId']) ?></div>
                         <div class="flex items-center gap-1 mt-1">
                           <?php if (!empty($srv['isHomeServer'])): ?><span class="badge badge-home">HOME</span><?php endif; ?>
                           <span class="dim small mono"><?= h($srv['serverId']) ?></span>
@@ -1465,7 +1601,7 @@ docker compose --profile web --profile db-console up -d</div>
                           <?php if (empty($srv['isHomeServer'])): ?>
                             <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="action" value="spi_set_home"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm" title="Set as single Home Server">Home</button></form>
                           <?php endif; ?>
-                          <form method="post" action="/dashboard" data-confirm="Completely remove &amp; revoke <?= h($srv['serverId']) ?> from FutureBridge? This deletes the SPI, its portals, its server blocks, and triggers players on it to rejoin."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="action" value="spi_revoke"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm btn-danger" title="Remove &amp; revoke SPI completely">Revoke</button></form>
+                          <form method="post" action="/dashboard" data-confirm-title="Revoke <?= h($srv['serverId']) ?>?" data-confirm="Completely remove &amp; revoke <?= h($srv['serverId']) ?> from FutureBridge? This deletes the SPI, its portals, its server blocks, and triggers players on it to rejoin."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="spi"><input type="hidden" name="action" value="spi_revoke"><input type="hidden" name="server_id" value="<?= h($srv['serverId']) ?>"><button class="btn btn-sm btn-danger" title="Remove &amp; revoke SPI completely">Revoke</button></form>
                         </div>
                       </td>
                     </tr>
@@ -1473,6 +1609,7 @@ docker compose --profile web --profile db-console up -d</div>
                   </tbody>
                 </table>
               </div>
+              <?php endif; ?>
             </div>
           <?php endif; ?>
         </div>
@@ -1486,7 +1623,7 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="return_tab" value="spi">
                 <input type="hidden" name="action" value="toggle_home_join_only">
                 <input type="hidden" name="enabled" value="<?= ($settings['homeJoinOnly'] ?? true) !== false ? '0' : '1' ?>">
-                <button class="toggle-btn<?= ($settings['homeJoinOnly'] ?? true) !== false ? ' on' : '' ?>" type="submit"></button>
+                <button class="toggle-btn<?= ($settings['homeJoinOnly'] ?? true) !== false ? ' on' : '' ?>" type="submit" aria-label="Toggle Home-Only Direct Join Lock" aria-pressed="<?= ($settings['homeJoinOnly'] ?? true) !== false ? 'true' : 'false' ?>"></button>
               </form>
             </div>
             <p class="muted small mt-0">When ON, players whose last played server was the Home Server cannot manually join a non-home server (portals exempt). Enabling this automatically disables <strong>Last Session Join</strong>.</p>
@@ -1500,7 +1637,7 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="return_tab" value="spi">
                 <input type="hidden" name="action" value="toggle_last_session_join">
                 <input type="hidden" name="enabled" value="<?= !empty($settings['lastSessionJoin']) ? '0' : '1' ?>">
-                <button class="toggle-btn<?= !empty($settings['lastSessionJoin']) ? ' on' : '' ?>" type="submit"></button>
+                <button class="toggle-btn<?= !empty($settings['lastSessionJoin']) ? ' on' : '' ?>" type="submit" aria-label="Toggle Last Session Join" aria-pressed="<?= !empty($settings['lastSessionJoin']) ? 'true' : 'false' ?>"></button>
               </form>
             </div>
             <p class="muted small mt-0">When ON, joining any server automatically sends the player back to the last server &amp; position they played on (skipped if already joining that same server or arriving via portal). Enabling this automatically disables <strong>Home-Only Direct Join Lock</strong>.</p>
@@ -1514,7 +1651,7 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="return_tab" value="spi">
                 <input type="hidden" name="action" value="toggle_force_newcomers_home">
                 <input type="hidden" name="enabled" value="<?= ($settings['forceNewcomersHome'] ?? true) !== false ? '0' : '1' ?>">
-                <button class="toggle-btn<?= ($settings['forceNewcomersHome'] ?? true) !== false ? ' on' : '' ?>" type="submit"></button>
+                <button class="toggle-btn<?= ($settings['forceNewcomersHome'] ?? true) !== false ? ' on' : '' ?>" type="submit" aria-label="Toggle Force Newcomers to Home" aria-pressed="<?= ($settings['forceNewcomersHome'] ?? true) !== false ? 'true' : 'false' ?>"></button>
               </form>
             </div>
             <p class="muted small mt-0">Default <strong>ON</strong>. Unrecognized players (those without a PPI yet) are forced to join the Home Server when trying to enter any other registered server.</p>
@@ -1574,10 +1711,16 @@ docker compose --profile web --profile db-console up -d</div>
 
           <div class="card">
             <div class="card-header"><h2 class="card-title">Connection Pairs (Network Flow)</h2></div>
+            <?php if (empty($pairs)): ?>
+              <div class="state-panel state-panel--compact">
+                <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                <div class="state-panel__title">No Portal Pairs Yet</div>
+                <p class="state-panel__desc">Ignite linked quartz portals in-game to establish server-to-server connection pairs.</p>
+              </div>
+            <?php else: ?>
             <div class="table-wrap"><table class="fb-table">
               <thead><tr><th>Pair</th><th>Portals</th><th>Color</th><th>Flow Status</th><th>Actions</th></tr></thead>
               <tbody>
-              <?php if (empty($pairs)): ?><tr><td colspan="5" class="muted">No portal pairs yet.</td></tr><?php endif; ?>
               <?php foreach ($pairs as $pair): $blocked = !empty($pair['flowBlocked']); ?>
                 <tr>
                   <td class="mono small"><?= h($pair['patternKey']) ?></td>
@@ -1587,17 +1730,25 @@ docker compose --profile web --profile db-console up -d</div>
                   <td>
                     <div class="flex gap-1">
                       <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_pair_block"><input type="hidden" name="pattern_key" value="<?= h($pair['patternKey']) ?>"><input type="hidden" name="enabled" value="<?= $blocked ? '0' : '1' ?>"><button class="btn btn-sm" type="submit"><?= $blocked ? 'Allow Flow' : 'Block Flow' ?></button></form>
-                      <form method="post" action="/dashboard" data-confirm="Revoke this portal pair?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="revoke_pair"><input type="hidden" name="pattern_key" value="<?= h($pair['patternKey']) ?>"><button class="btn btn-sm btn-danger" type="submit">Revoke Pair</button></form>
+                      <form method="post" action="/dashboard" data-confirm-title="Revoke Portal Pair?" data-confirm="Revoke this portal pair?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="revoke_pair"><input type="hidden" name="pattern_key" value="<?= h($pair['patternKey']) ?>"><button class="btn btn-sm btn-danger" type="submit">Revoke Pair</button></form>
                     </div>
                   </td>
                 </tr>
               <?php endforeach; ?>
               </tbody>
             </table></div>
+            <?php endif; ?>
           </div>
 
           <div class="card">
             <div class="card-header"><h2 class="card-title">Registered Portals (<?= count($allPortals) ?>)</h2></div>
+            <?php if (empty($allPortals)): ?>
+              <div class="state-panel state-panel--compact">
+                <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                <div class="state-panel__title">No Registered Portals</div>
+                <p class="state-panel__desc">Portals ignited by operators in-game will be tracked and manageable here.</p>
+              </div>
+            <?php else: ?>
             <div class="table-wrap"><table class="fb-table">
               <thead><tr><th>Server → Target</th><th>Coords / Axis</th><th>State</th><th>Actions</th></tr></thead>
               <tbody>
@@ -1609,24 +1760,25 @@ docker compose --profile web --profile db-console up -d</div>
                   <td>
                     <div class="flex gap-1">
                       <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="toggle_active"><input type="hidden" name="portal_id" value="<?= h($pt['portalId']) ?>"><button class="btn btn-sm" type="submit"><?= !empty($pt['active']) ? 'Disable' : 'Enable' ?></button></form>
-                      <form method="post" action="/dashboard" data-confirm="Delete this portal entry?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="delete"><input type="hidden" name="portal_id" value="<?= h($pt['portalId']) ?>"><button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
+                      <form method="post" action="/dashboard" data-confirm-title="Delete Portal?" data-confirm="Delete this portal entry?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="portal_action"><input type="hidden" name="portal_op" value="delete"><input type="hidden" name="portal_id" value="<?= h($pt['portalId']) ?>"><button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
                     </div>
                   </td>
                 </tr>
               <?php endforeach; ?>
               </tbody>
             </table></div>
+            <?php endif; ?>
           </div>
         </div>
 
         <div class="card">
           <div class="card-header"><h2 class="card-title">Portal Summary</h2></div>
           <div class="policy-row"><span class="muted">Total Portals</span><strong><?= count($allPortals) ?></strong></div>
-          <div class="policy-row"><span class="muted">Active</span><strong style="color:#4ade80">● <?= $activePortalCnt ?></strong></div>
+          <div class="policy-row"><span class="muted">Active</span><strong class="text-ok">● <?= $activePortalCnt ?></strong></div>
           <div class="policy-row"><span class="muted">Disabled</span><strong><?= count($allPortals) - $activePortalCnt ?></strong></div>
           <div class="policy-row"><span class="muted">Connection Pairs</span><strong><?= count($pairs) ?></strong></div>
-          <div class="policy-row"><span class="muted">Network Status</span><strong style="color:<?= $pEnabled ? '#4ade80' : '#fca5a5' ?>">● <?= $pEnabled ? 'Enabled' : 'Paused' ?></strong></div>
-          <p class="dim small mt-2">Portals are ignited in-game by operators using Flint &amp; Steel on a 4×5 quartz frame.</p>
+          <div class="policy-row"><span class="muted">Network Status</span><strong class="<?= $pEnabled ? 'text-ok' : 'text-danger' ?>">● <?= $pEnabled ? 'Enabled' : 'Paused' ?></strong></div>
+          <p class="dim small mt-2 mb-0">Portals are ignited in-game by operators using Flint &amp; Steel on a 4×5 quartz frame.</p>
         </div>
       </div>
 
@@ -1652,7 +1804,7 @@ docker compose --profile web --profile db-console up -d</div>
             <div class="field"><label>Target Server (for Local)</label><select name="target_server_id"><option value="">Select a server...</option><?php foreach ($servers as $srv): ?><option value="<?= h($srv['serverId']) ?>"><?= h($srv['serverName'] ?: $srv['serverId']) ?></option><?php endforeach; ?></select></div>
             <div class="field"><label>Target Player (for Private)</label><input type="text" name="target_player" placeholder="FB Username or UUID..."></div>
             <div class="field"><label>Prefix (optional)</label><input id="fb-msg-title" type="text" name="title" placeholder="Maintenance"></div>
-            <div class="field"><label>Message</label><textarea id="fb-msg-body" name="message" required maxlength="280" placeholder="Type your message..."></textarea><div class="dim small" style="text-align:right" id="fb-msg-count">0 / 280</div></div>
+            <div class="field"><label for="fb-msg-body">Message</label><textarea id="fb-msg-body" name="message" required maxlength="280" placeholder="Type your message..."></textarea><div class="dim small text-right" id="fb-msg-count">0 / 280</div></div>
             <button class="btn btn-primary w-full" type="submit"><?= ico('send') ?> Send Message</button>
           </form>
         </div>
@@ -1661,7 +1813,11 @@ docker compose --profile web --profile db-console up -d</div>
           <div class="card">
             <div class="card-header"><h2 class="card-title">Recent Messages</h2></div>
             <?php if (empty($messagesHistory)): ?>
-              <div class="muted small">No messages sent from the dashboard yet.</div>
+              <div class="state-panel state-panel--compact">
+                <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                <div class="state-panel__title">No Messages Sent Yet</div>
+                <p class="state-panel__desc">Broadcasts and targeted server or player messages sent from the dashboard will appear here.</p>
+              </div>
             <?php else: foreach (array_slice($messagesHistory, 0, 8) as $m): ?>
               <div class="activity-row">
                 <div><strong><?= h($m['title'] ?: ucfirst((string)($m['scope'] ?? 'global'))) ?></strong><div class="muted small"><?= h($m['message']) ?></div></div>
@@ -1672,10 +1828,10 @@ docker compose --profile web --profile db-console up -d</div>
 
           <div class="card">
             <div class="card-header"><h2 class="card-title">Message Templates</h2></div>
-            <div class="stack" style="gap:8px">
-              <div class="template-item"><div><strong>Maintenance</strong><div class="dim small">Notify about scheduled maintenance or updates.</div></div><button type="button" class="btn btn-sm" data-template-title="Maintenance" data-template-body="Scheduled maintenance will begin shortly. Your items are safely synced.">▷</button></div>
-              <div class="template-item"><div><strong>Announcement</strong><div class="dim small">General community information.</div></div><button type="button" class="btn btn-sm" data-template-title="Announcement" data-template-body="Hello everyone! We have deployed a new FutureBridge update.">▷</button></div>
-              <div class="template-item"><div><strong>Welcome</strong><div class="dim small">Welcome message for players.</div></div><button type="button" class="btn btn-sm" data-template-title="Welcome" data-template-body="Welcome to the FutureBridge network! Use /pen to manage your Profile &amp; Cloud.">▷</button></div>
+            <div class="stack-sm">
+              <div class="template-item"><div><strong>Maintenance</strong><div class="dim small">Notify about scheduled maintenance or updates.</div></div><button type="button" class="btn btn-sm" data-template-title="Maintenance" data-template-body="Scheduled maintenance will begin shortly. Your items are safely synced." aria-label="Use Maintenance template">▷</button></div>
+              <div class="template-item"><div><strong>Announcement</strong><div class="dim small">General community information.</div></div><button type="button" class="btn btn-sm" data-template-title="Announcement" data-template-body="Hello everyone! We have deployed a new FutureBridge update." aria-label="Use Announcement template">▷</button></div>
+              <div class="template-item"><div><strong>Welcome</strong><div class="dim small">Welcome message for players.</div></div><button type="button" class="btn btn-sm" data-template-title="Welcome" data-template-body="Welcome to the FutureBridge network! Use /pen to manage your Profile &amp; Cloud." aria-label="Use Welcome template">▷</button></div>
             </div>
           </div>
         </div>
@@ -1695,10 +1851,16 @@ docker compose --profile web --profile db-console up -d</div>
       <div class="grid-main-side">
         <div class="card">
           <div class="card-header"><div><h2 class="card-title">Opted-In Player Profiles</h2><p class="card-desc">Players who have accepted Operator Management in My Profile.</p></div></div>
+          <?php if (empty($ppiList)): ?>
+            <div class="state-panel state-panel--compact">
+              <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+              <div class="state-panel__title">No Opted-In Player Profiles</div>
+              <p class="state-panel__desc">Players who opt into Operator Management in My Profile will appear here with opaque PPI IDs.</p>
+            </div>
+          <?php else: ?>
           <div class="table-wrap"><table class="fb-table">
             <thead><tr><th>Player</th><th>Status</th><th>Frozen</th><th>Actions</th></tr></thead>
             <tbody>
-            <?php if (empty($ppiList)): ?><tr><td colspan="4" class="muted">No opted-in player profiles found.</td></tr><?php endif; ?>
             <?php foreach ($ppiList as $p): $sel = $selectedPpi && $selectedPpi['playerId'] === $p['playerId']; ?>
               <tr class="<?= $sel ? 'selected' : '' ?>">
                 <td><a href="/dashboard?tab=ppi&player_id=<?= h($p['playerId']) ?>"><strong><?= h($p['fbUsername'] ?: 'Unassigned') ?></strong></a><div class="dim mono small"><?= h(substr($p['playerId'],0,13)) ?>…</div></td>
@@ -1709,18 +1871,23 @@ docker compose --profile web --profile db-console up -d</div>
             <?php endforeach; ?>
             </tbody>
           </table></div>
+          <?php endif; ?>
         </div>
 
         <div class="card">
           <div class="card-header"><h2 class="card-title">Player Profile</h2></div>
           <?php if (!$selectedPpi): ?>
-            <p class="muted small">Select a player to view details and manage their profile.</p>
+            <div class="state-panel state-panel--compact">
+              <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+              <div class="state-panel__title">No Player Selected</div>
+              <p class="state-panel__desc">Select a player from the list to view details and manage their profile.</p>
+            </div>
           <?php else: $pid = $selectedPpi['playerId']; ?>
             <div class="policy-row"><span class="muted">FB Username</span><strong><?= h($selectedPpi['fbUsername'] ?: '—') ?></strong></div>
             <div class="policy-row"><span class="muted">PPI ID</span><span class="mono small"><?= h(substr($pid,0,18)) ?>…</span></div>
             <div class="policy-row"><span class="muted">Status</span><span class="badge badge-green"><?= h($selectedPpi['status'] ?? 'active') ?></span></div>
             <div class="policy-row"><span class="muted">Frozen</span><strong><?= !empty($selectedPpi['frozen']) ? 'Yes (Visitor Mode)' : 'No' ?></strong></div>
-            <div class="stack mt-2" style="gap:8px">
+            <div class="stack-sm mt-2">
               <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="toggle_freeze"><button class="btn w-full" type="submit"><?= ico('snow') ?> <?= !empty($selectedPpi['frozen']) ? 'Unfreeze Profile' : 'Freeze Profile (Visitor Mode)' ?></button></form>
               <form method="post" action="/dashboard" class="flex gap-1">
                 <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
@@ -1729,24 +1896,24 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="action" value="ppi_action">
                 <input type="hidden" name="player_id" value="<?= h($pid) ?>">
                 <input type="hidden" name="ppi_op" value="kick">
-                <input type="text" name="reason" placeholder="Kick reason (optional)">
+                <input type="text" name="reason" placeholder="Kick reason (optional)" aria-label="Kick reason">
                 <button class="btn btn-sm" type="submit">Kick</button>
               </form>
-              <form method="post" action="/dashboard" class="stack" style="gap:6px;padding:10px;background:var(--bg-input);border:1px solid var(--border);border-radius:10px">
+              <form method="post" action="/dashboard" class="card-recessed stack-xs">
                 <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                 <input type="hidden" name="return_tab" value="ppi">
                 <input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>">
                 <input type="hidden" name="action" value="ppi_action">
                 <input type="hidden" name="player_id" value="<?= h($pid) ?>">
                 <input type="hidden" name="ppi_op" value="block_server">
-                <div class="small muted" style="font-weight:600">Block from Server (Ban)</div>
-                <select name="server_id" required>
+                <div class="small muted strong">Block from Server (Ban)</div>
+                <select name="server_id" required aria-label="Target server to block">
                   <?php foreach ($servers as $srv): ?><option value="<?= h($srv['serverId']) ?>"><?= h($srv['serverName'] ?: $srv['serverId']) ?></option><?php endforeach; ?>
                 </select>
-                <input type="text" name="reason" placeholder="Reason (optional)">
+                <input type="text" name="reason" placeholder="Reason (optional)" aria-label="Block reason">
                 <button class="btn btn-danger btn-sm" type="submit">Block on Selected Server</button>
               </form>
-              <form method="post" action="/dashboard" data-confirm="FULL BLOCK this player from ALL registered servers?">
+              <form method="post" action="/dashboard" data-confirm-title="Full Block Player?" data-confirm="FULL BLOCK this player from ALL registered servers?">
                 <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                 <input type="hidden" name="return_tab" value="ppi">
                 <input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>">
@@ -1756,8 +1923,8 @@ docker compose --profile web --profile db-console up -d</div>
                 <button class="btn btn-danger w-full" type="submit">Full Block (All Servers)</button>
               </form>
               <?php if (!empty($selectedPpi['blocks'])): ?>
-                <div class="stack" style="gap:5px;padding:10px;background:var(--danger-bg);border:1px solid var(--danger-border);border-radius:10px">
-                  <div class="small" style="font-weight:600;color:#fca5a5">Active Blocks</div>
+                <div class="card-danger stack-xs">
+                  <div class="small strong text-danger">Active Blocks</div>
                   <?php foreach ($selectedPpi['blocks'] as $blk): ?>
                     <div class="flex justify-between items-center gap-1">
                       <span class="small"><?= ($blk['serverId']??'')==='*' ? 'ALL SERVERS' : h($blk['serverId']) ?></span>
@@ -1767,9 +1934,9 @@ docker compose --profile web --profile db-console up -d</div>
                 </div>
               <?php endif; ?>
               <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_export"><button class="btn w-full" type="submit">Delete Privacy Export</button></form>
-              <form method="post" action="/dashboard" data-confirm="Refactor this player's PPI ID? They will need to rejoin."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="refactor_id"><button class="btn w-full" type="submit"><?= ico('refresh') ?> Refactor ID</button></form>
-              <form method="post" action="/dashboard" data-confirm="Queue 24h deletion grace period for this profile?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_grace"><button class="btn btn-danger w-full" type="submit">Request 24h Deletion</button></form>
-              <form method="post" action="/dashboard" data-confirm="IMMEDIATELY DELETE this player's PPI, PCD, and data? This cannot be undone!"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_now"><button class="btn btn-danger w-full" type="submit"><?= ico('trash') ?> Immediate Deletion</button></form>
+              <form method="post" action="/dashboard" data-confirm-title="Refactor PPI ID?" data-confirm="Refactor this player's PPI ID? They will need to rejoin."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="refactor_id"><button class="btn w-full" type="submit"><?= ico('refresh') ?> Refactor ID</button></form>
+              <form method="post" action="/dashboard" data-confirm-title="Request 24h Deletion?" data-confirm="Queue 24h deletion grace period for this profile?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_grace"><button class="btn btn-danger w-full" type="submit">Request 24h Deletion</button></form>
+              <form method="post" action="/dashboard" data-confirm-title="Immediate Deletion?" data-confirm="IMMEDIATELY DELETE this player's PPI, PCD, and data? This cannot be undone!"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="ppi"><input type="hidden" name="return_query" value="&player_id=<?= h($pid) ?>"><input type="hidden" name="action" value="ppi_action"><input type="hidden" name="player_id" value="<?= h($pid) ?>"><input type="hidden" name="ppi_op" value="delete_now"><button class="btn btn-danger w-full" type="submit"><?= ico('trash') ?> Immediate Deletion</button></form>
             </div>
           <?php endif; ?>
         </div>
@@ -1802,12 +1969,12 @@ docker compose --profile web --profile db-console up -d</div>
         <div class="stack">
           <?php if ($sub === 'import'): ?>
             <div class="card">
-              <div class="card-header">
+              <div class="card-header wrap">
                 <h2 class="card-title">Select Cloud for Entries Import / Export</h2>
                 <form method="get" action="/dashboard" class="flex gap-1 items-center">
                   <input type="hidden" name="tab" value="pcd">
                   <input type="hidden" name="sub" value="import">
-                  <select name="pcd_id" style="min-width:220px">
+                  <select name="pcd_id" class="min-w-200" aria-label="Select PCD">
                     <?php foreach ($pcdList as $opt): ?>
                       <option value="<?= h($opt['pcdId']) ?>"<?= $selectedPcd && $selectedPcd['pcdId'] === $opt['pcdId'] ? ' selected' : '' ?>><?= h($opt['pcdName']) ?> (<?= h($opt['ownerFbUsername'] ?: 'Unowned') ?>)</option>
                     <?php endforeach; ?>
@@ -1824,10 +1991,10 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="return_sub" value="import">
                 <input type="hidden" name="return_query" value="<?= $pcdQ ?>">
                 <input type="hidden" name="action" value="pcd_import">
-                <div class="field"><label>Load .json file</label><input type="file" accept=".json,application/json" data-json-file-target="pcd-import-json"></div>
-                <div class="field"><label>Or paste PCD JSON payload</label><textarea id="pcd-import-json" name="json_payload" class="code-editor" required placeholder='{"format":"futurebridge-pcd-v1","pcd":{"pcdName":"ImportedVault"},"entries":[]}'></textarea></div>
-                <div class="field"><label>Target PCD ID (optional — blank creates new unowned PCD)</label><input type="text" name="target_pcd_id" placeholder="Leave blank for new unowned PCD"></div>
-                <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="replace_entries" style="width:auto"> Replace existing entries if importing into an existing PCD</label>
+                <div class="field"><label for="pcd-import-file">Load .json file</label><input id="pcd-import-file" type="file" accept=".json,application/json" data-json-file-target="pcd-import-json"></div>
+                <div class="field"><label for="pcd-import-json">Or paste PCD JSON payload</label><textarea id="pcd-import-json" name="json_payload" class="code-editor" required placeholder='{"format":"futurebridge-pcd-v1","pcd":{"pcdName":"ImportedVault"},"entries":[]}'></textarea></div>
+                <div class="field"><label for="pcd-import-target">Target PCD ID (optional — blank creates new unowned PCD)</label><input id="pcd-import-target" type="text" name="target_pcd_id" placeholder="Leave blank for new unowned PCD"></div>
+                <label class="inline-check"><input type="checkbox" name="replace_entries"><span>Replace existing entries if importing into an existing PCD</span></label>
                 <button class="btn btn-primary" type="submit"><?= ico('upload') ?> Validate &amp; Import PCD</button>
               </form>
             </div>
@@ -1841,9 +2008,9 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="return_query" value="<?= $pcdQ ?>">
                 <input type="hidden" name="action" value="pcd_entries_import">
                 <input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>">
-                <div class="field"><label>Load entries .json file</label><input type="file" accept=".json,application/json" data-json-file-target="entries-import-json"></div>
-                <div class="field"><label>Entries JSON payload</label><textarea id="entries-import-json" name="json_payload" class="code-editor" style="min-height:180px" required placeholder='{"entries":[{"kind":"inventory","record":{"typeId":"minecraft:diamond","amount":4,"slot":0}}]}'></textarea></div>
-                <label class="flex items-center gap-2 mb-2"><input type="checkbox" name="replace_existing" style="width:auto"> Replace existing entries</label>
+                <div class="field"><label for="entries-import-file">Load entries .json file</label><input id="entries-import-file" type="file" accept=".json,application/json" data-json-file-target="entries-import-json"></div>
+                <div class="field"><label for="entries-import-json">Entries JSON payload</label><textarea id="entries-import-json" name="json_payload" class="code-editor code-editor--sm" required placeholder='{"entries":[{"kind":"inventory","record":{"typeId":"minecraft:diamond","amount":4,"slot":0}}]}'></textarea></div>
+                <label class="inline-check"><input type="checkbox" name="replace_existing"><span>Replace existing entries</span></label>
                 <button class="btn btn-primary" type="submit"><?= ico('upload') ?> Validate &amp; Import Entries</button>
               </form>
             </div>
@@ -1855,7 +2022,7 @@ docker compose --profile web --profile db-console up -d</div>
                 <form method="get" action="/dashboard" class="flex gap-1 items-center">
                   <input type="hidden" name="tab" value="pcd">
                   <input type="hidden" name="sub" value="raw">
-                  <select name="pcd_id" style="min-width:200px">
+                  <select name="pcd_id" class="min-w-200" aria-label="Select PCD to edit">
                     <?php foreach ($pcdList as $opt): ?>
                       <option value="<?= h($opt['pcdId']) ?>"<?= $selectedPcd['pcdId'] === $opt['pcdId'] ? ' selected' : '' ?>><?= h($opt['pcdName']) ?></option>
                     <?php endforeach; ?>
@@ -1866,14 +2033,14 @@ docker compose --profile web --profile db-console up -d</div>
               <?php if ($selectedPcdRaw && empty($selectedPcdRaw['integrity']['healthy'])): ?>
                 <div class="flash flash-err">Issues: <?= h(implode(' | ', $selectedPcdRaw['integrity']['issues'] ?? [])) ?></div>
               <?php endif; ?>
-              <form method="post" action="/dashboard" data-confirm="Overwrite this PCD with edited JSON?">
+              <form method="post" action="/dashboard" data-confirm-title="Overwrite Raw PCD JSON?" data-confirm="Overwrite this PCD with edited JSON?">
                 <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                 <input type="hidden" name="return_tab" value="pcd">
                 <input type="hidden" name="return_sub" value="raw">
                 <input type="hidden" name="return_query" value="<?= $pcdQ ?>">
                 <input type="hidden" name="action" value="pcd_raw_save">
                 <input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>">
-                <textarea name="raw_json" class="code-editor" style="min-height:380px"><?= h(json_encode(['pcd'=>$selectedPcdRaw['pcd']??[],'entries'=>$selectedPcdRaw['entries']??[]], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)) ?></textarea>
+                <textarea name="raw_json" class="code-editor code-editor--lg" aria-label="Raw PCD JSON"><?= h(json_encode(['pcd'=>$selectedPcdRaw['pcd']??[],'entries'=>$selectedPcdRaw['entries']??[]], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)) ?></textarea>
                 <div class="flex gap-1 mt-2">
                   <button class="btn btn-primary" type="submit">Validate &amp; Save Raw JSON</button>
                   <a class="btn" href="/dashboard?tab=pcd&sub=clouds<?= $pcdQ ?>">Back to Clouds</a>
@@ -1882,20 +2049,26 @@ docker compose --profile web --profile db-console up -d</div>
             </div>
           <?php else: ?>
             <div class="card">
-              <div class="card-header">
+              <div class="card-header wrap">
                 <div><h2 class="card-title">Opted-In Player Clouds (PCD)</h2><p class="card-desc">Clouds whose owners enabled Operator Management (plus unowned empty PCDs).</p></div>
                 <form method="post" action="/dashboard" class="flex gap-1">
                   <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                   <input type="hidden" name="return_tab" value="pcd">
                   <input type="hidden" name="action" value="pcd_create_empty">
-                  <input type="text" name="pcd_name" placeholder="Name (optional)" style="width:140px">
+                  <input type="text" name="pcd_name" placeholder="Name (optional)" class="w-140" aria-label="New PCD name">
                   <button class="btn btn-primary btn-sm" type="submit"><?= ico('plus') ?> Create PCD</button>
                 </form>
               </div>
+              <?php if (empty($pcdList)): ?>
+                <div class="state-panel state-panel--compact">
+                  <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                  <div class="state-panel__title">No Player Clouds Found</div>
+                  <p class="state-panel__desc">Create an empty PCD above or wait for players to opt into Operator Management.</p>
+                </div>
+              <?php else: ?>
               <div class="table-wrap"><table class="fb-table">
                 <thead><tr><th>Cloud Name</th><th>Owner (PPI)</th><th>Entries</th><th>Status</th><th>Integrity</th><th>Action</th></tr></thead>
                 <tbody>
-                <?php if (empty($pcdList)): ?><tr><td colspan="6" class="muted">No PCDs found.</td></tr><?php endif; ?>
                 <?php foreach ($pcdList as $c): $sel = $selectedPcd && $selectedPcd['pcdId'] === $c['pcdId']; ?>
                   <tr class="<?= $sel ? 'selected' : '' ?>">
                     <td><strong><?= h($c['pcdName']) ?></strong></td>
@@ -1908,20 +2081,21 @@ docker compose --profile web --profile db-console up -d</div>
                 <?php endforeach; ?>
                 </tbody>
               </table></div>
+              <?php endif; ?>
             </div>
             <?php if ($selectedPcdDetail && !empty($selectedPcdDetail['entries'])): ?>
               <div class="card">
                 <div class="card-header"><h2 class="card-title">Chest Entries — <?= h($selectedPcd['pcdName'] ?? '') ?> (<?= count($selectedPcdDetail['entries']) ?>)</h2></div>
-                <div class="grid-2" style="gap:8px">
+                <div class="grid-2 gap-1">
                   <?php foreach (array_slice($selectedPcdDetail['entries'], 0, 24) as $ent):
                     $src = mc_icon_src((string)($ent['typeId'] ?? ''), $iconMap);
                   ?>
                     <div class="entry-chip">
                       <div class="flex items-center gap-2">
                         <?php if ($src): ?><img class="mc-icon" src="<?= h($src) ?>" alt=""><?php endif; ?>
-                        <div><div style="font-weight:600;font-size:12.5px"><?= h($ent['nameTag'] ?: preg_replace('/^minecraft:/', '', (string)$ent['typeId'])) ?> ×<?= (int)$ent['amount'] ?></div><div class="dim small"><?= h($ent['kind']) ?> · <?= h($ent['sourceServer']) ?></div></div>
+                        <div><div class="strong small"><?= h($ent['nameTag'] ?: preg_replace('/^minecraft:/', '', (string)$ent['typeId'])) ?> ×<?= (int)$ent['amount'] ?></div><div class="dim small"><?= h($ent['kind']) ?> · <?= h($ent['sourceServer']) ?></div></div>
                       </div>
-                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="remove_entry"><input type="hidden" name="entry_id" value="<?= h($ent['entryId']) ?>"><button class="btn btn-sm btn-danger" type="submit">×</button></form>
+                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="remove_entry"><input type="hidden" name="entry_id" value="<?= h($ent['entryId']) ?>"><button class="btn btn-sm btn-danger" type="submit" aria-label="Remove entry">×</button></form>
                     </div>
                   <?php endforeach; ?>
                 </div>
@@ -1953,15 +2127,15 @@ docker compose --profile web --profile db-console up -d</div>
 
             <div class="card">
               <div class="card-header"><h2 class="card-title">Cloud Maintenance</h2></div>
-              <div class="stack" style="gap:8px">
+              <div class="stack-sm">
                 <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="toggle_freeze"><button class="btn w-full" type="submit"><?= ico('snow') ?> <?= !empty($selectedPcd['frozen']) ? 'Unfreeze PCD' : 'Freeze PCD (Visitor Mode)' ?></button></form>
-                <form method="post" action="/dashboard" data-confirm="Clear the 4-digit PIN on this PCD? The player will need to set a new PIN in My Cloud."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn w-full" type="submit"><?= ico('key') ?> Reset PIN</button></form>
+                <form method="post" action="/dashboard" data-confirm-title="Reset PCD PIN?" data-confirm="Clear the 4-digit PIN on this PCD? The player will need to set a new PIN in My Cloud."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="reset_pin"><button class="btn w-full" type="submit"><?= ico('key') ?> Reset PIN</button></form>
                 <?php if (($selectedPcd['status'] ?? '') === 'unowned_pending_delete'): ?>
                   <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="cancel_delete"><button class="btn btn-primary w-full" type="submit">Cancel Scheduled Deletion</button></form>
                 <?php else: ?>
-                  <form method="post" action="/dashboard" data-confirm="Schedule this PCD for deletion in 24 hours (grace period)?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="delete_grace"><button class="btn btn-danger w-full" type="submit">Request 24h Grace Deletion</button></form>
+                  <form method="post" action="/dashboard" data-confirm-title="Schedule 24h Deletion?" data-confirm="Schedule this PCD for deletion in 24 hours (grace period)?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="delete_grace"><button class="btn btn-danger w-full" type="submit">Request 24h Grace Deletion</button></form>
                 <?php endif; ?>
-                <form method="post" action="/dashboard" data-confirm="IMMEDIATELY DELETE this PCD and all its entries?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="delete_now"><button class="btn btn-danger w-full" type="submit"><?= ico('trash') ?> Immediate Deletion</button></form>
+                <form method="post" action="/dashboard" data-confirm-title="Immediate PCD Deletion?" data-confirm="IMMEDIATELY DELETE this PCD and all its entries?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="pcd_op" value="delete_now"><button class="btn btn-danger w-full" type="submit"><?= ico('trash') ?> Immediate Deletion</button></form>
               </div>
             </div>
 
@@ -1971,31 +2145,31 @@ docker compose --profile web --profile db-console up -d</div>
                 <h2 class="card-title">PCD Members (<?= count($pcdMembers) ?>)</h2>
                 <span class="badge <?= !empty($selectedPcd['sharingEnabled']) ? 'badge-green' : 'badge-gray' ?>"><?= !empty($selectedPcd['sharingEnabled']) ? 'Sharing ON' : 'Sharing OFF' ?></span>
               </div>
-              <div class="stack" style="gap:6px">
+              <div class="stack-xs">
                 <?php if (empty($pcdMembers)): ?>
                   <p class="muted small m-0">No owner or active members assigned.</p>
                 <?php else: foreach ($pcdMembers as $mem): $isOwner = ($mem['role'] ?? '') === 'owner'; ?>
                   <div class="entry-chip">
                     <div>
-                      <div style="font-weight:600;font-size:12.5px"><?= h($mem['fbUsername'] ?: 'Unnamed') ?> <span class="badge <?= $isOwner ? 'badge-home' : 'badge-gray' ?>"><?= $isOwner ? 'Owner' : 'Member' ?></span></div>
+                      <div class="strong small"><?= h($mem['fbUsername'] ?: 'Unnamed') ?> <span class="badge <?= $isOwner ? 'badge-home' : 'badge-gray' ?>"><?= $isOwner ? 'Owner' : 'Member' ?></span></div>
                       <div class="dim small mono"><?= h(substr((string)($mem['playerId'] ?? ''), 0, 12)) ?>…</div>
                     </div>
                     <?php if (!$isOwner && !empty($mem['playerId'])): ?>
                       <div class="flex gap-1">
-                        <form method="post" action="/dashboard" data-confirm="Transfer ownership to <?= h($mem['fbUsername'] ?: 'this member') ?>? The current owner will get a new empty PCD."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="target_player_id" value="<?= h($mem['playerId']) ?>"><input type="hidden" name="pcd_op" value="transfer_ownership"><button class="btn btn-sm" type="submit" title="Transfer ownership">Make Owner</button></form>
-                        <form method="post" action="/dashboard" data-confirm="Kick <?= h($mem['fbUsername'] ?: 'this member') ?> from this PCD?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="target_player_id" value="<?= h($mem['playerId']) ?>"><input type="hidden" name="pcd_op" value="kick_member"><button class="btn btn-sm btn-danger" type="submit" title="Kick member">Kick</button></form>
+                        <form method="post" action="/dashboard" data-confirm-title="Transfer PCD Ownership?" data-confirm="Transfer ownership to <?= h($mem['fbUsername'] ?: 'this member') ?>? The current owner will get a new empty PCD."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="target_player_id" value="<?= h($mem['playerId']) ?>"><input type="hidden" name="pcd_op" value="transfer_ownership"><button class="btn btn-sm" type="submit" title="Transfer ownership">Make Owner</button></form>
+                        <form method="post" action="/dashboard" data-confirm-title="Kick PCD Member?" data-confirm="Kick <?= h($mem['fbUsername'] ?: 'this member') ?> from this PCD?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="target_player_id" value="<?= h($mem['playerId']) ?>"><input type="hidden" name="pcd_op" value="kick_member"><button class="btn btn-sm btn-danger" type="submit" title="Kick member">Kick</button></form>
                       </div>
                     <?php endif; ?>
                   </div>
                 <?php endforeach; endif; ?>
-                <form method="post" action="/dashboard" class="flex gap-1 mt-1" data-confirm="Add this player to the PCD? Their own Cloud will become dormant.">
+                <form method="post" action="/dashboard" class="flex gap-1 mt-1" data-confirm-title="Add PCD Member?" data-confirm="Add this player to the PCD? Their own Cloud will become dormant.">
                   <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                   <input type="hidden" name="return_tab" value="pcd">
                   <input type="hidden" name="return_query" value="<?= $pcdQ ?>">
                   <input type="hidden" name="action" value="pcd_action">
                   <input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>">
                   <input type="hidden" name="pcd_op" value="add_member">
-                  <input type="text" name="target_player_id" placeholder="Player ID (UUID) to add" required>
+                  <input type="text" name="target_player_id" placeholder="Player ID (UUID) to add" required aria-label="Player ID to add">
                   <button class="btn btn-primary btn-sm" type="submit">Add</button>
                 </form>
               </div>
@@ -2003,32 +2177,36 @@ docker compose --profile web --profile db-console up -d</div>
 
             <div class="card">
               <div class="card-header"><h2 class="card-title">PCD Blocklist (<?= count($pcdBlocked) ?>)</h2></div>
-              <div class="stack" style="gap:6px">
+              <div class="stack-xs">
                 <?php if (empty($pcdBlocked)): ?>
                   <p class="muted small m-0">No blocked players on this PCD.</p>
                 <?php else: foreach ($pcdBlocked as $blk): ?>
                   <div class="entry-chip">
                     <div>
-                      <div style="font-weight:600;font-size:12.5px"><?= h($blk['fbUsername'] ?: 'Unnamed') ?></div>
+                      <div class="strong small"><?= h($blk['fbUsername'] ?: 'Unnamed') ?></div>
                       <div class="dim small mono"><?= h(substr((string)($blk['playerId'] ?? ''), 0, 12)) ?>…</div>
                     </div>
                     <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="pcd"><input type="hidden" name="return_query" value="<?= $pcdQ ?>"><input type="hidden" name="action" value="pcd_action"><input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>"><input type="hidden" name="target_player_id" value="<?= h($blk['playerId']) ?>"><input type="hidden" name="pcd_op" value="unblock_player"><button class="btn btn-sm" type="submit">Unblock</button></form>
                   </div>
                 <?php endforeach; endif; ?>
-                <form method="post" action="/dashboard" class="flex gap-1 mt-1" data-confirm="Block this player from joining this PCD?">
+                <form method="post" action="/dashboard" class="flex gap-1 mt-1" data-confirm-title="Block Player from PCD?" data-confirm="Block this player from joining this PCD?">
                   <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                   <input type="hidden" name="return_tab" value="pcd">
                   <input type="hidden" name="return_query" value="<?= $pcdQ ?>">
                   <input type="hidden" name="action" value="pcd_action">
                   <input type="hidden" name="pcd_id" value="<?= h($selectedPcd['pcdId']) ?>">
                   <input type="hidden" name="pcd_op" value="block_player">
-                  <input type="text" name="target_player_id" placeholder="Player ID (UUID) to block" required>
+                  <input type="text" name="target_player_id" placeholder="Player ID (UUID) to block" required aria-label="Player ID to block">
                   <button class="btn btn-danger btn-sm" type="submit">Block</button>
                 </form>
               </div>
             </div>
           <?php else: ?>
-            <div class="card"><p class="muted small">Create or select a PCD to inspect, export, import, or repair it.</p></div>
+            <div class="state-panel state-panel--compact">
+              <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+              <div class="state-panel__title">No Cloud Selected</div>
+              <p class="state-panel__desc">Create or select a PCD to inspect, export, import, or repair it.</p>
+            </div>
           <?php endif; ?>
         </div>
       </div>
@@ -2094,8 +2272,8 @@ docker compose --profile web --profile db-console up -d</div>
 
             <?php if (!empty($rep['notes'])): ?>
               <div class="field mt-2">
-                <label>Release Notes</label>
-                <textarea class="code-editor" style="min-height:160px" readonly><?= h($rep['notes']) ?></textarea>
+                <label for="upd-release-notes">Release Notes</label>
+                <textarea id="upd-release-notes" class="code-editor code-editor--sm" readonly><?= h($rep['notes']) ?></textarea>
               </div>
             <?php endif; ?>
             <div class="small dim mt-2">
@@ -2111,7 +2289,7 @@ docker compose --profile web --profile db-console up -d</div>
             ?>
               <div class="policy-row">
                 <div><div class="policy-title"><?= h($al) ?></div><div class="dim small mono"><?= $asset ? h($asset['name']) : 'Not attached' ?></div></div>
-                <?php if ($asset): ?><a class="btn btn-sm" href="<?= h($asset['url']) ?>" target="_blank" rel="noopener noreferrer"><?= ico('download') ?></a><?php else: ?><span class="badge">—</span><?php endif; ?>
+                <?php if ($asset): ?><a class="btn btn-sm" href="<?= h($asset['url']) ?>" target="_blank" rel="noopener noreferrer" aria-label="Download <?= h($al) ?>"><?= ico('download') ?></a><?php else: ?><span class="badge">—</span><?php endif; ?>
               </div>
             <?php endforeach; ?>
             <p class="dim small mt-2">For security, the Node API container never modifies itself or mounts <code>docker.sock</code>. Updates are always applied on the host via <code>vps/fb-update.sh</code>.</p>
@@ -2124,7 +2302,7 @@ docker compose --profile web --profile db-console up -d</div>
           <div class="card-header">
             <div class="flex items-center gap-2"><h2 class="card-title">Operator Account Requests</h2><span class="badge"><?= count($opRequests) ?> total</span></div>
             <?php if ($deniedCount > 0): ?>
-              <form method="post" action="/dashboard" data-confirm="Clear all <?= $deniedCount ?> denied operator request(s)?">
+              <form method="post" action="/dashboard" data-confirm-title="Clear Denied Requests?" data-confirm="Clear all <?= $deniedCount ?> denied operator request(s)?">
                 <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                 <input type="hidden" name="return_tab" value="account">
                 <input type="hidden" name="return_sub" value="access">
@@ -2133,10 +2311,16 @@ docker compose --profile web --profile db-console up -d</div>
               </form>
             <?php endif; ?>
           </div>
+          <?php if (empty($opRequests)): ?>
+            <div class="state-panel state-panel--compact">
+              <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+              <div class="state-panel__title">No Operator Requests Yet</div>
+              <p class="state-panel__desc">Requests submitted via <code>/register</code> will appear here for administrator review.</p>
+            </div>
+          <?php else: ?>
           <div class="table-wrap"><table class="fb-table">
             <thead><tr><th>Desired Username</th><th>Email</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody>
-            <?php if (empty($opRequests)): ?><tr><td colspan="5" class="muted">No operator account requests submitted yet.</td></tr><?php endif; ?>
             <?php foreach ($opRequests as $reqRow): ?>
               <tr>
                 <td><strong><?= h($reqRow['desiredUsername']) ?></strong></td>
@@ -2147,7 +2331,7 @@ docker compose --profile web --profile db-console up -d</div>
                   <?php if ($reqRow['status'] === 'pending'): ?>
                     <div class="flex gap-1">
                       <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="account"><input type="hidden" name="return_sub" value="access"><input type="hidden" name="action" value="op_request_decide"><input type="hidden" name="request_id" value="<?= h($reqRow['requestId']) ?>"><input type="hidden" name="decision" value="approve"><button class="btn btn-sm btn-primary" type="submit">Approve</button></form>
-                      <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="account"><input type="hidden" name="return_sub" value="access"><input type="hidden" name="action" value="op_request_decide"><input type="hidden" name="request_id" value="<?= h($reqRow['requestId']) ?>"><input type="hidden" name="decision" value="deny"><button class="btn btn-sm btn-danger" type="submit">Deny</button></form>
+                      <form method="post" action="/dashboard" data-confirm-title="Deny Operator Request?" data-confirm="Deny operator account request for <?= h($reqRow['desiredUsername']) ?>?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="account"><input type="hidden" name="return_sub" value="access"><input type="hidden" name="action" value="op_request_decide"><input type="hidden" name="request_id" value="<?= h($reqRow['requestId']) ?>"><input type="hidden" name="decision" value="deny"><button class="btn btn-sm btn-danger" type="submit">Deny</button></form>
                     </div>
                   <?php else: ?><span class="dim small">By <?= h($reqRow['reviewedBy'] ?? 'admin') ?></span><?php endif; ?>
                 </td>
@@ -2155,15 +2339,16 @@ docker compose --profile web --profile db-console up -d</div>
             <?php endforeach; ?>
             </tbody>
           </table></div>
+          <?php endif; ?>
         </div>
       <?php elseif ($sub === 'creds'): ?>
-        <div class="card" style="max-width:620px">
+        <div class="card max-w-620">
           <div class="card-header"><div class="card-title-wrap"><?= ico('lock') ?><h2 class="card-title">Main API Account — Terminal Only</h2></div><span class="badge badge-green">Protected</span></div>
           <p class="muted mt-0">For security, operator accounts <strong>cannot</strong> reset, change, or delete the main FutureBridge API account from the web dashboard (enforced by API <code>403 terminal_only</code>).</p>
           <div class="field mt-2">
-            <label>To rotate credentials or reset the main API account on your VPS / host terminal:</label>
+            <label for="reset-admin-cmd">To rotate credentials or reset the main API account on your VPS / host terminal:</label>
             <div class="flex gap-1">
-              <input type="text" class="mono" value="docker exec -it futurebridge-api node api/src/reset-admin-cli.js" readonly>
+              <input id="reset-admin-cmd" type="text" class="mono" value="docker exec -it futurebridge-api node api/src/reset-admin-cli.js" readonly>
               <button type="button" class="btn btn-sm" data-copy="docker exec -it futurebridge-api node api/src/reset-admin-cli.js"><?= ico('copy') ?> Copy</button>
             </div>
           </div>
@@ -2178,14 +2363,14 @@ docker compose --profile web --profile db-console up -d</div>
                 <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
                 <input type="hidden" name="return_tab" value="account">
                 <input type="hidden" name="action" value="account_profile_save">
-                <div class="field"><label>Username</label><input type="text" value="<?= h($adminProfile['username'] ?? ($sum['username'] ?? '')) ?>" readonly></div>
-                <div class="field"><label>Display Name</label><input type="text" name="display_name" value="<?= h($adminProfile['displayName'] ?? '') ?>"></div>
-                <div class="field"><label>Email</label><input type="email" name="email" value="<?= h($adminProfile['email'] ?? '') ?>"></div>
+                <div class="field"><label for="acc-username">Username</label><input id="acc-username" type="text" value="<?= h($adminProfile['username'] ?? ($sum['username'] ?? '')) ?>" readonly></div>
+                <div class="field"><label for="acc-display">Display Name</label><input id="acc-display" type="text" name="display_name" value="<?= h($adminProfile['displayName'] ?? '') ?>"></div>
+                <div class="field"><label for="acc-email">Email</label><input id="acc-email" type="email" name="email" value="<?= h($adminProfile['email'] ?? '') ?>"></div>
                 <div class="field"><label>Role</label><div><span class="badge"><?= h($adminProfile['role'] ?? 'Operator') ?></span></div></div>
-                <div class="field"><label>Account ID</label><div class="flex gap-1"><input type="text" class="mono" value="<?= h($adminProfile['accountId'] ?? '—') ?>" readonly><button type="button" class="btn btn-sm" data-copy="<?= h($adminProfile['accountId'] ?? '') ?>"><?= ico('copy') ?></button></div></div>
-                <div class="policy-row"><div><div class="policy-title">Enable session notifications</div><div class="policy-sub">Notify when a new session accesses your account.</div></div><input type="checkbox" name="pref_session_notifs"<?= !empty($prefs['sessionNotifications']) ? ' checked' : '' ?> style="width:auto"></div>
-                <div class="policy-row"><div><div class="policy-title">Show advanced tools</div><div class="policy-sub">Display experimental or developer options.</div></div><input type="checkbox" name="pref_adv_tools"<?= !empty($prefs['showAdvancedTools']) ? ' checked' : '' ?> style="width:auto"></div>
-                <div class="flex gap-1 mt-2" style="justify-content:flex-end">
+                <div class="field"><label for="acc-id">Account ID</label><div class="flex gap-1"><input id="acc-id" type="text" class="mono" value="<?= h($adminProfile['accountId'] ?? '—') ?>" readonly><button type="button" class="btn btn-sm" data-copy="<?= h($adminProfile['accountId'] ?? '') ?>" aria-label="Copy Account ID"><?= ico('copy') ?></button></div></div>
+                <div class="policy-row"><div><div class="policy-title">Enable session notifications</div><div class="policy-sub">Notify when a new session accesses your account.</div></div><input type="checkbox" name="pref_session_notifs"<?= !empty($prefs['sessionNotifications']) ? ' checked' : '' ?> class="w-auto" aria-label="Enable session notifications"></div>
+                <div class="policy-row"><div><div class="policy-title">Show advanced tools</div><div class="policy-sub">Display experimental or developer options.</div></div><input type="checkbox" name="pref_adv_tools"<?= !empty($prefs['showAdvancedTools']) ? ' checked' : '' ?> class="w-auto" aria-label="Show advanced tools"></div>
+                <div class="flex gap-1 mt-2 justify-end">
                   <button class="btn btn-primary" type="submit">✓ Save Changes</button>
                 </div>
               </form>
@@ -2193,10 +2378,10 @@ docker compose --profile web --profile db-console up -d</div>
             <div class="card">
               <div class="card-header"><h2 class="card-title">Account Information</h2></div>
               <div class="grid-4">
-                <div><div class="dim small">Created</div><div class="small" style="font-weight:600"><?= h(fmt_date($adminProfile['createdAt'] ?? null)) ?></div></div>
-                <div><div class="dim small">Updated</div><div class="small" style="font-weight:600"><?= h(fmt_date($adminProfile['updatedAt'] ?? null)) ?></div></div>
+                <div><div class="dim small">Created</div><div class="small strong"><?= h(fmt_date($adminProfile['createdAt'] ?? null)) ?></div></div>
+                <div><div class="dim small">Updated</div><div class="small strong"><?= h(fmt_date($adminProfile['updatedAt'] ?? null)) ?></div></div>
                 <div><div class="dim small">Login IP (Last)</div><div class="mono small"><?= h($adminProfile['lastLoginIp'] ?? '—') ?></div></div>
-                <div><div class="dim small">Sessions</div><div class="small" style="font-weight:600"><?= (int)($sum['activeSessions'] ?? 1) ?> active</div></div>
+                <div><div class="dim small">Sessions</div><div class="small strong"><?= (int)($sum['activeSessions'] ?? 1) ?> active</div></div>
               </div>
             </div>
           </div>
@@ -2204,10 +2389,10 @@ docker compose --profile web --profile db-console up -d</div>
           <div class="stack">
             <div class="card">
               <div class="card-header"><div class="card-title-wrap"><?= ico('shield') ?><div><h2 class="card-title">API Access</h2><p class="card-desc">Connection details and identifiers for this account.</p></div></div></div>
-              <div class="field"><label>API Endpoint</label><div class="flex gap-1"><input type="text" class="mono" value="<?= h(api_base_url()) ?>" readonly><button type="button" class="btn btn-sm" data-copy="<?= h(api_base_url()) ?>"><?= ico('copy') ?></button></div></div>
-              <div class="field"><label>API Key Prefix</label><input type="text" class="mono" value="<?= h($sum['apiKeyPrefix'] ?? 'fbk_...') ?>" readonly></div>
-              <div class="policy-row"><span class="muted">Account Status</span><span class="small" style="color:#4ade80"><span class="status-dot dot-green"></span> Active</span></div>
-              <div class="policy-row"><span class="muted">Email Notifications</span><span class="small" style="color:<?= !empty($sum['smtpConfigured']) ? '#4ade80' : '#facc15' ?>"><span class="status-dot <?= !empty($sum['smtpConfigured']) ? 'dot-green' : 'dot-yellow' ?>"></span> <?= !empty($sum['smtpConfigured']) ? 'SMTP Ready' : 'Not configured (set FB_SMTP_*)' ?></span></div>
+              <div class="field"><label for="acc-api-ep">API Endpoint</label><div class="flex gap-1"><input id="acc-api-ep" type="text" class="mono" value="<?= h(api_base_url()) ?>" readonly><button type="button" class="btn btn-sm" data-copy="<?= h(api_base_url()) ?>" aria-label="Copy API Endpoint"><?= ico('copy') ?></button></div></div>
+              <div class="field"><label for="acc-api-key">API Key Prefix</label><input id="acc-api-key" type="text" class="mono" value="<?= h($sum['apiKeyPrefix'] ?? 'fbk_...') ?>" readonly></div>
+              <div class="policy-row"><span class="muted">Account Status</span><span class="small text-ok"><span class="status-dot dot-green"></span> Active</span></div>
+              <div class="policy-row"><span class="muted">Email Notifications</span><span class="small <?= !empty($sum['smtpConfigured']) ? 'text-ok' : 'text-warn' ?>"><span class="status-dot <?= !empty($sum['smtpConfigured']) ? 'dot-green' : 'dot-yellow' ?>"></span> <?= !empty($sum['smtpConfigured']) ? 'SMTP Ready' : 'Not configured (set FB_SMTP_*)' ?></span></div>
             </div>
             <div class="card">
               <div class="card-header"><h2 class="card-title">Security</h2></div>
