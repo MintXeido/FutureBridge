@@ -31,7 +31,7 @@ test('web/public/index.php has zero inline styles, zero inline scripts, and zero
   assert.doesNotMatch(indexPhp, /<style\b/i, 'Found inline <style> tag in web/public/index.php');
 
   // Every <script> tag must have a local src="/assets/..." attribute and empty body
-  const scriptTags = indexPhp.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
+  const scriptTags = indexPhp.match(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]*>/gi) || [];
   assert.ok(scriptTags.length >= 1, 'Expected external app.js script tag');
   for (const tag of scriptTags) {
     assert.match(tag, /^<script\s+src="\/assets\/app\.js\?v=\d+"\s+defer><\/script>$/);
