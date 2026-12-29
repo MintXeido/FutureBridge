@@ -343,12 +343,12 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     assert.equal((await req('/v1/ppi/cross-messaging', 'POST', { sessionId: sid, serverId: sA, enabled: false }, tA)).json.crossMessaging, false);
     assert.equal((await req('/v1/chat/send', 'POST', { serverId: sA, playerId: hostId, message: 'ShouldStayLocal' }, tA)).json.status, 'local_only');
     assert.equal((await req('/v1/ppi/cross-messaging', 'POST', { sessionId: sid, serverId: sA, enabled: true }, tA)).json.crossMessaging, true);
-    const sentX = await req('/v1/chat/send', 'POST', { serverId: sA, playerId: hostId, message: 'HelloGildma' }, tA);
+    const sentX = await req('/v1/chat/send', 'POST', { serverId: sA, playerId: hostId, message: 'HelloSurvivalServer' }, tA);
     assert.equal(sentX.status, 201);
     assert.deepEqual(sentX.json.deliveredServers, [sB]);
     const polledB = await req(`/v1/chat/poll?serverId=${sB}&afterId=${startCursor}`, 'GET', undefined, tB);
     assert.equal(polledB.json.messages.length, 1);
-    assert.equal(polledB.json.messages[0].message, 'HelloGildma');
+    assert.equal(polledB.json.messages[0].message, 'HelloSurvivalServer');
     assert.equal(polledB.json.messages[0].senderDisplay, hostFb);
 
     // Unregistering B drops A back to pending_pair (active=false) while preserving targetServerId.

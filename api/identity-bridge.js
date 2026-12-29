@@ -19,9 +19,9 @@ const { spawn } = require('node:child_process');
 
 const API_BASE = (process.env.FB_API_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const TOKEN = process.env.IDENTITY_BRIDGE_TOKEN || '';
-const CONTAINERS = (process.env.FB_BEDROCK_CONTAINERS || 'futurebridge-cocoa,futurebridge-gildma')
+const CONTAINERS = (process.env.FB_BEDROCK_CONTAINERS || 'futurebridge-server-a,futurebridge-server-b')
   .split(',').map(value => value.trim()).filter(Boolean);
-const SERVER_ID_MAP = Object.fromEntries((process.env.FB_BEDROCK_SERVER_MAP || 'futurebridge-cocoa=CocoaSMP,futurebridge-gildma=Gildma')
+const SERVER_ID_MAP = Object.fromEntries((process.env.FB_BEDROCK_SERVER_MAP || 'futurebridge-server-a=HubServer,futurebridge-server-b=SurvivalServer')
   .split(',').map(pair => pair.trim()).filter(Boolean).map(pair => {
     const split = pair.indexOf('=');
     if (split < 1) throw new Error(`Invalid FB_BEDROCK_SERVER_MAP entry: ${pair}`);
