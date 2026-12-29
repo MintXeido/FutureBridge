@@ -36,7 +36,7 @@ const schema = [
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_identities (
   provider VARCHAR(40) NOT NULL, subject VARCHAR(191) NOT NULL, player_id CHAR(36) NOT NULL,
-  xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', player_id, NULL)) STORED,
+  xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', TRIM(player_id), NULL)) STORED,
   display_name VARCHAR(80) NULL, server_id VARCHAR(80) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
@@ -538,7 +538,7 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
   const identNames = new Set(identCols.map(c => c.Field));
   if (!identNames.has('xuid_owner_player_id')) {
     await pool.query(
-      "ALTER TABLE fb_identities ADD COLUMN xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', player_id, NULL)) STORED AFTER player_id"
+      "ALTER TABLE fb_identities ADD COLUMN xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', TRIM(player_id), NULL)) STORED AFTER player_id"
     );
   }
   const [identIndexes] = await pool.query('SHOW INDEX FROM fb_identities');

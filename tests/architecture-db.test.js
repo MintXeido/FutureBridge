@@ -72,7 +72,7 @@ test('normalizeMode and validDbName validate architecture inputs strictly', () =
 test('FB122726-1049 schema defines 1:1 XUID-HMAC linking on fb_identities and nullable xuid_hash on fb_onboarding with zero raw XUID columns', () => {
   const identStmt = PEN_SCHEMA.find(s => /CREATE TABLE IF NOT EXISTS\s+fb_identities\b/i.test(s));
   assert.ok(identStmt, 'fb_identities must be in PEN_SCHEMA');
-  assert.match(identStmt, /xuid_owner_player_id\s+CHAR\(36\)\s+GENERATED ALWAYS AS\s+\(IF\(provider\s*=\s*'minecraft-xuid-hmac',\s*player_id,\s*NULL\)\)\s+STORED/i);
+  assert.match(identStmt, /xuid_owner_player_id\s+CHAR\(36\)\s+GENERATED ALWAYS AS\s+\(IF\(provider\s*=\s*'minecraft-xuid-hmac',\s*TRIM\(player_id\),\s*NULL\)\)\s+STORED/i);
   assert.match(identStmt, /KEY\s+idx_identity_player_provider\(player_id,\s*provider\)/i);
   assert.match(identStmt, /UNIQUE KEY\s+uq_identity_one_xuid_per_player\(xuid_owner_player_id\)/i);
   assert.doesNotMatch(identStmt, /\bxuid\s+(?:VARCHAR|CHAR|BIGINT|INT|TEXT)/i, 'fb_identities must never have a raw xuid column');
@@ -88,7 +88,7 @@ test('detectTargetEnv routes XUID-HMAC migration DDL to PEN and migration marker
   assert.equal(detectTargetEnv('SHOW COLUMNS FROM fb_identities'), 'pen');
   assert.equal(detectTargetEnv('SHOW INDEX FROM fb_identities'), 'pen');
   assert.equal(
-    detectTargetEnv("ALTER TABLE fb_identities ADD COLUMN xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', player_id, NULL)) STORED AFTER player_id"),
+    detectTargetEnv("ALTER TABLE fb_identities ADD COLUMN xuid_owner_player_id CHAR(36) GENERATED ALWAYS AS (IF(provider = 'minecraft-xuid-hmac', TRIM(player_id), NULL)) STORED AFTER player_id"),
     'pen'
   );
   assert.equal(detectTargetEnv('ALTER TABLE fb_identities ADD KEY idx_identity_player_provider(player_id, provider)'), 'pen');
