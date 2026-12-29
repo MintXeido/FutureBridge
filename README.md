@@ -5,7 +5,7 @@
 >
 > FutureBridge is currently under active development and **is not yet ready for production use**. Features may be unstable or change without notice, and the project **still requires further security hardening, audits, and revisions** before being deployed on live public servers. Use only in isolated testing environments with regular backups.
 
-FutureBridge is a Minecraft Bedrock cross-server player identity, consent, Player Cloud Data (PCD), and portal synchronization system connecting multiple Bedrock Dedicated Servers (currently **CocoaSMP** and **Gildma**).
+FutureBridge is a Minecraft Bedrock cross-server player identity, consent, Player Cloud Data (PCD), and portal synchronization system connecting multiple Bedrock Dedicated Servers (such as a hub server and one or more survival or creative servers).
 
 It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-256 username lookup digests — **never Minecraft XUIDs** and **never raw Minecraft usernames in the database**.
 
@@ -106,7 +106,7 @@ FutureBridge/
 │   ├── identity.test.js       # Unit tests for identity, hashing, PINs, recovery, portals
 │   ├── addon-static.test.js   # Manifest & static privacy/regression checks for latest BP/RP
 │   └── api-integration.test.js# Opt-in live API + MariaDB integration test suite
-├── compose.yml                # Docker Compose stack (MariaDB, API, Cocoa, Gildma)
+├── compose.yml                # Docker Compose stack (MariaDB, API, and local mock Bedrock servers)
 └── .env                       # Local secrets (ignored by git — never commit)
 ```
 
@@ -118,8 +118,8 @@ FutureBridge/
 | --- | --- | --- |
 | `futurebridge-mariadb` | MariaDB database (`fb_*` tables) | `127.0.0.1:3306` |
 | `futurebridge-api` | FutureBridge HTTP API | `3000` |
-| `futurebridge-cocoa` | CocoaSMP mock Bedrock server | `19132` (TCP), `19140–19155` (UDP) |
-| `futurebridge-gildma` | Gildma mock Bedrock server | `19133` (TCP), `19160–19175` (UDP) |
+| `<mock-bedrock-server-a>` | Local mock Bedrock server A (defined in `compose.yml`) | `19132` (TCP), `19140–19155` (UDP) |
+| `<mock-bedrock-server-b>` | Local mock Bedrock server B (defined in `compose.yml`) | `19133` (TCP), `19160–19175` (UDP) |
 
 ### Common Commands
 
@@ -129,7 +129,7 @@ docker compose up -d
 docker compose up -d --build futurebridge-api
 
 # Stop Bedrock servers (always stop fully before swapping packs)
-docker stop futurebridge-cocoa futurebridge-gildma
+docker stop <bedrock-server-a-container> <bedrock-server-b-container>
 
 # Back up MariaDB before migrations
 docker exec futurebridge-mariadb sh -c 'mariadb-dump -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"' > backups/db-backup.sql

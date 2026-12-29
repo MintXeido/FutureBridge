@@ -22,7 +22,7 @@ Authorization: Bearer <FB_SERVER_WAKE_WEBHOOK_TOKEN>
 Content-Type: application/json
 
 {
-  "serverId": "Gildma",
+  "serverId": "SurvivalServer",
   "action": "start",
   "requestedAtMs": 1797780000000
 }

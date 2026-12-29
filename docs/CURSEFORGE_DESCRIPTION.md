@@ -147,7 +147,7 @@ For direct database inspection, keep MariaDB bound to `127.0.0.1:3306` and conne
 Once the API is running, join your Bedrock server as an operator and run `/futurebridge:setup`. Choose one of two enrollment flows:
 
 1. **S-to-A Setup (Server to API):**
-   - Enter your **API base URL** (for example, `https://api.example.com`), a stable **Server ID** (such as `CocoaSMP`), **Server display name**, optional **Server provider** and **Minecraft version**, and whether to designate this server as the **Home Server** (only one allowed).
+   - Enter your **API base URL** (for example, `https://api.example.com`), a stable **Server ID** (such as `HubServer` or `SurvivalServer`), **Server display name**, optional **Server provider** and **Minecraft version**, and whether to designate this server as the **Home Server** (only one allowed).
    - If the server is allowlisted, it auto-approves immediately. Otherwise, FutureBridge creates a **5-minute pending request** and auto-polls until you approve it in the Web Dashboard (**SPI → Requests**) or via terminal CLI:
      ```bash
      docker exec futurebridge-api node api/src/spi-cli.js list
