@@ -40,6 +40,9 @@ const {
   recoverFreshIdentityBranch2Tx
 } = require('./xuid-resolution');
 const {
+  PORTAL_DEFAULT_WIDTH,
+  PORTAL_DEFAULT_HEIGHT,
+  validatePortalDimensions,
   portalPairKey,
   isServerActivelyEnrolled,
   recalculatePortalPair: recalculatePortalPairWithConn,
@@ -1874,6 +1877,10 @@ async function handler(req, res) {
       if (!validId(b.serverId, 80) || !validId(b.targetServerId, 80) || typeof b.dimensionId !== 'string' || !Number.isInteger(b.originX) || !Number.isInteger(b.originY) || !Number.isInteger(b.originZ) || !['x', 'z'].includes(b.axis)) {
         return sendJson(res, 400, { error: 'Expected serverId, targetServerId, dimensionId, integer originX/Y/Z, and axis x|z' });
       }
+      const dims = validatePortalDimensions(b.width, b.height);
+      if (!dims.ok) {
+        return sendJson(res, 400, { error: dims.error, message: dims.message });
+      }
       if (b.serverId === b.targetServerId) {
         return sendJson(res, 400, { error: 'cannot_target_self', message: 'Select a different registered server as the portal destination.' });
       }
@@ -1887,9 +1894,9 @@ async function handler(req, res) {
       const portalId = existing[0]?.portal_id || randomUUID();
       const previousTarget = existing[0]?.target_server_id || null;
       if (existing.length) {
-        await pool.execute('UPDATE fb_portals SET pattern_key=?, axis=?, target_server_id=?, color_key=? WHERE portal_id=?', [pairKey, b.axis, b.targetServerId, colorKey, portalId]);
+        await pool.execute('UPDATE fb_portals SET pattern_key=?, axis=?, target_server_id=?, color_key=?, width=?, height=? WHERE portal_id=?', [pairKey, b.axis, b.targetServerId, colorKey, dims.width, dims.height, portalId]);
       } else {
-        await pool.execute('INSERT INTO fb_portals(portal_id,pattern_key,server_id,dimension_id,origin_x,origin_y,origin_z,axis,color_key,active,target_server_id) VALUES (?,?,?,?,?,?,?,?,?,0,?)', [portalId, pairKey, b.serverId, b.dimensionId, b.originX, b.originY, b.originZ, b.axis, colorKey, b.targetServerId]);
+        await pool.execute('INSERT INTO fb_portals(portal_id,pattern_key,server_id,dimension_id,origin_x,origin_y,origin_z,axis,width,height,color_key,active,target_server_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?)', [portalId, pairKey, b.serverId, b.dimensionId, b.originX, b.originY, b.originZ, b.axis, dims.width, dims.height, colorKey, b.targetServerId]);
       }
       if (previousTarget && previousTarget !== b.targetServerId) {
         await recalculatePortalPair(b.serverId, previousTarget);
@@ -1903,6 +1910,8 @@ async function handler(req, res) {
         pairKey,
         colorKey: outcome.colorKey,
         active: outcome.active,
+        width: dims.width,
+        height: dims.height,
         targetServer: srvRows[0]
       });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
@@ -1931,7 +1940,7 @@ async function handler(req, res) {
           target = safeTarget;
         }
       }
-      return sendJson(res, 200, { portalId: p.portal_id, pairKey: p.pattern_key, colorKey: p.color_key, active: !!p.active && !flowBlocked && targetEnrolled, flowBlocked, targetEnrolled, targetServer: target });
+      return sendJson(res, 200, { portalId: p.portal_id, pairKey: p.pattern_key, colorKey: p.color_key, width: Number(p.width) || PORTAL_DEFAULT_WIDTH, height: Number(p.height) || PORTAL_DEFAULT_HEIGHT, active: !!p.active && !flowBlocked && targetEnrolled, flowBlocked, targetEnrolled, targetServer: target });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
   if (req.method === 'POST' && url.pathname === '/v1/portals/unregister') {
@@ -1953,7 +1962,7 @@ async function handler(req, res) {
     const serverId = url.searchParams.get('serverId');
     if (!validId(serverId, 80)) return sendJson(res, 400, { error: 'Expected serverId' });
     if (!(await authorizeSpiServer(req, serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
-    const [rows] = await pool.execute('SELECT portal_id AS portalId, pattern_key AS pairKey, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, color_key AS colorKey, active, target_server_id AS targetServerId FROM fb_portals WHERE server_id=?', [serverId]);
+    const [rows] = await pool.execute('SELECT portal_id AS portalId, pattern_key AS pairKey, dimension_id AS dimensionId, origin_x AS originX, origin_y AS originY, origin_z AS originZ, axis, width, height, color_key AS colorKey, active, target_server_id AS targetServerId FROM fb_portals WHERE server_id=?', [serverId]);
     const portalsEnabled = await getPortalsEnabled();
     const blockedPairs = await getPortalFlowBlocked();
     const targetIds = [...new Set(rows.map(r => r.targetServerId).filter(Boolean))];
@@ -1991,16 +2000,18 @@ async function handler(req, res) {
       }
       if (!(await authorizeSpiServer(req, b.serverId))) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
       const [dest] = await pool.execute(
-        'SELECT dimension_id, origin_x, origin_y, origin_z, axis FROM fb_portals WHERE server_id=? AND target_server_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1',
+        'SELECT dimension_id, origin_x, origin_y, origin_z, axis, width, height FROM fb_portals WHERE server_id=? AND target_server_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1',
         [b.targetServerId, b.serverId]
       );
       if (!dest.length) return sendJson(res, 200, { status: 'no_destination_portal', queued: false });
       const d = dest[0];
+      const destWidth = Number(d.width) || PORTAL_DEFAULT_WIDTH;
+      const destHeight = Number(d.height) || PORTAL_DEFAULT_HEIGHT;
       // 10-minute arrival window so Exaroton/auto-start servers finish booting before ticket expiry.
       const expiresAtMs = Date.now() + 10 * 60 * 1000;
       await pool.execute(
-        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
-         VALUES (?,?,?,?,?,?,?,0,'portal',NULL,?)
+        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, width, height, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+         VALUES (?,?,?,?,?,?,?,?,?,0,'portal',NULL,?)
          ON DUPLICATE KEY UPDATE
            target_server_id=VALUES(target_server_id),
            dimension_id=VALUES(dimension_id),
@@ -2008,16 +2019,18 @@ async function handler(req, res) {
            origin_y=VALUES(origin_y),
            origin_z=VALUES(origin_z),
            axis=VALUES(axis),
+           width=VALUES(width),
+           height=VALUES(height),
            is_home_respawn=0,
            arrival_mode='portal',
            target_player_name=NULL,
            expires_at_ms=VALUES(expires_at_ms)`,
-        [b.playerId, b.targetServerId, d.dimension_id, d.origin_x, d.origin_y, d.origin_z, d.axis, expiresAtMs]
+        [b.playerId, b.targetServerId, d.dimension_id, d.origin_x, d.origin_y, d.origin_z, d.axis, destWidth, destHeight, expiresAtMs]
       );
       return sendJson(res, 200, {
         status: 'queued',
         queued: true,
-        arrival: { dimensionId: d.dimension_id, originX: d.origin_x, originY: d.origin_y, originZ: d.origin_z, axis: d.axis },
+        arrival: { dimensionId: d.dimension_id, originX: d.origin_x, originY: d.origin_y, originZ: d.origin_z, axis: d.axis, width: destWidth, height: destHeight },
         expiresAtMs
       });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
@@ -2034,9 +2047,9 @@ async function handler(req, res) {
       }
       const expiresAtMs = Date.now() + 120000;
       await pool.execute(
-        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, expires_at_ms)
-         VALUES (?,?,'minecraft:overworld',0,0,0,'x',1,?)
-         ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id='minecraft:overworld', origin_x=0, origin_y=0, origin_z=0, axis='x', is_home_respawn=1, expires_at_ms=VALUES(expires_at_ms)`,
+        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, width, height, is_home_respawn, expires_at_ms)
+         VALUES (?,?,'minecraft:overworld',0,0,0,'x',4,5,1,?)
+         ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id='minecraft:overworld', origin_x=0, origin_y=0, origin_z=0, axis='x', width=4, height=5, is_home_respawn=1, expires_at_ms=VALUES(expires_at_ms)`,
         [b.playerId, home.serverId, expiresAtMs]
       );
       return sendJson(res, 200, { queued: true, homeServer: home, expiresAtMs });
@@ -2068,12 +2081,14 @@ async function handler(req, res) {
       let oy = Number.isFinite(Number(b.y)) ? Math.round(Number(b.y)) : 64;
       let oz = Number.isFinite(Number(b.z)) ? Math.round(Number(b.z)) : 0;
       let axis = 'x';
+      let width = PORTAL_DEFAULT_WIDTH;
+      let height = PORTAL_DEFAULT_HEIGHT;
       let targetPlayerName = typeof b.targetPlayerName === 'string' && b.targetPlayerName.trim() ? b.targetPlayerName.trim().slice(0, 64) : null;
       let isHomeRespawn = arrivalMode === 'home' ? 1 : 0;
 
       if (arrivalMode === 'portal') {
         const [destPortals] = await pool.execute(
-          'SELECT dimension_id, origin_x, origin_y, origin_z, axis FROM fb_portals WHERE server_id=? ORDER BY (target_server_id=?) DESC, active DESC, created_at ASC LIMIT 1',
+          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, width, height FROM fb_portals WHERE server_id=? ORDER BY (target_server_id=?) DESC, active DESC, created_at ASC LIMIT 1',
           [dest.serverId, b.serverId]
         );
         if (destPortals.length) {
@@ -2082,6 +2097,8 @@ async function handler(req, res) {
           oy = Number(destPortals[0].origin_y);
           oz = Number(destPortals[0].origin_z);
           axis = destPortals[0].axis || 'x';
+          width = Number(destPortals[0].width) || PORTAL_DEFAULT_WIDTH;
+          height = Number(destPortals[0].height) || PORTAL_DEFAULT_HEIGHT;
         } else {
           arrivalMode = 'home';
           isHomeRespawn = 1;
@@ -2089,10 +2106,10 @@ async function handler(req, res) {
       }
       const expiresAtMs = Date.now() + 120000;
       await pool.execute(
-        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)
-         ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id=VALUES(dimension_id), origin_x=VALUES(origin_x), origin_y=VALUES(origin_y), origin_z=VALUES(origin_z), axis=VALUES(axis), is_home_respawn=VALUES(is_home_respawn), arrival_mode=VALUES(arrival_mode), target_player_name=VALUES(target_player_name), expires_at_ms=VALUES(expires_at_ms)`,
-        [b.playerId, dest.serverId, dimId, ox, oy, oz, axis, isHomeRespawn, arrivalMode, targetPlayerName, expiresAtMs]
+        `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, width, height, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id=VALUES(dimension_id), origin_x=VALUES(origin_x), origin_y=VALUES(origin_y), origin_z=VALUES(origin_z), axis=VALUES(axis), width=VALUES(width), height=VALUES(height), is_home_respawn=VALUES(is_home_respawn), arrival_mode=VALUES(arrival_mode), target_player_name=VALUES(target_player_name), expires_at_ms=VALUES(expires_at_ms)`,
+        [b.playerId, dest.serverId, dimId, ox, oy, oz, axis, width, height, isHomeRespawn, arrivalMode, targetPlayerName, expiresAtMs]
       );
       return sendJson(res, 200, { queued: true, arrivalMode, targetServer: dest, expiresAtMs });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
@@ -2109,7 +2126,7 @@ async function handler(req, res) {
       try {
         await conn.beginTransaction();
         const [rows] = await conn.execute(
-          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms FROM fb_portal_arrivals WHERE player_id=? AND target_server_id=? FOR UPDATE',
+          'SELECT dimension_id, origin_x, origin_y, origin_z, axis, width, height, is_home_respawn, arrival_mode, target_player_name, expires_at_ms FROM fb_portal_arrivals WHERE player_id=? AND target_server_id=? FOR UPDATE',
           [b.playerId, b.serverId]
         );
         if (rows.length) {
@@ -2121,6 +2138,8 @@ async function handler(req, res) {
               originY: Number(rows[0].origin_y),
               originZ: Number(rows[0].origin_z),
               axis: rows[0].axis,
+              width: Number(rows[0].width) || PORTAL_DEFAULT_WIDTH,
+              height: Number(rows[0].height) || PORTAL_DEFAULT_HEIGHT,
               isHomeRespawn: !!rows[0].is_home_respawn,
               arrivalMode: rows[0].arrival_mode || (rows[0].is_home_respawn ? 'home' : 'portal'),
               targetPlayerName: rows[0].target_player_name || null
@@ -2455,16 +2474,16 @@ async function handler(req, res) {
         // Round Y upward on fractional heights (slabs/stairs/jumps) so players never land planted inside the ground.
         const safeOriginY = Math.ceil(pos.y - 0.01);
         await pool.execute(
-          `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
-           VALUES (?,?,?,?,?,?,'x',0,'coords',NULL,?)
-           ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id=VALUES(dimension_id), origin_x=VALUES(origin_x), origin_y=VALUES(origin_y), origin_z=VALUES(origin_z), is_home_respawn=0, arrival_mode='coords', target_player_name=NULL, expires_at_ms=VALUES(expires_at_ms)`,
+          `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, width, height, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+           VALUES (?,?,?,?,?,?,'x',4,5,0,'coords',NULL,?)
+           ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), dimension_id=VALUES(dimension_id), origin_x=VALUES(origin_x), origin_y=VALUES(origin_y), origin_z=VALUES(origin_z), width=4, height=5, is_home_respawn=0, arrival_mode='coords', target_player_name=NULL, expires_at_ms=VALUES(expires_at_ms)`,
           [b.playerId, srv.serverId, pos.dimensionId, Math.floor(pos.x), safeOriginY, Math.floor(pos.z), Date.now() + 90 * 1000]
         );
       } else {
         await pool.execute(
-          `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
-           VALUES (?,?,'minecraft:overworld',0,0,0,'x',0,'home',NULL,?)
-           ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), is_home_respawn=0, arrival_mode='home', target_player_name=NULL, expires_at_ms=VALUES(expires_at_ms)`,
+          `INSERT INTO fb_portal_arrivals(player_id, target_server_id, dimension_id, origin_x, origin_y, origin_z, axis, width, height, is_home_respawn, arrival_mode, target_player_name, expires_at_ms)
+           VALUES (?,?,'minecraft:overworld',0,0,0,'x',4,5,0,'home',NULL,?)
+           ON DUPLICATE KEY UPDATE target_server_id=VALUES(target_server_id), width=4, height=5, is_home_respawn=0, arrival_mode='home', target_player_name=NULL, expires_at_ms=VALUES(expires_at_ms)`,
           [b.playerId, srv.serverId, Date.now() + 90 * 1000]
         );
       }

@@ -5,6 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
+  PORTAL_MIN_WIDTH,
+  PORTAL_MAX_WIDTH,
+  PORTAL_MIN_HEIGHT,
+  PORTAL_MAX_HEIGHT,
+  PORTAL_DEFAULT_WIDTH,
+  PORTAL_DEFAULT_HEIGHT,
+  validatePortalDimensions,
   portalPairKey,
   isServerActivelyEnrolled,
   recalculatePortalPair,
@@ -277,10 +284,81 @@ test('evaluateLastSessionRedirect never redirects newcomers and handles deregist
   assert.equal(okRes.server.serverId, 'SurvivalServer');
 });
 
-test('server.js wires portal-policy helpers and web/api/tests contain zero legacy server-name references (#2, #3, #25, #26)', () => {
+test('validatePortalDimensions enforces 4x5..23x23 bounds, defaults undefined, and rejects invalid inputs (#14)', () => {
+  assert.equal(PORTAL_MIN_WIDTH, 4);
+  assert.equal(PORTAL_MAX_WIDTH, 23);
+  assert.equal(PORTAL_MIN_HEIGHT, 5);
+  assert.equal(PORTAL_MAX_HEIGHT, 23);
+  assert.equal(PORTAL_DEFAULT_WIDTH, 4);
+  assert.equal(PORTAL_DEFAULT_HEIGHT, 5);
+
+  // Undefined defaults (backward compatibility with older add-on builds)
+  assert.deepEqual(validatePortalDimensions(undefined, undefined), { ok: true, width: 4, height: 5 });
+  assert.deepEqual(validatePortalDimensions(undefined, 10), { ok: true, width: 4, height: 10 });
+  assert.deepEqual(validatePortalDimensions(8, undefined), { ok: true, width: 8, height: 5 });
+
+  // Valid min/max bounds & rectangular custom dimensions
+  assert.deepEqual(validatePortalDimensions(4, 5), { ok: true, width: 4, height: 5 });
+  assert.deepEqual(validatePortalDimensions(23, 23), { ok: true, width: 23, height: 23 });
+  assert.deepEqual(validatePortalDimensions(6, 10), { ok: true, width: 6, height: 10 });
+  assert.deepEqual(validatePortalDimensions(23, 5), { ok: true, width: 23, height: 5 });
+  assert.deepEqual(validatePortalDimensions(4, 23), { ok: true, width: 4, height: 23 });
+
+  // Out-of-range and invalid types
+  const invalidCases = [
+    [3, 5],
+    [24, 5],
+    [4, 4],
+    [4, 24],
+    [0, 5],
+    [-4, 5],
+    [4.5, 5],
+    [6, 7.25],
+    [NaN, 5],
+    [4, Infinity],
+    ['6', 10],
+    [6, '10'],
+    [true, 5],
+    [4, false],
+    [null, 5],
+    [4, null],
+    [{}, 5]
+  ];
+  for (const [w, h] of invalidCases) {
+    const res = validatePortalDimensions(w, h);
+    assert.equal(res.ok, false, `Expected (${String(w)}, ${String(h)}) to fail validation`);
+    assert.equal(res.error, 'invalid_portal_dimensions');
+    assert.equal(typeof res.message, 'string');
+    assert.ok(res.message.length > 0);
+  }
+});
+
+test('evaluatePortalList preserves custom integer width/height and defaults missing values to 4x5 (#14)', () => {
+  const pairAB = portalPairKey('HubServer', 'SurvivalServer');
+  const pairAC = portalPairKey('HubServer', 'CreativeServer');
+  const rows = [
+    { portalId: 'p1', pairKey: pairAB, targetServerId: 'SurvivalServer', active: 1, width: 6, height: 10 },
+    { portalId: 'p2', pairKey: pairAC, targetServerId: 'CreativeServer', active: 1, width: '23', height: '5' },
+    { portalId: 'p3', pairKey: pairAC, targetServerId: 'CreativeServer', active: 1 }
+  ];
+  const out = evaluatePortalList(rows, {
+    portalsEnabled: true,
+    blockedPairs: [],
+    enrolledServerIds: new Set(['SurvivalServer', 'CreativeServer'])
+  });
+  assert.equal(out[0].width, 6);
+  assert.equal(out[0].height, 10);
+  assert.equal(out[1].width, 23);
+  assert.equal(out[1].height, 5);
+  assert.equal(out[2].width, 4);
+  assert.equal(out[2].height, 5);
+});
+
+test('server.js wires portal-policy helpers and web/api/tests contain zero legacy server-name references (#2, #3, #14, #25, #26)', () => {
   const root = path.resolve(__dirname, '..');
   const serverSrc = fs.readFileSync(path.join(root, 'api/api/src/server.js'), 'utf8');
   assert.match(serverSrc, /require\('\.\/portal-policy'\)/);
+  assert.match(serverSrc, /validatePortalDimensions\(/);
   assert.match(serverSrc, /await deactivatePortalsForServer\(serverId, conn\)/);
   assert.match(serverSrc, /evaluatePortalList\(rows/);
   assert.match(serverSrc, /resolveConsentJoinPolicies\(/);

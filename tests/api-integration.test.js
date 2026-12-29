@@ -298,25 +298,38 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     assert.equal(targetsA.json.targets.some(s => s.serverId === sB), true);
     assert.equal(targetsA.json.targets.some(s => s.serverId === sA), false);
 
-    // Self-target rejected.
+    // Self-target and invalid portal dimensions rejected.
     assert.equal((await req('/v1/portals/activate', 'POST', { serverId: sA, targetServerId: sA, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1, axis: 'x' }, tA)).status, 400);
+    const badDims = await req('/v1/portals/activate', 'POST', { serverId: sA, targetServerId: sB, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1, axis: 'x', width: 3, height: 5 }, tA);
+    assert.equal(badDims.status, 400);
+    assert.equal(badDims.json.error, 'invalid_portal_dimensions');
 
     const p1 = await req('/v1/portals/activate', 'POST', { serverId: sA, targetServerId: sB, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1, axis: 'x' }, tA);
     assert.equal(p1.status, 200);
     assert.equal(p1.json.status, 'pending_pair');
     assert.equal(p1.json.active, false);
+    assert.equal(p1.json.width, 4);
+    assert.equal(p1.json.height, 5);
 
     // C targeting A does NOT activate A->B!
     const pC = await req('/v1/portals/activate', 'POST', { serverId: sC, targetServerId: sA, dimensionId: 'minecraft:overworld', originX: 20, originY: 64, originZ: 20, axis: 'x' }, tC);
     assert.equal(pC.json.active, false);
 
-    // B targeting A DOES activate both A->B and B->A with matching color!
-    const p2 = await req('/v1/portals/activate', 'POST', { serverId: sB, targetServerId: sA, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10, axis: 'z' }, tB);
+    // B targeting A DOES activate both A->B and B->A with matching color and custom dimensions (6x10)!
+    const p2 = await req('/v1/portals/activate', 'POST', { serverId: sB, targetServerId: sA, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10, axis: 'z', width: 6, height: 10 }, tB);
     assert.equal(p2.status, 200);
     assert.equal(p2.json.status, 'active');
     assert.equal(p2.json.active, true);
+    assert.equal(p2.json.width, 6);
+    assert.equal(p2.json.height, 10);
     assert.equal(p2.json.colorKey, p1.json.colorKey);
     assert.equal(p2.json.targetServer.serverId, sA);
+
+    const listB = await req(`/v1/portals?serverId=${sB}`, 'GET', undefined, tB);
+    assert.equal(listB.status, 200);
+    const listedP2 = listB.json.portals.find(p => p.portalId === p2.json.portalId);
+    assert.equal(listedP2.width, 6);
+    assert.equal(listedP2.height, 10);
 
     // 11b. Portal arrival queue & one-shot consume on destination server!
     const qArr = await req('/v1/portals/arrival', 'POST', { serverId: sA, playerId: hostId, targetServerId: sB }, tA);
@@ -326,10 +339,14 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     assert.equal(qArr.json.arrival.originY, 64);
     assert.equal(qArr.json.arrival.originZ, 10);
     assert.equal(qArr.json.arrival.axis, 'z');
+    assert.equal(qArr.json.arrival.width, 6);
+    assert.equal(qArr.json.arrival.height, 10);
     assert.equal((await req('/v1/portals/arrival/consume', 'POST', { serverId: sC, playerId: hostId }, tC)).json.arrival, null);
     const cArr1 = await req('/v1/portals/arrival/consume', 'POST', { serverId: sB, playerId: hostId }, tB);
     assert.equal(cArr1.json.arrival.originX, 10);
     assert.equal(cArr1.json.arrival.axis, 'z');
+    assert.equal(cArr1.json.arrival.width, 6);
+    assert.equal(cArr1.json.arrival.height, 10);
     assert.equal((await req('/v1/portals/arrival/consume', 'POST', { serverId: sB, playerId: hostId }, tB)).json.arrival, null);
 
     // 11c. Cross-Server Messaging (in-memory ring buffer) & batched presence heartbeat.
@@ -355,6 +372,8 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     await req('/v1/portals/unregister', 'POST', { serverId: sB, dimensionId: 'minecraft:overworld', originX: 10, originY: 64, originZ: 10 }, tB);
     const lookA = await req('/v1/portals/lookup', 'POST', { serverId: sA, dimensionId: 'minecraft:overworld', originX: 1, originY: 64, originZ: 1 }, tA);
     assert.equal(lookA.json.active, false);
+    assert.equal(lookA.json.width, 4);
+    assert.equal(lookA.json.height, 5);
     assert.equal(lookA.json.targetServer.serverId, sB);
 
     // Verify My API Force Auto IF-Sync toggle (disable -> non-op manual merge succeeds -> re-enable for clean state).
