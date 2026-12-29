@@ -150,4 +150,23 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   assert.doesNotMatch(latestScript, /isServerConfigured/, 'isServerConfigured is undefined in main.js; use bridgeConfig/isEnrolled');
   assert.match(latestScript, /visitorModeApplies\(player\)[\s\S]{0,120}portalCountdowns\.delete\(player\.id\)/, 'Portal loop must block players in Visitor Mode');
   assert.match(latestScript, /isAutoIsync\s*&&\s*hadLocalFsync\s*&&\s*hasCloudFsync/, 'Auto I-Sync must only clear local items if THIS server previously verified a leave F-Sync');
+
+  // Issue #25: Active .64 BP and .48 RP must not contain CocoaSMP or Gildma references.
+  assert.equal(/cocoasmp|gildma/i.test(latestScript), false, 'Active .64 main.js must not reference CocoaSMP or Gildma');
+  assert.equal(/xuid/i.test(latestScript), false, 'Active .64 main.js must not reference XUIDs');
+
+  // Issue #2: Join-policy enforcement must defer kicks/transfers until NetherNet spawn settles.
+  assert.equal(latestScript.includes('JOIN_POLICY_SETTLE_MS'), true, 'Expected JOIN_POLICY_SETTLE_MS settle window');
+  assert.equal(latestScript.includes('schedulePostSpawnAction'), true, 'Expected schedulePostSpawnAction helper');
+  assert.equal(latestScript.includes('playerInitialSpawnAt.set(player.id, Date.now())'), true, 'Expected initialSpawn timestamp tracking');
+  assert.match(latestScript, /async function enforceForceNewcomersHome[\s\S]{0,2000}schedulePostSpawnAction\(player,\s*\(\)\s*=>\s*kickPlayer\(player,\s*reason\)\)/, 'Force-Newcomers-Home must use deferred post-spawn kick');
+  assert.match(latestScript, /async function enforceLastSessionJoin[\s\S]{0,2000}schedulePostSpawnAction\(player,\s*\(\)\s*=>\s*\{[\s\S]{0,160}transferPlayer\(player/, 'Last-Session redirect must use deferred post-spawn transfer');
+
+  // Issues #3 & #26: Portals must clear on unconfigured/deregistered/removed states and reconcile unloaded chunks.
+  assert.equal(latestScript.includes('clearAllKnownPortals'), true, 'Expected clearAllKnownPortals helper');
+  assert.equal(latestScript.includes('pendingPortalClears'), true, 'Expected pendingPortalClears queue for unloaded chunks');
+  assert.equal(latestScript.includes('reconcilePortalsForLoadedChunks'), true, 'Expected reconcilePortalsForLoadedChunks helper');
+  assert.match(latestScript, /async function syncPortalStates[\s\S]{0,200}isBridgeUnconfiguredOrRevoked\(\)[\s\S]{0,80}clearAllKnownPortals/, 'syncPortalStates must clear portals when unconfigured or revoked instead of early-returning');
+  assert.match(latestScript, /onResetServerConfig:[\s\S]{0,400}clearAllKnownPortals\(\)/, 'STEN reset must clear active portals');
+  assert.match(latestScript, /heartbeat\.status === 401 \|\| heartbeat\.status === 403 \|\| heartbeat\.status === 404[\s\S]{0,400}clearAllKnownPortals\(\)/, 'Deregistered/revoked heartbeat must clear active portals');
 });

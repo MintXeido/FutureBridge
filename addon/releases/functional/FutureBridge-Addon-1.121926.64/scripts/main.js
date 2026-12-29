@@ -11,6 +11,8 @@ const CONFIG_KEYS = {
   serverName: "futurebridge:server_name",
   serverToken: "futurebridge:server_token"
 };
+const KNOWN_PORTALS_KEY = "futurebridge:known_portals";
+const JOIN_POLICY_SETTLE_MS = 5000;
 let bridgeConfig;
 let enrollmentVerified = false;
 let enrollmentCheckAttempted = false;
@@ -25,6 +27,11 @@ const portalArrivalGrace = new Map();
 const portalMustExit = new Set();
 const portalTransferring = new Set();
 let cachedPortals = [];
+const knownPortals = new Map();
+const pendingPortalClears = new Map();
+let unreconciledPortalSync = false;
+const playerInitialSpawnAt = new Map();
+const pendingJoinActions = new Map();
 const PORTAL_COUNTDOWN_MS = 5000;
 const PORTAL_ARRIVAL_GRACE_MS = 10000;
 const autoIfSyncState = new Map();
@@ -129,6 +136,30 @@ function isOperator(player) {
     return lvl === 2 || lvl === "Operator" || Number(lvl) >= 2;
   } catch { return false; }
 }
+function cancelPendingJoinAction(playerId) {
+  const existing = pendingJoinActions.get(playerId);
+  if (existing !== undefined) {
+    try { system.clearRun(existing); } catch {}
+    pendingJoinActions.delete(playerId);
+  }
+}
+// Wait for the Bedrock client's NetherNet initial spawn handshake to settle before kicking or transferring.
+function schedulePostSpawnAction(player, actionFn, { minDelayTicks = 40 } = {}) {
+  if (!isPlayerValid(player)) return;
+  const pid = player.id;
+  cancelPendingJoinAction(pid);
+  const spawnedAt = playerInitialSpawnAt.get(pid) || 0;
+  const remainingMs = spawnedAt ? Math.max(0, JOIN_POLICY_SETTLE_MS - (Date.now() - spawnedAt)) : 0;
+  const delayTicks = Math.max(minDelayTicks, Math.ceil(remainingMs / 50));
+  const tid = system.runTimeout(() => {
+    pendingJoinActions.delete(pid);
+    if (!isPlayerValid(player)) return;
+    try { actionFn(); } catch (err) {
+      console.warn(`[FutureBridge Security] Deferred join action failed: ${err}`);
+    }
+  }, delayTicks);
+  pendingJoinActions.set(pid, tid);
+}
 async function enforceLastSessionJoin(player, { playerId = null, hadArrival = false, lastServerId = null, lastSessionJoin = null, playerRef = "player" } = {}) {
   const hasCreds = !!(bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken);
   if (!isPlayerValid(player) || !playerId || hadArrival || !hasCreds) return false;
@@ -150,8 +181,13 @@ async function enforceLastSessionJoin(player, { playerId = null, hadArrival = fa
     if (resp.status === 200 && body.redirect && body.transferHost && body.transferPort) {
       lastSessionRedirected.add(player.id);
       portalTransferring.add(player.id);
+      const targetName = body.serverName || body.serverId;
       console.warn(`[FutureBridge Security] Last-Session redirect for ${playerRef}; from=${here} -> target=${body.serverId}`);
-      transferPlayer(player, { hostname: body.transferHost, port: Number(body.transferPort) });
+      tell(player, `Redirecting you to your last session on ${targetName}...`);
+      schedulePostSpawnAction(player, () => {
+        unmountPlayerSafely(player);
+        transferPlayer(player, { hostname: body.transferHost, port: Number(body.transferPort) });
+      });
       return true;
     }
     if (resp.status === 409 && (body.error === "target_offline" || body.error === "missing_endpoint")) {
@@ -159,7 +195,9 @@ async function enforceLastSessionJoin(player, { playerId = null, hadArrival = fa
         console.warn(`[FutureBridge Security] Last-Session redirect skipped for operator ${playerRef} (${body.error}: ${body.serverId})`);
         return false;
       }
-      kickPlayer(player, `Your last session was on ${body.serverName || body.serverId}, which is currently unavailable.`);
+      const reason = `Your last session was on ${body.serverName || body.serverId}, which is currently unavailable.`;
+      tell(player, reason);
+      schedulePostSpawnAction(player, () => kickPlayer(player, reason));
       return true;
     }
   } catch (err) {
@@ -185,8 +223,10 @@ async function enforceForceNewcomersHome(player, { hasPpi = false, forceNewcomer
     return false;
   }
   const targetName = homeServerCached.serverName || homeId;
-  console.warn(`[FutureBridge Security] Force-Newcomers-Home kick for ${playerRef}; server=${here}; home=${homeId}`);
-  kickPlayer(player, `New players must join through the Home Server (${targetName}) first.`);
+  const reason = `New players must join through the Home Server (${targetName}) first.`;
+  console.warn(`[FutureBridge Security] Force-Newcomers-Home deferred kick for ${playerRef}; server=${here}; home=${homeId}`);
+  tell(player, reason);
+  schedulePostSpawnAction(player, () => kickPlayer(player, reason));
   return true;
 }
 
@@ -204,7 +244,7 @@ async function enforceHomeJoinOnly(player, { hadArrival = false, lastServerId = 
   if (here === homeId) return false;
   // Rule: If the player's last played server was the Home Server (or unset for a brand-new player),
   // direct-joining a non-home server without a portal arrival ticket is blocked.
-  // Players who last logged off on this non-home server (e.g., Gildma) may rejoin it directly.
+  // Players who last logged off on this non-home server (e.g., SurvivalServer) may rejoin it directly.
   const cameFromHome = !lastServerId || lastServerId === homeId;
   if (!cameFromHome) return false;
   if (isOperator(player)) {
@@ -212,8 +252,10 @@ async function enforceHomeJoinOnly(player, { hadArrival = false, lastServerId = 
     return false;
   }
   const targetName = homeServerCached.serverName || homeId;
-  console.warn(`[FutureBridge Security] Home-Only Join kick for ${playerRef}; server=${here}; lastServer=${lastServerId || "none"}; home=${homeId}`);
-  kickPlayer(player, `Please join through the Home Server (${targetName}) and travel via portal.`);
+  const reason = `Please join through the Home Server (${targetName}) and travel via portal.`;
+  console.warn(`[FutureBridge Security] Home-Only Join deferred kick for ${playerRef}; server=${here}; lastServer=${lastServerId || "none"}; home=${homeId}`);
+  tell(player, reason);
+  schedulePostSpawnAction(player, () => kickPlayer(player, reason));
   return true;
 }
 function kickPlayer(player, reason) {
@@ -917,6 +959,7 @@ async function verifyEnrollment(options = {}) {
     enrollmentVerified = false;
     enrollmentCheckAttempted = false;
     enrollmentAuthRejected = false;
+    clearAllKnownPortals();
     return false;
   }
   verificationInProgress = true;
@@ -932,6 +975,7 @@ async function verifyEnrollment(options = {}) {
       enrollmentVerified = false;
       enrollmentAuthRejected = true;
       onboarding.clear();
+      clearAllKnownPortals();
       // If server access was revoked/blocked, clear saved credentials so setup must be re-run and force rejoin!
       if (wasVerified) {
         bridgeConfig = undefined;
@@ -954,7 +998,12 @@ async function verifyEnrollment(options = {}) {
     homeJoinOnlyCached = profileBody.homeJoinOnly !== false;
     lastSessionJoinCached = profileBody.lastSessionJoin === true;
     forceNewcomersHomeCached = profileBody.forceNewcomersHome !== false;
+    const prevPortalsEnabled = portalsEnabledCached;
     portalsEnabledCached = profileBody.portalsEnabled !== false;
+    if (prevPortalsEnabled !== portalsEnabledCached) {
+      unreconciledPortalSync = true;
+      if (world.getAllPlayers().length > 0) void syncPortalStates();
+    }
     if (typeof profileBody.difficulty === "string" && ["peaceful", "easy", "normal", "hard"].includes(profileBody.difficulty)) {
       syncedDifficultyCached = profileBody.difficulty;
       if (syncedDifficultyCached !== lastAppliedDifficulty) {
@@ -994,8 +1043,11 @@ async function verifyEnrollment(options = {}) {
     panicModeCached = profileBody.panicMode === true;
     lockdownModeCached = profileBody.lockdownMode === true;
     if (typeof profileBody.portalVersion === "number" && profileBody.portalVersion !== lastKnownPortalVersion) {
-      lastKnownPortalVersion = profileBody.portalVersion;
-      if (world.getAllPlayers().length > 0) void syncPortalStates();
+      if (world.getAllPlayers().length > 0) {
+        void syncPortalStates(profileBody.portalVersion);
+      } else {
+        unreconciledPortalSync = true;
+      }
     }
     processPendingKicks(profileBody.pendingKicks);
     // Live freeze (Visitor Mode) sync every 5s heartbeat — takes effect immediately without rejoin!
@@ -1281,6 +1333,7 @@ async function getOnboardingSession(player) {
         enrollmentVerified=false;
         enrollmentAuthRejected=true;
         onboarding.clear();
+        clearAllKnownPortals();
       }
       if(response.status!==404) throw lastError;
       if(!observeSent) {
@@ -1495,7 +1548,7 @@ async function consumePortalArrival(player, playerId) {
 
 async function runRefreshOnboarding(player, showForm=true) {
   try {
-    if(!isPlayerValid(player)) return false;
+    if(!isPlayerValid(player) || pendingJoinActions.has(player.id)) return false;
     const session=await getOnboardingSession(player);
     const status=await getConsentStatus(session);
     if(status.mandatoryConsent && status.playerId) {
@@ -1946,6 +1999,7 @@ function registerVisitorRestrictions() {
 world.afterEvents.playerSpawn.subscribe(event=>{
   if(!event.initialSpawn) return;
   const player=event.player;
+  playerInitialSpawnAt.set(player.id, Date.now());
   // Prevent immediate teleport-loop bounce when arriving inside or next to a destination portal.
   portalArrivalGrace.set(player.id, Date.now() + PORTAL_ARRIVAL_GRACE_MS);
   portalMustExit.add(player.id);
@@ -1954,8 +2008,12 @@ world.afterEvents.playerSpawn.subscribe(event=>{
     if(!isPlayerValid(player)) return;
     if (bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken && !enrollmentVerified) await verifyEnrollment();
     if (!isEnrolled()) {
+      if (isBridgeUnconfiguredOrRevoked()) clearAllKnownPortals();
       kickIfApiDown(player);
       return;
+    }
+    if (unreconciledPortalSync || pendingPortalClears.size > 0 || world.getAllPlayers().length === 1) {
+      void syncPortalStates();
     }
     await refreshOnboarding(player,true);
   })(); },40);
@@ -2021,6 +2079,8 @@ if (world.beforeEvents?.playerLeave) {
   });
 }
 world.afterEvents.playerLeave.subscribe(event=>{
+  cancelPendingJoinAction(event.playerId);
+  playerInitialSpawnAt.delete(event.playerId);
   const departing = onboarding.get(event.playerId);
   const leavePos = lastLeavePositions.get(event.playerId) || null;
   lastLeavePositions.delete(event.playerId);
@@ -2886,6 +2946,7 @@ async function openStenDashboard(player) {
           onResetServerConfig: () => {
             bridgeConfig = undefined; enrollmentVerified = false; enrollmentCheckAttempted = false; enrollmentAuthRejected = false; onboarding.clear();
             for (const key of Object.values(CONFIG_KEYS)) { try { world.setDynamicProperty(key, undefined); } catch {} }
+            clearAllKnownPortals();
           }
         });
       } else if (res.selection === 11) {
@@ -2896,6 +2957,7 @@ async function openStenDashboard(player) {
           onResetServerConfig: () => {
             bridgeConfig = undefined; enrollmentVerified = false; enrollmentCheckAttempted = false; enrollmentAuthRejected = false; onboarding.clear();
             for (const key of Object.values(CONFIG_KEYS)) { try { world.setDynamicProperty(key, undefined); } catch {} }
+            clearAllKnownPortals();
           }
         });
       }
@@ -2975,11 +3037,146 @@ function fillPortalInterior(dim, originX, originY, originZ, axis, blockTypeId) {
       try {
         const blk = dim.getBlock({ x, y, z });
         if (!blk) continue;
+        if (blockTypeId === "minecraft:air" && !isPortalBlock(blk)) continue;
         if (perm) blk.setPermutation(perm);
         else blk.setType(blockTypeId);
       } catch {}
     }
   }
+}
+
+function portalCoordKey(p) {
+  return `${p.dimensionId}:${p.originX},${p.originY},${p.originZ}:${p.axis || "x"}`;
+}
+function isBridgeUnconfiguredOrRevoked() {
+  return !bridgeConfig?.apiUrl || !bridgeConfig?.serverId || !bridgeConfig?.serverToken || enrollmentAuthRejected;
+}
+function loadKnownPortals() {
+  try {
+    const raw = world.getDynamicProperty(KNOWN_PORTALS_KEY);
+    if (typeof raw !== "string" || !raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    for (const p of parsed) {
+      if (p && typeof p.dimensionId === "string" && Number.isInteger(p.originX) && Number.isInteger(p.originY) && Number.isInteger(p.originZ) && (p.axis === "x" || p.axis === "z")) {
+        knownPortals.set(portalCoordKey(p), { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis });
+      }
+    }
+  } catch {}
+}
+function saveKnownPortals() {
+  try {
+    const list = Array.from(knownPortals.values()).slice(0, 200);
+    world.setDynamicProperty(KNOWN_PORTALS_KEY, list.length ? JSON.stringify(list) : undefined);
+  } catch {}
+}
+function rememberKnownPortal(p) {
+  if (!p || typeof p.dimensionId !== "string" || !Number.isInteger(p.originX) || !Number.isInteger(p.originY) || !Number.isInteger(p.originZ)) return;
+  const entry = { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis === "z" ? "z" : "x" };
+  const key = portalCoordKey(entry);
+  if (!knownPortals.has(key)) {
+    knownPortals.set(key, entry);
+    saveKnownPortals();
+  }
+}
+function clearConnectedPortalBlocks(dim, startLoc) {
+  if (!dim || !startLoc) return;
+  const sx = Math.floor(startLoc.x), sy = Math.floor(startLoc.y), sz = Math.floor(startLoc.z);
+  const visited = new Set();
+  const queue = [{ x: sx, y: sy, z: sz }];
+  let cleared = 0;
+  while (queue.length && cleared < 12) {
+    const cur = queue.shift();
+    const k = `${cur.x},${cur.y},${cur.z}`;
+    if (visited.has(k)) continue;
+    visited.add(k);
+    if (Math.abs(cur.x - sx) > 4 || Math.abs(cur.y - sy) > 4 || Math.abs(cur.z - sz) > 4) continue;
+    let blk;
+    try { blk = dim.getBlock(cur); } catch { continue; }
+    if (!blk || !isPortalBlock(blk)) continue;
+    try { blk.setType("minecraft:air"); cleared++; } catch {}
+    queue.push(
+      { x: cur.x + 1, y: cur.y, z: cur.z }, { x: cur.x - 1, y: cur.y, z: cur.z },
+      { x: cur.x, y: cur.y + 1, z: cur.z }, { x: cur.x, y: cur.y - 1, z: cur.z },
+      { x: cur.x, y: cur.y, z: cur.z + 1 }, { x: cur.x, y: cur.y, z: cur.z - 1 }
+    );
+  }
+}
+function applyPortalBlockState(p, desired) {
+  let dim;
+  try { dim = world.getDimension(p.dimensionId); } catch { return true; }
+  const axis = p.axis === "z" ? "z" : "x";
+  let needsRefresh = false;
+  let canMutate = false;
+  for (let u = 1; u <= 2; u++) {
+    for (let v = 1; v <= 3; v++) {
+      const loc = {
+        x: p.originX + (axis === "x" ? u : 0),
+        y: p.originY + v,
+        z: p.originZ + (axis === "z" ? u : 0)
+      };
+      let blk;
+      try { blk = dim.getBlock(loc); } catch { return false; }
+      if (!blk) return false; // Chunk unloaded; retry reconciliation once loaded.
+      const currentAxis = (() => {
+        try { return blk.permutation?.getState?.("futurebridge:axis"); } catch { return undefined; }
+      })();
+      if (desired === "minecraft:air") {
+        if (isPortalBlock(blk)) { needsRefresh = true; canMutate = true; }
+      } else {
+        if (blk.isAir || isPortalBlock(blk)) {
+          canMutate = true;
+          if (blk.typeId !== desired || currentAxis !== axis) needsRefresh = true;
+        }
+      }
+    }
+  }
+  if (needsRefresh && canMutate) {
+    fillPortalInterior(dim, p.originX, p.originY, p.originZ, axis, desired);
+  }
+  return true;
+}
+function flushPendingPortalClears() {
+  let changedKnown = false;
+  for (const [key, p] of Array.from(pendingPortalClears.entries())) {
+    if (applyPortalBlockState(p, "minecraft:air")) {
+      pendingPortalClears.delete(key);
+      if (knownPortals.delete(key)) changedKnown = true;
+    }
+  }
+  if (changedKnown) saveKnownPortals();
+  return pendingPortalClears.size === 0;
+}
+function clearAllKnownPortals({ clearCache = true } = {}) {
+  for (const p of cachedPortals) {
+    const entry = { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis === "z" ? "z" : "x" };
+    pendingPortalClears.set(portalCoordKey(entry), entry);
+  }
+  for (const [key, p] of knownPortals.entries()) {
+    pendingPortalClears.set(key, p);
+  }
+  if (clearCache) cachedPortals = [];
+  const allCleared = flushPendingPortalClears();
+  unreconciledPortalSync = !allCleared;
+}
+function reconcilePortalsForLoadedChunks() {
+  if (isBridgeUnconfiguredOrRevoked()) {
+    clearAllKnownPortals({ clearCache: true });
+    return;
+  }
+  const allCleared = flushPendingPortalClears();
+  if (!isEnrolled()) {
+    unreconciledPortalSync = !allCleared;
+    return;
+  }
+  let hadUnloaded = false;
+  for (const p of cachedPortals) {
+    const desired = portalsEnabledCached && p.active && PORTAL_COLORS.has(p.colorKey)
+      ? `futurebridge:portal_${p.colorKey}`
+      : "minecraft:air";
+    if (!applyPortalBlockState(p, desired)) hadUnloaded = true;
+  }
+  unreconciledPortalSync = hadUnloaded || !allCleared;
 }
 
 async function openPortalTargetForm(player, dim, portal) {
@@ -3025,6 +3222,7 @@ async function openPortalTargetForm(player, dim, portal) {
     return;
   }
   const label = chosen.serverName || chosen.serverId;
+  rememberKnownPortal({ dimensionId: dim.id, originX: portal.originX, originY: portal.originY, originZ: portal.originZ, axis: portal.axis });
   if (body.active && PORTAL_COLORS.has(body.colorKey)) {
     fillPortalInterior(dim, portal.originX, portal.originY, portal.originZ, portal.axis, `futurebridge:portal_${body.colorKey}`);
     tellRaw(player, "fb.portal.linked", [label, String(body.colorKey || "")]);
@@ -3035,37 +3233,58 @@ async function openPortalTargetForm(player, dim, portal) {
   void syncPortalStates();
 }
 
-async function syncPortalStates() {
-  if (!isEnrolled()) return;
+async function syncPortalStates(targetVersion = null) {
+  if (isBridgeUnconfiguredOrRevoked()) {
+    clearAllKnownPortals({ clearCache: true });
+    return;
+  }
+  if (!isEnrolled()) {
+    flushPendingPortalClears();
+    return;
+  }
   try {
     const res = await apiRequest(`/v1/portals?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
-    if (res.status < 200 || res.status >= 300) return;
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      enrollmentVerified = false;
+      enrollmentAuthRejected = true;
+      clearAllKnownPortals({ clearCache: true });
+      return;
+    }
+    if (res.status < 200 || res.status >= 300) {
+      unreconciledPortalSync = true;
+      flushPendingPortalClears();
+      return;
+    }
     const { portals = [] } = parseBody(res, "Portal Sync");
-    cachedPortals = portals;
-    for (const p of portals) {
-      let dim;
-      try { dim = world.getDimension(p.dimensionId); } catch { continue; }
-      const desired = p.active && PORTAL_COLORS.has(p.colorKey)
-        ? `futurebridge:portal_${p.colorKey}`
-        : "minecraft:air";
-      const sampleLoc = {
-        x: p.originX + (p.axis === "x" ? 1 : 0),
-        y: p.originY + 2,
-        z: p.originZ + (p.axis === "z" ? 1 : 0)
-      };
-      let sampleBlock;
-      try { sampleBlock = dim.getBlock(sampleLoc); } catch { continue; }
-      if (!sampleBlock) continue; // Chunk unloaded; skip cleanly.
-      // Check both typeId and axis rotation so upgrading old cube blocks refreshes to flat planes!
-      const currentAxis = (() => {
-        try { return sampleBlock.permutation?.getState?.("futurebridge:axis"); } catch { return undefined; }
-      })();
-      const needsRefresh = sampleBlock.typeId !== desired || (desired !== "minecraft:air" && currentAxis !== p.axis);
-      if (needsRefresh && (sampleBlock.isAir || isPortalBlock(sampleBlock))) {
-        fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, desired);
+    const nextKeys = new Set(portals.map(portalCoordKey));
+    for (const prev of cachedPortals) {
+      const key = portalCoordKey(prev);
+      if (!nextKeys.has(key)) {
+        pendingPortalClears.set(key, { dimensionId: prev.dimensionId, originX: prev.originX, originY: prev.originY, originZ: prev.originZ, axis: prev.axis === "z" ? "z" : "x" });
       }
     }
-  } catch {}
+    for (const [key, prev] of knownPortals.entries()) {
+      if (!nextKeys.has(key)) pendingPortalClears.set(key, prev);
+    }
+    cachedPortals = portals;
+    let hadUnloaded = false;
+    for (const p of portals) {
+      const entry = { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis === "z" ? "z" : "x" };
+      const key = portalCoordKey(entry);
+      pendingPortalClears.delete(key);
+      knownPortals.set(key, entry);
+      const desired = portalsEnabledCached && p.active && PORTAL_COLORS.has(p.colorKey)
+        ? `futurebridge:portal_${p.colorKey}`
+        : "minecraft:air";
+      if (!applyPortalBlockState(p, desired)) hadUnloaded = true;
+    }
+    const allCleared = flushPendingPortalClears();
+    saveKnownPortals();
+    if (typeof targetVersion === "number") lastKnownPortalVersion = targetVersion;
+    unreconciledPortalSync = hadUnloaded || !allCleared;
+  } catch {
+    unreconciledPortalSync = true;
+  }
 }
 
 // =========================================================================
@@ -3851,9 +4070,20 @@ if (world.afterEvents?.playerBreakBlock) {
   world.afterEvents.playerBreakBlock.subscribe(event => {
     const brokenId = event.brokenBlockPermutation?.type?.id;
     if (!isQuartzTypeId(brokenId) && !String(brokenId).startsWith("futurebridge:portal_")) return;
-    if (!isEnrolled()) return;
     const dim = event.dimension;
     const loc = event.block.location;
+    if (!isEnrolled()) {
+      for (const p of Array.from(knownPortals.values())) {
+        if (p.dimensionId !== dim.id) continue;
+        const dx = p.axis === "x" ? Math.abs(loc.x - (p.originX + 1.5)) : Math.abs(loc.x - p.originX);
+        const dz = p.axis === "z" ? Math.abs(loc.z - (p.originZ + 1.5)) : Math.abs(loc.z - p.originZ);
+        if (dx <= 2.5 && dz <= 2.5 && loc.y >= p.originY && loc.y <= p.originY + 5) {
+          fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, "minecraft:air");
+        }
+      }
+      if (String(brokenId).startsWith("futurebridge:portal_")) clearConnectedPortalBlocks(dim, loc);
+      return;
+    }
     void (async () => {
       try {
         const res = await apiRequest(`/v1/portals?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
@@ -3888,6 +4118,14 @@ function findPortalAt(dimId, loc) {
 
 // 5-second hotbar countdown while standing inside an active FutureBridge Portal, with anti-loop arrival grace.
 system.runInterval(() => {
+  if (isBridgeUnconfiguredOrRevoked()) {
+    for (const player of world.getAllPlayers()) {
+      let block;
+      try { block = player.dimension.getBlock(player.location); } catch { continue; }
+      if (isPortalBlock(block)) clearConnectedPortalBlocks(player.dimension, player.location);
+    }
+    return;
+  }
   if (!isEnrolled()) return;
   const now = Date.now();
   for (const player of world.getAllPlayers()) {
@@ -3916,7 +4154,11 @@ system.runInterval(() => {
     if (now < (portalCooldowns.get(player.id) || 0)) continue;
 
     const matched = findPortalAt(player.dimension.id, player.location);
-    if (!matched) continue;
+    if (!matched) {
+      if (!portalsEnabledCached) clearConnectedPortalBlocks(player.dimension, player.location);
+      else reconcilePortalsForLoadedChunks();
+      continue;
+    }
     const portalKey = `${matched.dimensionId}:${matched.originX},${matched.originY},${matched.originZ}`;
     let entry = portalCountdowns.get(player.id);
     if (!entry || entry.portalKey !== portalKey) {
@@ -4301,7 +4543,7 @@ system.beforeEvents.startup.subscribe(event => {
         if (!tokens.length) {
           const mf = await new ModalFormData()
             .title("Cross-Server Teleport (/ctp)")
-            .textField("Arguments (victim dest [server|@h|@d])", "@s 0 80 0 Gildma", { defaultValue: "" })
+            .textField("Arguments (victim dest [server|@h|@d])", "@s 0 80 0 SurvivalServer", { defaultValue: "" })
             .show(player);
           if (mf.canceled || !Array.isArray(mf.formValues)) return;
           tokens = String(mf.formValues[0] || "").trim().split(/\s+/).filter(Boolean);
@@ -4413,8 +4655,8 @@ system.beforeEvents.startup.subscribe(event => {
           const form = new ModalFormData()
             .title("S-to-A SPI Setup")
             .textField("API base URL (example: https://fb.dynamintworks.com)", "https://fb.dynamintworks.com", { defaultValue: bridgeConfig?.apiUrl || "" })
-            .textField("Stable server ID (example: CocoaSMP)", "CocoaSMP", { defaultValue: bridgeConfig?.serverId || "" })
-            .textField("Server display name", "CocoaSMP", { defaultValue: bridgeConfig?.serverName || "" })
+            .textField("Stable server ID (example: HubServer)", "HubServer", { defaultValue: bridgeConfig?.serverId || "" })
+            .textField("Server display name", "HubServer", { defaultValue: bridgeConfig?.serverName || "" })
             .textField("Server provider (optional)", "exaroton / pterodactyl / self-hosted", { defaultValue: bridgeConfig?.serverProvider || "" })
             .textField("Minecraft version (optional)", "1.26.71.1", { defaultValue: bridgeConfig?.mcVersion || "" })
             .toggle("Set as Home Server? (only 1 allowed)", { defaultValue: false });
@@ -4470,11 +4712,29 @@ system.beforeEvents.startup.subscribe(event => {
 // Dynamic properties are unavailable during early script execution. Load them on a later tick.
 system.runTimeout(() => {
   bridgeConfig = loadBridgeConfig();
+  loadKnownPortals();
+  if (!bridgeConfig) clearAllKnownPortals({ clearCache: true });
   console.warn(`[FutureBridge SPI] Startup config loaded: ${bridgeConfig ? `serverId=${bridgeConfig.serverId}` : "unconfigured"}.`);
 }, 1);
 system.runTimeout(() => { void verifyEnrollment(); }, 40);
+// Fast local chunk-load portal reconciliation (5s interval, zero API calls; turns off deregistered/stale portals as chunks load).
+system.runInterval(() => {
+  if (world.getAllPlayers().length === 0) return;
+  if (isBridgeUnconfiguredOrRevoked()) {
+    if (pendingPortalClears.size > 0 || knownPortals.size > 0 || cachedPortals.length > 0) {
+      clearAllKnownPortals({ clearCache: true });
+    }
+    return;
+  }
+  if (isEnrolled() && (unreconciledPortalSync || pendingPortalClears.size > 0)) {
+    reconcilePortalsForLoadedChunks();
+  }
+}, 100);
 // Zero-idle portal sync (60s safety interval; also triggers immediately when heartbeat reports a new portalVersion).
-system.runInterval(() => { if (isEnrolled() && world.getAllPlayers().length > 0) void syncPortalStates(); }, 1200);
+system.runInterval(() => {
+  if (world.getAllPlayers().length === 0) return;
+  if (isBridgeUnconfiguredOrRevoked() || isEnrolled()) void syncPortalStates();
+}, 1200);
 system.runInterval(() => { if (bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken) { void verifyEnrollment(); } }, 100);
 // Single batched presence heartbeat per server (replaces per-player presence + summary polling!).
 system.runInterval(() => {
