@@ -1528,10 +1528,11 @@ async function consumePortalArrival(player, playerId) {
     }
     if (!Number.isInteger(arrival.originX) || !Number.isInteger(arrival.originY) || !Number.isInteger(arrival.originZ)) return false;
     const dim = world.getDimension(arrival.dimensionId);
-    // Dead center inside the 4x5 destination portal's 2x3 hollow interior (feet on bottom quartz border).
+    const arrivalWidth = normalizePortalWidth(arrival.width);
+    // Dead center inside the destination portal's hollow interior (feet on bottom quartz border).
     const dest = arrival.axis === "x"
-      ? { x: arrival.originX + 2.0, y: arrival.originY + 1, z: arrival.originZ + 0.5 }
-      : { x: arrival.originX + 0.5, y: arrival.originY + 1, z: arrival.originZ + 2.0 };
+      ? { x: arrival.originX + arrivalWidth / 2.0, y: arrival.originY + 1, z: arrival.originZ + 0.5 }
+      : { x: arrival.originX + 0.5, y: arrival.originY + 1, z: arrival.originZ + arrivalWidth / 2.0 };
     portalArrivalGrace.set(player.id, Date.now() + PORTAL_ARRIVAL_GRACE_MS);
     portalMustExit.add(player.id);
     portalCountdowns.delete(player.id);
@@ -2969,8 +2970,14 @@ async function openStenDashboard(player) {
 }
 
 // =========================================================================
-// FutureBridge Portals (4x5 quartz frame; flat plane; operator-only ignite)
+// FutureBridge Portals (4x5 to 23x23 quartz frame; flat plane; operator-only ignite)
 // =========================================================================
+const PORTAL_MIN_WIDTH = 4;
+const PORTAL_MAX_WIDTH = 23;
+const PORTAL_MIN_HEIGHT = 5;
+const PORTAL_MAX_HEIGHT = 23;
+const PORTAL_DEFAULT_WIDTH = 4;
+const PORTAL_DEFAULT_HEIGHT = 5;
 const QUARTZ_BLOCK_IDS = new Set([
   "minecraft:quartz_block",
   "minecraft:smooth_quartz",
@@ -2981,56 +2988,144 @@ const QUARTZ_BLOCK_IDS = new Set([
 function isQuartzTypeId(typeId) { return typeof typeId === "string" && QUARTZ_BLOCK_IDS.has(typeId); }
 function isQuartz(block) { return isQuartzTypeId(block?.typeId); }
 function isPortalBlock(block) { return typeof block?.typeId === "string" && block.typeId.startsWith("futurebridge:portal_"); }
+function isPortalInteriorEmpty(block) { return Boolean(block && (block.isAir || isPortalBlock(block))); }
+function normalizePortalWidth(raw) {
+  if (raw == null || raw === "") return PORTAL_DEFAULT_WIDTH;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) return PORTAL_DEFAULT_WIDTH;
+  return Math.min(PORTAL_MAX_WIDTH, Math.max(PORTAL_MIN_WIDTH, n));
+}
+function normalizePortalHeight(raw) {
+  if (raw == null || raw === "") return PORTAL_DEFAULT_HEIGHT;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) return PORTAL_DEFAULT_HEIGHT;
+  return Math.min(PORTAL_MAX_HEIGHT, Math.max(PORTAL_MIN_HEIGHT, n));
+}
+function isBlockOnOrInPortal(p, loc) {
+  const width = normalizePortalWidth(p.width);
+  const height = normalizePortalHeight(p.height);
+  const bx = Math.floor(loc.x);
+  const by = Math.floor(loc.y);
+  const bz = Math.floor(loc.z);
+  if (by < p.originY || by > p.originY + height - 1) return false;
+  if (p.axis === "z") {
+    return bx === p.originX && bz >= p.originZ && bz <= p.originZ + width - 1;
+  }
+  return bz === p.originZ && bx >= p.originX && bx <= p.originX + width - 1;
+}
 
 function detectQuartzPortal(dim, hitLoc) {
-  // Test both X-spanning (width along X) and Z-spanning (width along Z) 4x5 quartz frames (2x3 hollow interior).
+  // Fast boundary-walk detection for rectangular quartz frames from 4x5 up to 23x23 (2x3 to 21x21 hollow interior).
   const baseX = Math.floor(hitLoc.x);
   const baseY = Math.floor(hitLoc.y);
   const baseZ = Math.floor(hitLoc.z);
-  const candidates = [
-    [baseX, baseY, baseZ],
-    [baseX + 1, baseY, baseZ], [baseX - 1, baseY, baseZ],
-    [baseX, baseY, baseZ + 1], [baseX, baseY, baseZ - 1],
-    [baseX, baseY + 1, baseZ], [baseX, baseY - 1, baseZ]
+  const inPlaneOffsets = [
+    [0, 1], [0, -1], [1, 0], [-1, 0],
+    [1, 1], [1, -1], [-1, 1], [-1, -1],
+    [0, 0]
   ];
-  for (const [hx, hy, hz] of candidates) {
-    for (const axis of ["x", "z"]) {
-      for (let uOff = -3; uOff <= 3; uOff++) {
-        for (let vOff = -4; vOff <= 0; vOff++) {
-          const ox = hx + (axis === "x" ? uOff : 0);
-          const oy = hy + vOff;
-          const oz = hz + (axis === "z" ? uOff : 0);
-          let ok = true;
-          for (let u = 0; u < 4 && ok; u++) {
-            for (let v = 0; v < 5 && ok; v++) {
-              const x = ox + (axis === "x" ? u : 0);
-              const y = oy + v;
-              const z = oz + (axis === "z" ? u : 0);
-              const block = dim.getBlock({ x, y, z });
-              const isBorder = u === 0 || u === 3 || v === 0 || v === 4;
-              if (isBorder) {
-                if (!isQuartz(block)) ok = false;
-              } else {
-                if (block && !block.isAir && !isPortalBlock(block)) ok = false;
-              }
-            }
+  const maxInteriorWidth = PORTAL_MAX_WIDTH - 2;
+  const maxInteriorHeight = PORTAL_MAX_HEIGHT - 2;
+  const tested = new Set();
+
+  for (const axis of ["x", "z"]) {
+    const baseU = axis === "x" ? baseX : baseZ;
+    const perp = axis === "x" ? baseZ : baseX;
+    const getAt = (u, y) => {
+      try {
+        return dim.getBlock(axis === "x" ? { x: u, y, z: perp } : { x: perp, y, z: u });
+      } catch {
+        return null;
+      }
+    };
+
+    for (const [du, dy] of inPlaneOffsets) {
+      const seedU = baseU + du;
+      const seedY = baseY + dy;
+      if (!isPortalInteriorEmpty(getAt(seedU, seedY))) continue;
+
+      // 1. Scan down to the bottom quartz border.
+      let originY = null;
+      for (let step = 1; step <= maxInteriorHeight; step++) {
+        const blk = getAt(seedU, seedY - step);
+        if (isPortalInteriorEmpty(blk)) continue;
+        if (isQuartz(blk)) originY = seedY - step;
+        break;
+      }
+      if (originY === null) continue;
+      const interiorBottomY = originY + 1;
+
+      // 2. Scan left (-u) along the interior bottom row to find minU (originU).
+      let originU = null;
+      for (let step = 1; step <= maxInteriorWidth; step++) {
+        const blk = getAt(seedU - step, interiorBottomY);
+        if (isPortalInteriorEmpty(blk)) continue;
+        if (isQuartz(blk)) originU = seedU - step;
+        break;
+      }
+      if (originU === null) continue;
+
+      // 3. Scan right (+u) along the interior bottom row to find maxU.
+      let maxU = null;
+      for (let step = 1; step <= maxInteriorWidth; step++) {
+        const blk = getAt(seedU + step, interiorBottomY);
+        if (isPortalInteriorEmpty(blk)) continue;
+        if (isQuartz(blk)) maxU = seedU + step;
+        break;
+      }
+      if (maxU === null) continue;
+
+      const width = maxU - originU + 1;
+      if (width < PORTAL_MIN_WIDTH || width > PORTAL_MAX_WIDTH) continue;
+
+      // 4. Scan up (+y) from interiorBottomY to find top quartz border.
+      let maxY = null;
+      for (let step = 1; step <= maxInteriorHeight; step++) {
+        const blk = getAt(seedU, interiorBottomY + step);
+        if (isPortalInteriorEmpty(blk)) continue;
+        if (isQuartz(blk)) maxY = interiorBottomY + step;
+        break;
+      }
+      if (maxY === null) continue;
+
+      const height = maxY - originY + 1;
+      if (height < PORTAL_MIN_HEIGHT || height > PORTAL_MAX_HEIGHT) continue;
+
+      const ox = axis === "x" ? originU : baseX;
+      const oz = axis === "z" ? originU : baseZ;
+      const key = `${axis}:${ox},${originY},${oz}:${width}x${height}`;
+      if (tested.has(key)) continue;
+      tested.add(key);
+
+      // 5. Validate full outer quartz perimeter and hollow interior once.
+      let ok = true;
+      for (let u = 0; u < width && ok; u++) {
+        for (let v = 0; v < height && ok; v++) {
+          const blk = getAt(originU + u, originY + v);
+          const isBorder = u === 0 || u === width - 1 || v === 0 || v === height - 1;
+          if (isBorder) {
+            if (!isQuartz(blk)) ok = false;
+          } else {
+            if (!isPortalInteriorEmpty(blk)) ok = false;
           }
-          if (!ok) continue;
-          return { originX: ox, originY: oy, originZ: oz, axis };
         }
       }
+      if (!ok) continue;
+      return { originX: ox, originY, originZ: oz, axis, width, height };
     }
   }
   return null;
 }
 
-function fillPortalInterior(dim, originX, originY, originZ, axis, blockTypeId) {
+function fillPortalInterior(dim, originX, originY, originZ, axis, blockTypeId, width = PORTAL_DEFAULT_WIDTH, height = PORTAL_DEFAULT_HEIGHT) {
+  const w = normalizePortalWidth(width);
+  const h = normalizePortalHeight(height);
   let perm = null;
   if (blockTypeId.startsWith("futurebridge:portal_")) {
     try { perm = BlockPermutation.resolve(blockTypeId, { "futurebridge:axis": axis }); } catch {}
   }
-  for (let u = 1; u <= 2; u++) {
-    for (let v = 1; v <= 3; v++) {
+  for (let u = 1; u <= w - 2; u++) {
+    for (let v = 1; v <= h - 2; v++) {
       const x = originX + (axis === "x" ? u : 0);
       const y = originY + v;
       const z = originZ + (axis === "z" ? u : 0);
@@ -3059,7 +3154,15 @@ function loadKnownPortals() {
     if (!Array.isArray(parsed)) return;
     for (const p of parsed) {
       if (p && typeof p.dimensionId === "string" && Number.isInteger(p.originX) && Number.isInteger(p.originY) && Number.isInteger(p.originZ) && (p.axis === "x" || p.axis === "z")) {
-        knownPortals.set(portalCoordKey(p), { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis });
+        knownPortals.set(portalCoordKey(p), {
+          dimensionId: p.dimensionId,
+          originX: p.originX,
+          originY: p.originY,
+          originZ: p.originZ,
+          axis: p.axis,
+          width: normalizePortalWidth(p.width),
+          height: normalizePortalHeight(p.height)
+        });
       }
     }
   } catch {}
@@ -3072,9 +3175,18 @@ function saveKnownPortals() {
 }
 function rememberKnownPortal(p) {
   if (!p || typeof p.dimensionId !== "string" || !Number.isInteger(p.originX) || !Number.isInteger(p.originY) || !Number.isInteger(p.originZ)) return;
-  const entry = { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis === "z" ? "z" : "x" };
+  const entry = {
+    dimensionId: p.dimensionId,
+    originX: p.originX,
+    originY: p.originY,
+    originZ: p.originZ,
+    axis: p.axis === "z" ? "z" : "x",
+    width: normalizePortalWidth(p.width),
+    height: normalizePortalHeight(p.height)
+  };
   const key = portalCoordKey(entry);
-  if (!knownPortals.has(key)) {
+  const prev = knownPortals.get(key);
+  if (!prev || prev.width !== entry.width || prev.height !== entry.height) {
     knownPortals.set(key, entry);
     saveKnownPortals();
   }
@@ -3084,13 +3196,14 @@ function clearConnectedPortalBlocks(dim, startLoc) {
   const sx = Math.floor(startLoc.x), sy = Math.floor(startLoc.y), sz = Math.floor(startLoc.z);
   const visited = new Set();
   const queue = [{ x: sx, y: sy, z: sz }];
+  let head = 0;
   let cleared = 0;
-  while (queue.length && cleared < 12) {
-    const cur = queue.shift();
+  while (head < queue.length && cleared < 500) {
+    const cur = queue[head++];
     const k = `${cur.x},${cur.y},${cur.z}`;
     if (visited.has(k)) continue;
     visited.add(k);
-    if (Math.abs(cur.x - sx) > 4 || Math.abs(cur.y - sy) > 4 || Math.abs(cur.z - sz) > 4) continue;
+    if (Math.abs(cur.x - sx) > 23 || Math.abs(cur.y - sy) > 23 || Math.abs(cur.z - sz) > 23) continue;
     let blk;
     try { blk = dim.getBlock(cur); } catch { continue; }
     if (!blk || !isPortalBlock(blk)) continue;
@@ -3106,10 +3219,12 @@ function applyPortalBlockState(p, desired) {
   let dim;
   try { dim = world.getDimension(p.dimensionId); } catch { return true; }
   const axis = p.axis === "z" ? "z" : "x";
+  const width = normalizePortalWidth(p.width);
+  const height = normalizePortalHeight(p.height);
   let needsRefresh = false;
   let canMutate = false;
-  for (let u = 1; u <= 2; u++) {
-    for (let v = 1; v <= 3; v++) {
+  for (let u = 1; u <= width - 2; u++) {
+    for (let v = 1; v <= height - 2; v++) {
       const loc = {
         x: p.originX + (axis === "x" ? u : 0),
         y: p.originY + v,
@@ -3132,7 +3247,7 @@ function applyPortalBlockState(p, desired) {
     }
   }
   if (needsRefresh && canMutate) {
-    fillPortalInterior(dim, p.originX, p.originY, p.originZ, axis, desired);
+    fillPortalInterior(dim, p.originX, p.originY, p.originZ, axis, desired, width, height);
   }
   return true;
 }
@@ -3149,7 +3264,15 @@ function flushPendingPortalClears() {
 }
 function clearAllKnownPortals({ clearCache = true } = {}) {
   for (const p of cachedPortals) {
-    const entry = { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis === "z" ? "z" : "x" };
+    const entry = {
+      dimensionId: p.dimensionId,
+      originX: p.originX,
+      originY: p.originY,
+      originZ: p.originZ,
+      axis: p.axis === "z" ? "z" : "x",
+      width: normalizePortalWidth(p.width),
+      height: normalizePortalHeight(p.height)
+    };
     pendingPortalClears.set(portalCoordKey(entry), entry);
   }
   for (const [key, p] of knownPortals.entries()) {
@@ -3196,7 +3319,7 @@ async function openPortalTargetForm(player, dim, portal) {
   }
   const form = new ActionFormData()
     .title(rawTrans("fb.portal.link_title"))
-    .body("Select the destination server for this portal. Once the partner server also builds a 4x5 portal targeting this server, the link activates automatically.");
+    .body("Select the destination server for this portal. Once the partner server also builds a quartz portal (4x5 to 23x23) targeting this server, the link activates automatically.");
   for (const srv of targets) {
     form.button(`${srv.serverName || srv.serverId} (${srv.status || "unknown"})`);
   }
@@ -3206,6 +3329,8 @@ async function openPortalTargetForm(player, dim, portal) {
   const chosen = targets[pick.selection];
   if (!chosen?.serverId) return;
 
+  const width = normalizePortalWidth(portal.width);
+  const height = normalizePortalHeight(portal.height);
   const actRes = await apiRequest('/v1/portals/activate', HttpRequestMethod.Post, {
     serverId: currentServerId(),
     targetServerId: chosen.serverId,
@@ -3213,7 +3338,9 @@ async function openPortalTargetForm(player, dim, portal) {
     originX: portal.originX,
     originY: portal.originY,
     originZ: portal.originZ,
-    axis: portal.axis
+    axis: portal.axis,
+    width,
+    height
   });
   console.warn(`[FutureBridge Portal] API /v1/portals/activate HTTP ${actRes.status}: ${actRes.body}`);
   const body = parseBody(actRes, "Portal Activate");
@@ -3222,12 +3349,14 @@ async function openPortalTargetForm(player, dim, portal) {
     return;
   }
   const label = chosen.serverName || chosen.serverId;
-  rememberKnownPortal({ dimensionId: dim.id, originX: portal.originX, originY: portal.originY, originZ: portal.originZ, axis: portal.axis });
+  const effectiveWidth = normalizePortalWidth(body.width ?? width);
+  const effectiveHeight = normalizePortalHeight(body.height ?? height);
+  rememberKnownPortal({ dimensionId: dim.id, originX: portal.originX, originY: portal.originY, originZ: portal.originZ, axis: portal.axis, width: effectiveWidth, height: effectiveHeight });
   if (body.active && PORTAL_COLORS.has(body.colorKey)) {
-    fillPortalInterior(dim, portal.originX, portal.originY, portal.originZ, portal.axis, `futurebridge:portal_${body.colorKey}`);
+    fillPortalInterior(dim, portal.originX, portal.originY, portal.originZ, portal.axis, `futurebridge:portal_${body.colorKey}`, effectiveWidth, effectiveHeight);
     tellRaw(player, "fb.portal.linked", [label, String(body.colorKey || "")]);
   } else {
-    fillPortalInterior(dim, portal.originX, portal.originY, portal.originZ, portal.axis, "minecraft:air");
+    fillPortalInterior(dim, portal.originX, portal.originY, portal.originZ, portal.axis, "minecraft:air", effectiveWidth, effectiveHeight);
     tellRaw(player, "fb.portal.waiting_pair", [label, label, String(bridgeConfig?.serverName || currentServerId())]);
   }
   void syncPortalStates();
@@ -3260,16 +3389,36 @@ async function syncPortalStates(targetVersion = null) {
     for (const prev of cachedPortals) {
       const key = portalCoordKey(prev);
       if (!nextKeys.has(key)) {
-        pendingPortalClears.set(key, { dimensionId: prev.dimensionId, originX: prev.originX, originY: prev.originY, originZ: prev.originZ, axis: prev.axis === "z" ? "z" : "x" });
+        pendingPortalClears.set(key, {
+          dimensionId: prev.dimensionId,
+          originX: prev.originX,
+          originY: prev.originY,
+          originZ: prev.originZ,
+          axis: prev.axis === "z" ? "z" : "x",
+          width: normalizePortalWidth(prev.width),
+          height: normalizePortalHeight(prev.height)
+        });
       }
     }
     for (const [key, prev] of knownPortals.entries()) {
       if (!nextKeys.has(key)) pendingPortalClears.set(key, prev);
     }
-    cachedPortals = portals;
+    cachedPortals = portals.map(p => ({
+      ...p,
+      width: normalizePortalWidth(p.width),
+      height: normalizePortalHeight(p.height)
+    }));
     let hadUnloaded = false;
-    for (const p of portals) {
-      const entry = { dimensionId: p.dimensionId, originX: p.originX, originY: p.originY, originZ: p.originZ, axis: p.axis === "z" ? "z" : "x" };
+    for (const p of cachedPortals) {
+      const entry = {
+        dimensionId: p.dimensionId,
+        originX: p.originX,
+        originY: p.originY,
+        originZ: p.originZ,
+        axis: p.axis === "z" ? "z" : "x",
+        width: p.width,
+        height: p.height
+      };
       const key = portalCoordKey(entry);
       pendingPortalClears.delete(key);
       knownPortals.set(key, entry);
@@ -4050,11 +4199,11 @@ if (world.beforeEvents?.playerInteractWithBlock) {
           return;
         }
         if (!portal) {
-          console.warn(`[FutureBridge Portal] No valid 4x5 quartz frame found near (${hitLoc.x},${hitLoc.y},${hitLoc.z}) block=${blockType} dim=${dimId}`);
+          console.warn(`[FutureBridge Portal] No valid quartz frame (4x5 to 23x23) found near (${hitLoc.x},${hitLoc.y},${hitLoc.z}) block=${blockType} dim=${dimId}`);
           tellRaw(player, "fb.portal.invalid_frame");
           return;
         }
-        console.warn(`[FutureBridge Portal] Detected 4x5 frame origin=(${portal.originX},${portal.originY},${portal.originZ}) axis=${portal.axis}; opening target server picker.`);
+        console.warn(`[FutureBridge Portal] Detected ${portal.width}x${portal.height} frame origin=(${portal.originX},${portal.originY},${portal.originZ}) axis=${portal.axis}; opening target server picker.`);
         try {
           await openPortalTargetForm(player, dim, portal);
         } catch (error) {
@@ -4075,10 +4224,8 @@ if (world.afterEvents?.playerBreakBlock) {
     if (!isEnrolled()) {
       for (const p of Array.from(knownPortals.values())) {
         if (p.dimensionId !== dim.id) continue;
-        const dx = p.axis === "x" ? Math.abs(loc.x - (p.originX + 1.5)) : Math.abs(loc.x - p.originX);
-        const dz = p.axis === "z" ? Math.abs(loc.z - (p.originZ + 1.5)) : Math.abs(loc.z - p.originZ);
-        if (dx <= 2.5 && dz <= 2.5 && loc.y >= p.originY && loc.y <= p.originY + 5) {
-          fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, "minecraft:air");
+        if (isBlockOnOrInPortal(p, loc)) {
+          fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, "minecraft:air", p.width, p.height);
         }
       }
       if (String(brokenId).startsWith("futurebridge:portal_")) clearConnectedPortalBlocks(dim, loc);
@@ -4091,10 +4238,8 @@ if (world.afterEvents?.playerBreakBlock) {
         const { portals = [] } = parseBody(res, "Portal List");
         for (const p of portals) {
           if (p.dimensionId !== dim.id) continue;
-          const dx = p.axis === "x" ? Math.abs(loc.x - (p.originX + 1.5)) : Math.abs(loc.x - p.originX);
-          const dz = p.axis === "z" ? Math.abs(loc.z - (p.originZ + 1.5)) : Math.abs(loc.z - p.originZ);
-          if (dx <= 2.5 && dz <= 2.5 && loc.y >= p.originY && loc.y <= p.originY + 5) {
-            fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, "minecraft:air");
+          if (isBlockOnOrInPortal(p, loc)) {
+            fillPortalInterior(dim, p.originX, p.originY, p.originZ, p.axis, "minecraft:air", p.width, p.height);
             await apiRequest('/v1/portals/unregister', HttpRequestMethod.Post, {
               serverId: currentServerId(), dimensionId: p.dimensionId,
               originX: p.originX, originY: p.originY, originZ: p.originZ
@@ -4110,9 +4255,11 @@ if (world.afterEvents?.playerBreakBlock) {
 function findPortalAt(dimId, loc) {
   return cachedPortals.find(p => {
     if (!p.active || p.dimensionId !== dimId) return false;
-    const inY = loc.y >= p.originY && loc.y <= p.originY + 4;
-    if (p.axis === "x") return inY && Math.abs(loc.z - p.originZ) <= 1.2 && loc.x >= p.originX && loc.x <= p.originX + 3;
-    return inY && Math.abs(loc.x - p.originX) <= 1.2 && loc.z >= p.originZ && loc.z <= p.originZ + 3;
+    const width = normalizePortalWidth(p.width);
+    const height = normalizePortalHeight(p.height);
+    const inY = loc.y >= p.originY && loc.y <= p.originY + height - 1;
+    if (p.axis === "x") return inY && Math.abs(loc.z - p.originZ) <= 1.2 && loc.x >= p.originX && loc.x <= p.originX + width - 1;
+    return inY && Math.abs(loc.x - p.originX) <= 1.2 && loc.z >= p.originZ && loc.z <= p.originZ + width - 1;
   });
 }
 
@@ -4267,15 +4414,17 @@ system.runInterval(() => {
     if (!p.active) continue;
     let dim;
     try { dim = world.getDimension(p.dimensionId); } catch { continue; }
-    const cx = p.originX + (p.axis === "x" ? 1.5 : 0.5);
-    const cz = p.originZ + (p.axis === "z" ? 1.5 : 0.5);
-    const cy = p.originY + 2.5;
-    const near = players.some(pl => pl.dimension.id === p.dimensionId && Math.abs(pl.location.x - cx) < 20 && Math.abs(pl.location.z - cz) < 20 && Math.abs(pl.location.y - cy) < 16);
+    const width = normalizePortalWidth(p.width);
+    const height = normalizePortalHeight(p.height);
+    const cx = p.originX + (p.axis === "x" ? width / 2.0 : 0.5);
+    const cz = p.originZ + (p.axis === "z" ? width / 2.0 : 0.5);
+    const cy = p.originY + height / 2.0;
+    const near = players.some(pl => pl.dimension.id === p.dimensionId && Math.abs(pl.location.x - cx) < 20 + width / 2 && Math.abs(pl.location.z - cz) < 20 + width / 2 && Math.abs(pl.location.y - cy) < 16 + height / 2);
     if (!near) continue;
     for (let i = 0; i < 4; i++) {
-      const px = p.axis === "x" ? p.originX + 1 + Math.random() * 2 : p.originX + Math.random();
-      const pz = p.axis === "z" ? p.originZ + 1 + Math.random() * 2 : p.originZ + Math.random();
-      const py = p.originY + 1 + Math.random() * 3;
+      const px = p.axis === "x" ? p.originX + 1 + Math.random() * (width - 2) : p.originX + Math.random();
+      const pz = p.axis === "z" ? p.originZ + 1 + Math.random() * (width - 2) : p.originZ + Math.random();
+      const py = p.originY + 1 + Math.random() * (height - 2);
       try { dim.spawnParticle("minecraft:portal_reverse_particle", { x: px, y: py, z: pz }); } catch {}
     }
   }

@@ -169,4 +169,32 @@ test('add-on scripts satisfy no-XUID, privacy, 4x5 flat portal, 5s countdown, an
   assert.match(latestScript, /async function syncPortalStates[\s\S]{0,200}isBridgeUnconfiguredOrRevoked\(\)[\s\S]{0,80}clearAllKnownPortals/, 'syncPortalStates must clear portals when unconfigured or revoked instead of early-returning');
   assert.match(latestScript, /onResetServerConfig:[\s\S]{0,400}clearAllKnownPortals\(\)/, 'STEN reset must clear active portals');
   assert.match(latestScript, /heartbeat\.status === 401 \|\| heartbeat\.status === 403 \|\| heartbeat\.status === 404[\s\S]{0,400}clearAllKnownPortals\(\)/, 'Deregistered/revoked heartbeat must clear active portals');
+
+  // Issue #14: Custom Portal Dimensions (4x5 to 23x23) in active .64 BP and .48 RP.
+  assert.equal(latestScript.includes('PORTAL_MIN_WIDTH = 4'), true, 'Expected PORTAL_MIN_WIDTH = 4');
+  assert.equal(latestScript.includes('PORTAL_MAX_WIDTH = 23'), true, 'Expected PORTAL_MAX_WIDTH = 23');
+  assert.equal(latestScript.includes('PORTAL_MIN_HEIGHT = 5'), true, 'Expected PORTAL_MIN_HEIGHT = 5');
+  assert.equal(latestScript.includes('PORTAL_MAX_HEIGHT = 23'), true, 'Expected PORTAL_MAX_HEIGHT = 23');
+  assert.equal(latestScript.includes('normalizePortalWidth'), true, 'Expected normalizePortalWidth helper');
+  assert.equal(latestScript.includes('normalizePortalHeight'), true, 'Expected normalizePortalHeight helper');
+  assert.match(latestScript, /function detectQuartzPortal\(dim, hitLoc\)[\s\S]{0,3600}return \{ originX: ox, originY, originZ: oz, axis, width, height \};/, 'detectQuartzPortal must return width and height via boundary-walk');
+  assert.match(latestScript, /\/v1\/portals\/activate[\s\S]{0,350}width[\s\S]{0,60}height/, '/v1/portals/activate payload must include width and height');
+  assert.match(latestScript, /function findPortalAt\(dimId, loc\)[\s\S]{0,500}p\.originY \+ height - 1[\s\S]{0,200}p\.originX \+ width - 1/, 'findPortalAt must use dynamic width/height bounds');
+  assert.match(latestScript, /async function consumePortalArrival[\s\S]{0,3500}arrival\.originX \+ arrivalWidth \/ 2\.0[\s\S]{0,160}arrival\.originZ \+ arrivalWidth \/ 2\.0/, 'consumePortalArrival must center arrival dynamically using portal width');
+  assert.match(latestScript, /function clearConnectedPortalBlocks\(dim, startLoc\)[\s\S]{0,400}cleared < 500[\s\S]{0,300}Math\.abs\(cur\.x - sx\) > 23/, 'clearConnectedPortalBlocks must support clearing up to 23x23 portals');
+  assert.match(latestScript, /function fillPortalInterior\(dim, originX, originY, originZ, axis, blockTypeId, width = PORTAL_DEFAULT_WIDTH, height = PORTAL_DEFAULT_HEIGHT\)/, 'fillPortalInterior must accept optional width and height');
+
+  const latestRpDir = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.48');
+  const latestRpLangs = JSON.parse(fs.readFileSync(path.join(latestRpDir, 'texts/languages.json'), 'utf8'));
+  assert.equal(latestRpLangs.length, 29);
+  const latestEnText = fs.readFileSync(path.join(latestRpDir, 'texts/en_US.lang'), 'utf8');
+  const latestEnLineCount = latestEnText.trim().split('\n').length;
+  assert.match(latestEnText, /^fb\.portal\.waiting_pair=.*4x5 to 23x23/m, 'en_US waiting_pair must reference 4x5 to 23x23');
+  assert.match(latestEnText, /^fb\.portal\.invalid_frame=.*4x5 to 23x23/m, 'en_US invalid_frame must reference 4x5 to 23x23');
+  for (const locale of latestRpLangs) {
+    const localeText = fs.readFileSync(path.join(latestRpDir, `texts/${locale}.lang`), 'utf8');
+    assert.equal(localeText.trim().split('\n').length, latestEnLineCount, `Locale ${locale}.lang must preserve identical line count`);
+    assert.match(localeText, /^fb\.portal\.waiting_pair=.*23x23/m, `Locale ${locale}.lang waiting_pair must reference 23x23`);
+    assert.match(localeText, /^fb\.portal\.invalid_frame=.*23x23/m, `Locale ${locale}.lang invalid_frame must reference 23x23`);
+  }
 });
