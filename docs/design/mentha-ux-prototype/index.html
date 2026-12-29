@@ -1,0 +1,1353 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FutureBridge Web · Mentha UX Framework Prototype</title>
+  <link rel="icon" type="image/png" href="./assets/fb-logo.png">
+  <link rel="stylesheet" href="./css/mentha-ux.css">
+  <script src="./js/prototype.js" defer></script>
+</head>
+<body class="mentha-body mentha-body--botanical mentha-cursor">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <!-- =======================================================================
+       PROTOTYPE REVIEW DOCK (Stage 1 Navigation, Theme & State Simulator)
+       ======================================================================= -->
+  <nav class="proto-dock" aria-label="Prototype review controls">
+    <div class="proto-dock__group">
+      <span class="proto-dock__brand">
+        <span class="mentha-gem" aria-hidden="true"></span>
+        <span>Mentha UX Prototype · FutureBridge #22</span>
+      </span>
+      <div class="proto-seg" role="group" aria-label="Screen route switcher">
+        <button type="button" class="proto-seg__btn" data-route-target="setup" aria-pressed="false">/setup</button>
+        <button type="button" class="proto-seg__btn" data-route-target="login" aria-pressed="false">/login</button>
+        <button type="button" class="proto-seg__btn" data-route-target="register" aria-pressed="false">/register</button>
+        <button type="button" class="proto-seg__btn active" data-route-target="dashboard" aria-pressed="true">/dashboard</button>
+      </div>
+    </div>
+
+    <div class="proto-dock__group">
+      <div class="proto-seg" role="group" aria-label="UI state simulator">
+        <button type="button" class="proto-seg__btn active" data-ui-state="populated" aria-pressed="true">Populated</button>
+        <button type="button" class="proto-seg__btn" data-ui-state="loading" aria-pressed="false">Loading</button>
+        <button type="button" class="proto-seg__btn" data-ui-state="empty" aria-pressed="false">Empty</button>
+        <button type="button" class="proto-seg__btn" data-ui-state="error" aria-pressed="false">Error</button>
+      </div>
+      <button type="button" id="proto-modal-demo" class="btn btn-sm btn-danger">Modal Demo</button>
+      <button type="button" id="proto-theme-toggle" class="btn btn-sm" aria-pressed="false">Dark Mentha</button>
+      <button type="button" id="proto-cursor-toggle" class="btn btn-sm" aria-pressed="true">Cursor: Mentha</button>
+    </div>
+  </nav>
+
+  <!-- =======================================================================
+       SCREEN 1: 6-STEP API SETUP WIZARD (/setup)
+       ======================================================================= -->
+  <section data-screen="setup" class="auth-page" aria-label="6-Step API Setup Wizard" hidden>
+    <form id="fb-setup-wizard" class="mentha-window setup-shell" novalidate>
+      <aside class="setup-steps" aria-label="Setup steps">
+        <div class="brand-box">
+          <img src="./assets/fb-logo.png" alt="FutureBridge logo">
+          <div>
+            <div class="brand-title">FutureBridge<sup>API</sup></div>
+            <div class="brand-sub">Setup Wizard</div>
+          </div>
+        </div>
+        <button type="button" class="step-item active" data-step="1" aria-current="step"><span class="step-num">1</span><span>Welcome</span></button>
+        <button type="button" class="step-item" data-step="2"><span class="step-num">2</span><span>Environment</span></button>
+        <button type="button" class="step-item" data-step="3"><span class="step-num">3</span><span>Database</span></button>
+        <button type="button" class="step-item" data-step="4"><span class="step-num">4</span><span>API Config</span></button>
+        <button type="button" class="step-item" data-step="5"><span class="step-num">5</span><span>Security</span></button>
+        <button type="button" class="step-item" data-step="6"><span class="step-num">6</span><span>Review &amp; Install</span></button>
+        <div class="mt-auto dim small">v0.9.18 · Mentha UX</div>
+      </aside>
+
+      <div class="setup-main">
+        <div class="flex justify-between items-center mb-2 wrap gap-1">
+          <div>
+            <h1 class="m-0">FutureBridge API Setup</h1>
+            <p class="muted small m-0 mt-1">Initialize and configure a new FutureBridge API instance on this server.</p>
+          </div>
+          <span id="setup-step-label" class="mentha-pneumatic-pill small strong">Step 1 of 6</span>
+        </div>
+
+        <div id="setup-inline-err" class="flash flash-err" role="alert" hidden></div>
+
+        <!-- Step 1: Welcome -->
+        <div class="setup-pane active" data-step="1">
+          <div class="mentha-bento-card">
+            <h2 class="card-title mb-1">Welcome to FutureBridge API</h2>
+            <p class="muted mt-0">This guided setup initializes your self-hosted or VPS FutureBridge API for Minecraft Bedrock cross-server player identity, Player Cloud Data (PCD), and portal synchronization.</p>
+            <div class="stack-sm mt-2">
+              <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Configure Environment</strong> — choose Communal or Dual-DB Individual architecture</span></div>
+              <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Database Verification</strong> — confirm live MariaDB 11.4 connectivity</span></div>
+              <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Security &amp; Operator Access</strong> — create primary Admin account &amp; scoped API key</span></div>
+              <div class="flex items-center gap-2"><span class="mentha-gem" aria-hidden="true"></span><span><strong>Review &amp; Install</strong> — start managing your connected Bedrock servers</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: Environment & Architecture -->
+        <div class="setup-pane" data-step="2">
+          <div class="card-recessed">
+            <h2 class="card-title mb-1">Environment &amp; Architecture</h2>
+            <p class="muted small mt-0 mb-2">Choose your database layout carefully. <strong>Once selected, this cannot be changed unless you perform a Factory Reset (unlocking architecture).</strong></p>
+            <div class="arch-grid mb-2">
+              <label class="arch-card">
+                <span class="arch-card-head"><input type="radio" name="architecture_mode" value="communal" checked> Communal (Shared DB)</span>
+                <span class="small muted">Single MariaDB database holding both <strong>PEN</strong> (player data) and <strong>STEN</strong> (server/world data). Simplest setup &amp; lowest RAM.</span>
+              </label>
+              <label class="arch-card">
+                <span class="arch-card-head"><input type="radio" name="architecture_mode" value="individual"> Individual (PEN + STEN DBs)</span>
+                <span class="small muted">Two separate MariaDB databases with zero cross-DB foreign keys: <strong>PEN</strong> (19 tables) &amp; <strong>STEN</strong> (13 tables).</span>
+              </label>
+            </div>
+            <div id="arch-individual-fields" class="grid-2 mb-1" hidden>
+              <div class="field"><label for="setup-pen-db">PEN Database Name</label><input id="setup-pen-db" type="text" name="pen_database" value="futurebridge_pen" pattern="[A-Za-z0-9_]{1,64}"></div>
+              <div class="field"><label for="setup-sten-db">STEN Database Name</label><input id="setup-sten-db" type="text" name="sten_database" value="futurebridge_sten" pattern="[A-Za-z0-9_]{1,64}"></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="setup-api-ver">API Version</label><input id="setup-api-ver" type="text" value="v0.9.18" readonly></div>
+              <div class="field">
+                <label for="setup-diff">Default Synced Difficulty</label>
+                <select id="setup-diff" name="difficulty">
+                  <option value="peaceful">Peaceful</option>
+                  <option value="easy">Easy</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="hard">Hard</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3: Database Verification -->
+        <div class="setup-pane" data-step="3">
+          <div class="card-recessed">
+            <h2 class="card-title mb-2">Database Status</h2>
+            <div class="health-banner mb-2">
+              <span class="mentha-gem" aria-hidden="true"></span>
+              <span>MariaDB Connection: Healthy &amp; Connected (127.0.0.1:3306)</span>
+            </div>
+            <p class="muted small mt-0">Schema migrations run automatically on API startup with zero cross-database foreign keys between PEN and STEN:</p>
+            <div class="pill-list mt-1">
+              <span class="table-pill pen">fb_ppi</span>
+              <span class="table-pill pen">fb_pcds</span>
+              <span class="table-pill pen">fb_pcd_chest</span>
+              <span class="table-pill pen">fb_super_ender_chest</span>
+              <span class="table-pill sten">fb_sten_servers</span>
+              <span class="table-pill sten">fb_portals</span>
+              <span class="table-pill sten">fb_entity_transfers</span>
+              <span class="table-pill sten">fb_operator_requests</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 4: Default API Policies -->
+        <div class="setup-pane" data-step="4">
+          <div class="card-recessed">
+            <h2 class="card-title mb-2">Default API Policies</h2>
+            <label class="inline-check"><input type="checkbox" name="force_auto_ifsync" checked><span><strong>Force Auto IF-Sync</strong> — blocks manual /store &amp; /restore for non-op players</span></label>
+            <label class="inline-check"><input type="checkbox" name="home_join_only" checked><span><strong>Home-Only Direct Join Lock</strong> — non-ops must join via Home Server</span></label>
+            <label class="inline-check"><input type="checkbox" name="cross_messaging" checked><span><strong>Cross-Messaging Enabled</strong> — relay portal-linked chat &amp; death events</span></label>
+            <label class="inline-check"><input type="checkbox" name="world_sync"><span><strong>Enable World Sync</strong> — synchronize gamerules, weather &amp; time</span></label>
+          </div>
+        </div>
+
+        <!-- Step 5: Security & Operator Access -->
+        <div class="setup-pane" data-step="5">
+          <div class="card-recessed">
+            <h2 class="card-title mb-2">Create Operator Admin Account</h2>
+            <div class="grid-2">
+              <div class="field"><label for="setup-username">Username</label><input id="setup-username" type="text" name="username" value="admin" required minlength="3" maxlength="64" placeholder="admin"></div>
+              <div class="field"><label for="setup-display">Display Name</label><input id="setup-display" type="text" name="display_name" value="Mint (Operator)" placeholder="Mint (Operator)"></div>
+            </div>
+            <div class="field"><label for="setup-email">Email (optional)</label><input id="setup-email" type="email" name="email" placeholder="operator@example.com"></div>
+            <div class="field">
+              <label for="setup-pw">Password (8+ chars, leave blank to auto-generate)</label>
+              <div class="input-with-eye">
+                <input id="setup-pw" type="password" name="password" minlength="8" placeholder="Leave blank to auto-generate">
+                <button type="button" class="eye-toggle" data-eye-target="setup-pw" aria-label="Show password">
+                  <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 6: Review & Install -->
+        <div class="setup-pane" data-step="6">
+          <div class="mentha-bento-card">
+            <h2 class="card-title mb-2">Review &amp; Install</h2>
+            <div class="policy-row"><span class="muted">Architecture Mode</span><strong id="review-arch">Communal (Shared MariaDB)</strong></div>
+            <div class="policy-row"><span class="muted">Synced Difficulty</span><strong id="review-diff">NORMAL</strong></div>
+            <div class="policy-row"><span class="muted">Primary Admin</span><strong id="review-user">admin</strong></div>
+            <p class="muted small mt-2 mb-0">Clicking <strong>Initialize API</strong> creates your permanent admin credentials, generates a scoped <code>fbk_...</code> API key, saves your policy defaults, and signs you into the dashboard.</p>
+          </div>
+        </div>
+
+        <div class="setup-footer">
+          <a href="#login" class="btn btn-ghost" data-route-target="login">Cancel</a>
+          <div class="flex gap-1">
+            <button type="button" id="setup-prev" class="btn is-invisible">← Back</button>
+            <button type="button" id="setup-next" class="btn btn-primary">Next →</button>
+            <button type="submit" id="setup-finish" class="btn btn-primary" hidden>✓ Initialize API</button>
+          </div>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <!-- =======================================================================
+       SCREEN 2: OPERATOR LOGIN (/login) — Light Mentha Mint ID Bento Portal
+       ======================================================================= -->
+  <section data-screen="login" class="auth-page" aria-label="Operator Login" hidden>
+    <div class="mentha-window auth-shell">
+      <div class="mentha-window__header">
+        <div class="mentha-welcome-pill">
+          <span class="mentha-welcome-pill__orb" aria-hidden="true">
+            <img src="./assets/fb-logo.png" alt="">
+          </span>
+          <span>Welcome to FutureBridge!</span>
+        </div>
+        <div class="mentha-subtitle-tab">
+          Connected to <strong>FutureBridge API</strong> · v0.9.18
+        </div>
+      </div>
+
+      <div class="auth-grid">
+        <aside class="auth-brand">
+          <div class="auth-brand__top">
+            <img class="auth-brand__logo" src="./assets/fb-logo.png" alt="FutureBridge logo">
+            <div>
+              <h2>FB <sup class="auth-brand__sup">API</sup></h2>
+              <p class="muted small mt-1 mb-0">Cross-Server Player Synchronization for Minecraft Bedrock</p>
+            </div>
+          </div>
+
+          <div class="auth-bento-stack">
+            <button type="button" class="mentha-bento-mini" data-route-target="register">
+              <span class="small muted">Need operator access?</span>
+              <span class="mentha-bento-mini__label">New Operator →</span>
+            </button>
+            <button type="button" class="mentha-bento-mini" data-route-target="setup">
+              <span class="small muted">First-time server initialization</span>
+              <span class="mentha-bento-mini__label">Setup Wizard →</span>
+            </button>
+          </div>
+        </aside>
+
+        <div class="auth-body">
+          <h1>
+            <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span>Operator Login</span>
+          </h1>
+          <p class="subtitle">Access the FutureBridge API dashboard using your operator credentials or API key.</p>
+
+          <form data-demo-submit="Signed in as Mint (Operator)." data-demo-route="dashboard">
+            <div class="field">
+              <label for="login-user">Username or API Key</label>
+              <input id="login-user" type="text" name="username" required autocomplete="username" placeholder="Username or fbk_...">
+            </div>
+            <div class="field">
+              <label for="login-pw">Password</label>
+              <div class="input-with-eye">
+                <input id="login-pw" type="password" name="password" required autocomplete="current-password" placeholder="Password">
+                <button type="button" class="eye-toggle" data-eye-target="login-pw" aria-label="Show password">
+                  <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary w-full mt-1">→ Sign In</button>
+          </form>
+
+          <div class="mt-2 small muted flex justify-between wrap gap-1">
+            <a href="#register" data-route-target="register">Request an Operator Account</a>
+            <a href="#setup" data-route-target="setup">API Setup Wizard</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SCREEN 3: REQUEST AN OPERATOR ACCOUNT (/register)
+       ======================================================================= -->
+  <section data-screen="register" class="auth-page" aria-label="Request an Operator Account" hidden>
+    <div class="mentha-window auth-shell">
+      <div class="mentha-window__header">
+        <div class="mentha-welcome-pill">
+          <span class="mentha-welcome-pill__orb" aria-hidden="true">
+            <img src="./assets/fb-logo.png" alt="">
+          </span>
+          <span>Request Operator Access</span>
+        </div>
+        <div class="mentha-subtitle-tab">
+          Requires approval by <strong>FutureBridge API Admin</strong>
+        </div>
+      </div>
+
+      <div class="auth-grid">
+        <aside class="auth-brand">
+          <div class="auth-brand__top">
+            <img class="auth-brand__logo" src="./assets/fb-logo.png" alt="FutureBridge logo">
+            <div>
+              <h2>FB <sup class="auth-brand__sup">API</sup></h2>
+              <p class="muted small mt-1 mb-0">Operator accounts grant controlled access to server enrollment, portal routing, and opted-in player support.</p>
+            </div>
+          </div>
+
+          <div class="auth-bento-stack">
+            <button type="button" class="mentha-bento-mini" data-route-target="login">
+              <span class="small muted">Already approved?</span>
+              <span class="mentha-bento-mini__label">← Operator Login</span>
+            </button>
+          </div>
+        </aside>
+
+        <div class="auth-body">
+          <h1>
+            <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>
+            <span>Request an Operator Account</span>
+          </h1>
+          <p class="subtitle">Submit your desired username and operational reason. Pending requests appear in API Account → Access &amp; Requests.</p>
+
+          <form data-demo-submit="Operator access request submitted for admin approval!" data-demo-route="login">
+            <div class="field">
+              <label for="reg-user">Desired Username</label>
+              <input id="reg-user" type="text" name="username" required minlength="3" maxlength="64" placeholder="Desired Username">
+            </div>
+            <div class="field">
+              <label for="reg-email">Email</label>
+              <input id="reg-email" type="email" name="email" required placeholder="you@example.com">
+            </div>
+            <div class="field">
+              <label for="reg-reason">Reason for access</label>
+              <textarea id="reg-reason" name="reason" required minlength="5" maxlength="500" placeholder="e.g., server operation, maintenance, portal moderation..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary w-full mt-1">Submit Request</button>
+          </form>
+
+          <div class="mt-2 small muted">
+            <a href="#login" data-route-target="login">← Back to Operator Login</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       SCREEN 4: WEB DASHBOARD (/dashboard — ALL 8 TABS)
+       ======================================================================= -->
+  <div data-screen="dashboard" class="app-shell">
+    <div id="fb-sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+    <aside class="sidebar" aria-label="Dashboard navigation">
+      <div class="brand-box">
+        <img src="./assets/fb-logo.png" alt="FutureBridge logo">
+        <div>
+          <div class="brand-title">FB<sup>Beta</sup></div>
+          <div class="brand-sub">FutureBridge · API Dashboard</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Primary sections">
+        <button type="button" class="nav-item active" data-tab-target="overview" aria-current="page">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10h14V10"/></svg>
+          <span>Overview</span>
+        </button>
+        <button type="button" class="nav-item" data-tab-target="database">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+          <span>Database</span>
+        </button>
+        <button type="button" class="nav-item" data-tab-target="spi">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
+          <span>SPI</span>
+        </button>
+        <button type="button" class="nav-item" data-tab-target="portals">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/></svg>
+          <span>Portals</span>
+        </button>
+        <button type="button" class="nav-item" data-tab-target="messages">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Messages</span>
+        </button>
+        <button type="button" class="nav-item" data-tab-target="ppi">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>PPI</span>
+        </button>
+        <button type="button" class="nav-item" data-tab-target="pcd">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+          <span>PCD</span>
+        </button>
+        <button type="button" class="nav-item" data-tab-target="account">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.8 12.2 9.2-9.2"/><path d="m17 6 3 3"/><path d="m14 9 3 3"/></svg>
+          <span>API Account</span>
+          <span class="nav-badge" aria-label="2 notifications">2</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-status">
+        <div class="flex items-center gap-1 strong small">
+          <span class="mentha-gem" aria-hidden="true"></span>
+          <span>API Online</span>
+        </div>
+        <div class="dim small mt-1">
+          v0.9.18 · <a href="#updates" data-tab-target="account" data-sub-target="updates">Update ↑</a>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm w-full mt-2" data-route-target="login">Sign Out</button>
+      </div>
+    </aside>
+
+    <main id="main-content" class="main-area">
+      <header class="topbar">
+        <div class="page-head">
+          <button type="button" id="fb-mobile-menu" class="mobile-menu-btn" aria-label="Open navigation menu" aria-expanded="false">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+          </button>
+          <div class="page-head-icon" aria-hidden="true">
+            <span class="mentha-gem"></span>
+          </div>
+          <div>
+            <h1 id="dash-page-title">Overview</h1>
+            <p id="dash-page-desc">FutureBridge API — System status and management.</p>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <form class="search-pill" role="search" data-demo-submit="Filtered dashboard view.">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <label class="sr-only" for="dash-search-input">Search dashboard</label>
+            <input id="dash-search-input" type="search" placeholder="Search...">
+          </form>
+          <button type="button" class="icon-btn" title="Operator account requests" aria-label="Operator account requests" data-tab-target="account" data-sub-target="access">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+            <span class="notif-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="icon-btn" title="API Account" aria-label="API Account" data-tab-target="account">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Live Flash Toast Banner -->
+      <div id="dash-flash" class="flash flash-ok" role="status" aria-live="polite" hidden>
+        <span id="dash-flash-text">Updated successfully.</span>
+        <button type="button" id="dash-flash-close" class="btn btn-sm btn-ghost" aria-label="Dismiss alert">×</button>
+      </div>
+
+      <!-- ===================================================================
+           UI STATE: LOADING (Skeletons)
+           =================================================================== -->
+      <section id="dash-state-loading" aria-label="Loading dashboard state" aria-busy="true" hidden>
+        <div class="kpi-strip">
+          <div class="skeleton skeleton--kpi"></div>
+          <div class="skeleton skeleton--kpi"></div>
+          <div class="skeleton skeleton--kpi"></div>
+          <div class="skeleton skeleton--kpi"></div>
+        </div>
+        <div class="grid-main-side">
+          <div class="card stack-sm">
+            <div class="skeleton skeleton--title"></div>
+            <div class="skeleton skeleton--line"></div>
+            <div class="skeleton skeleton--line"></div>
+            <div class="skeleton skeleton--short"></div>
+          </div>
+          <div class="card stack-sm">
+            <div class="skeleton skeleton--title"></div>
+            <div class="skeleton skeleton--card"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           UI STATE: EMPTY (First-time / Zero Records)
+           =================================================================== -->
+      <section id="dash-state-empty" aria-label="Empty dashboard state" hidden>
+        <div class="state-panel">
+          <span class="mentha-gem mentha-gem--silver mentha-gem--lg" aria-hidden="true"></span>
+          <h2 class="state-panel__title">No Connected Servers or Records Yet</h2>
+          <p class="state-panel__desc">Your FutureBridge API is healthy and ready. Enroll your first Bedrock Dedicated Server via A-to-S token or approve an incoming S-to-A setup request to populate this view.</p>
+          <div class="flex gap-1 wrap">
+            <button type="button" class="btn btn-primary" data-ui-state="populated" data-tab-target="spi" data-sub-target="requests">Create SPI Enrollment Token</button>
+            <button type="button" class="btn" data-ui-state="populated">Return to Populated View</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           UI STATE: ERROR (API Unreachable / 503)
+           =================================================================== -->
+      <section id="dash-state-error" aria-label="Error dashboard state" role="alert" hidden>
+        <div class="state-panel state-panel--error">
+          <span class="mentha-gem mentha-gem--crimson mentha-gem--lg" aria-hidden="true"></span>
+          <h2 class="state-panel__title">FutureBridge API Unreachable (503)</h2>
+          <p class="state-panel__desc">The PHP web dashboard could not reach <code>http://futurebridge-api:3000/v1/api-admin/summary</code> over the internal Docker network. Verify container health and retry.</p>
+          <div class="flex gap-1 wrap">
+            <button type="button" id="dash-retry-btn" class="btn btn-primary">Retry Connection</button>
+            <button type="button" class="btn" data-ui-state="populated">Dismiss Simulation</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           UI STATE: POPULATED (ALL 8 TABS)
+           =================================================================== -->
+      <div id="dash-state-populated">
+
+        <!-- ==================== TAB 1: OVERVIEW ==================== -->
+        <section data-tab-panel="overview" aria-label="Overview">
+          <div class="card mb-2">
+            <div class="card-header"><h2 class="card-title">System Summary</h2><span class="badge badge-green">Dual-DB Ready</span></div>
+            <div class="kpi-strip mb-0">
+              <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">DB Scopes</div><div class="kpi-value">8</div></div></div>
+              <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">SPIs</div><div class="kpi-value">2</div></div></div>
+              <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">PPIs</div><div class="kpi-value">14</div></div></div>
+              <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">PCDs</div><div class="kpi-value">11</div></div></div>
+              <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">PDS Stored</div><div class="kpi-value">42</div></div></div>
+              <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">PCDC Entries</div><div class="kpi-value">318</div></div></div>
+              <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Portals</div><div class="kpi-value">4</div></div></div>
+            </div>
+          </div>
+
+          <div class="grid-main-side mb-2">
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">Servers</h2>
+                <button type="button" class="btn btn-sm btn-ghost" data-tab-target="spi">Manage Servers →</button>
+              </div>
+              <div class="stack-sm">
+                <div class="server-row">
+                  <div class="flex items-center gap-2">
+                    <span class="mentha-gem" aria-hidden="true"></span>
+                    <div>
+                      <div class="strong">CocoaSMP</div>
+                      <div class="flex items-center gap-1 mt-1"><span class="badge badge-home">HOME</span><span class="badge mono">cocoa-smp</span></div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="flex items-center gap-1 small"><span class="status-dot dot-green"></span>Online</span>
+                    <button type="button" class="btn btn-sm" title="Send wake trigger" data-demo-submit="Wake sent">▷</button>
+                  </div>
+                </div>
+                <div class="server-row">
+                  <div class="flex items-center gap-2">
+                    <span class="mentha-gem" aria-hidden="true"></span>
+                    <div>
+                      <div class="strong">Gildma</div>
+                      <div class="flex items-center gap-1 mt-1"><span class="badge mono">gildma</span></div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="flex items-center gap-1 small"><span class="status-dot dot-green"></span>Online</span>
+                    <button type="button" class="btn btn-sm" title="Send wake trigger">▷</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">System Controls</h2>
+                <button type="button" class="btn btn-sm btn-ghost" data-tab-target="database">View All →</button>
+              </div>
+              <div class="grid-2">
+                <button type="button" class="tile-btn" data-tab-target="database" data-sub-target="policies"><span class="mentha-gem" aria-hidden="true"></span><span>Policies</span></button>
+                <button type="button" class="tile-btn" data-tab-target="database" data-sub-target="freezes"><span class="mentha-gem mentha-gem--amber" aria-hidden="true"></span><span>Freezes</span></button>
+                <button type="button" class="tile-btn" data-tab-target="database" data-sub-target="resets"><span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span><span>Refactors</span></button>
+                <button type="button" class="tile-btn" data-tab-target="database" data-sub-target="resets"><span class="mentha-gem mentha-gem--crimson" aria-hidden="true"></span><span>Reset</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mb-2">
+            <div class="card-header"><h2 class="card-title">Quick Access</h2></div>
+            <div class="grid-4">
+              <button type="button" class="quick-link-card" data-tab-target="database"><div><div class="strong">Database</div><div class="dim small">Policies, locks, data</div></div><span>→</span></button>
+              <button type="button" class="quick-link-card" data-tab-target="spi"><div><div class="strong">SPI &amp; Servers</div><div class="dim small">Providers, allowlists</div></div><span>→</span></button>
+              <button type="button" class="quick-link-card" data-tab-target="portals"><div><div class="strong">Portals</div><div class="dim small">Links, flow, pairs</div></div><span>→</span></button>
+              <button type="button" class="quick-link-card" data-tab-target="pcd"><div><div class="strong">Player Data</div><div class="dim small">PPI &amp; PCD tools</div></div><span>→</span></button>
+            </div>
+          </div>
+
+          <div class="grid-main-side">
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Recent Activity</h2><span class="badge">Audit</span></div>
+              <div class="activity-row">
+                <div class="flex items-center gap-2"><span class="status-dot dot-green"></span><span><strong>portal_transfer</strong> <span class="muted">ok</span> <span class="badge mono">cocoa-smp → gildma</span></span></div>
+                <span class="dim small">Dec 29, 2026 20:14</span>
+              </div>
+              <div class="activity-row">
+                <div class="flex items-center gap-2"><span class="status-dot dot-green"></span><span><strong>pcd_snapshot_save</strong> <span class="muted">ok</span> <span class="badge mono">cocoa-smp</span></span></div>
+                <span class="dim small">Dec 29, 2026 20:09</span>
+              </div>
+              <div class="activity-row">
+                <div class="flex items-center gap-2"><span class="status-dot dot-red"></span><span><strong>spi_join_lock</strong> <span class="muted">denied</span> <span class="badge mono">gildma</span></span></div>
+                <span class="dim small">Dec 29, 2026 19:52</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">System Health</h2></div>
+              <div class="health-banner">
+                <span class="mentha-gem" aria-hidden="true"></span>
+                <span>All systems operational</span>
+              </div>
+              <div class="grid-2 mt-2">
+                <div><div class="dim small">API Uptime</div><div class="strong">4d 11h</div></div>
+                <div><div class="dim small">Database</div><div class="flex items-center gap-1 strong"><span class="status-dot dot-green"></span>Online</div></div>
+                <div><div class="dim small">Last PDS Save</div><div class="strong small">Dec 29, 2026 20:09</div></div>
+                <div><div class="dim small">Difficulty</div><div class="strong">NORMAL</div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 2: DATABASE ==================== -->
+        <section data-tab-panel="database" aria-label="Database" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Architecture</div><div class="kpi-value sm">Individual</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Records</div><div class="kpi-value">391</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Tables (PEN/STEN)</div><div class="kpi-value sm">19 / 13</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem mentha-gem--amber" aria-hidden="true"></span></div><div><div class="kpi-label">Freezes</div><div class="kpi-value">0</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">World Sync</div><div class="kpi-value sm ok">ON</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Health</div><div class="kpi-value sm ok">● Healthy</div></div></div>
+          </div>
+
+          <div class="subtabs" role="tablist" aria-label="Database sections">
+            <button type="button" class="subtab active" role="tab" aria-selected="true" data-subtab-btn="policies">Policies &amp; Modes</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="freezes">Freezes</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="resets">Resets &amp; Refactor</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="connections">Architecture &amp; /db</button>
+          </div>
+
+          <!-- Subtab: Policies & Emergency Modes -->
+          <div data-subtab-panel="policies">
+            <div class="card max-w-860">
+              <div class="card-header"><h2 class="card-title">Global Policies &amp; Emergency Modes</h2></div>
+              <div class="policy-row">
+                <div><div class="policy-title">Force Auto IF-Sync</div><div class="policy-sub">Manual /store &amp; /restore ops-only when ON.</div></div>
+                <button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Force Auto IF-Sync" data-toggle-label="Force Auto IF-Sync"></button>
+              </div>
+              <div class="policy-row">
+                <div><div class="policy-title">Shared PCD Feature</div><div class="policy-sub">OFF kicks secondary members &amp; resets shared clouds.</div></div>
+                <button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Shared PCD Feature" data-toggle-label="Shared PCD Feature"></button>
+              </div>
+              <div class="policy-row">
+                <div><div class="policy-title">Cross-Messaging</div><div class="policy-sub">Server-wide toggle for portal-linked chat &amp; death relay.</div></div>
+                <button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Cross-Messaging" data-toggle-label="Cross-Messaging"></button>
+              </div>
+              <div class="policy-row">
+                <div><div class="policy-title">Death-to-Home Respawn</div><div class="policy-sub">Send players who die on other servers to the single Home Server.</div></div>
+                <button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Death-to-Home Respawn" data-toggle-label="Death-to-Home Respawn"></button>
+              </div>
+              <div class="policy-row">
+                <div><div class="policy-title">Game Difficulty (Synced)</div><div class="policy-sub">Enforced across all connected Bedrock servers.</div></div>
+                <form class="flex items-center gap-1" data-demo-submit="Synced difficulty updated.">
+                  <label class="sr-only" for="db-difficulty">Synced difficulty</label>
+                  <select id="db-difficulty" class="w-136"><option>Peaceful</option><option>Easy</option><option selected>Normal</option><option>Hard</option></select>
+                  <button class="btn btn-sm" type="submit">Apply</button>
+                </form>
+              </div>
+              <div class="policy-row">
+                <div><div class="policy-title">Panic Mode</div><div class="policy-sub">API instability safety pause (operators stay connected).</div></div>
+                <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Activate Panic Mode?" data-confirm="Non-operator sync will pause immediately until Panic Mode is disabled." data-confirm-ok="Panic Mode activated (prototype).">Activate Panic</button>
+              </div>
+              <div class="policy-row">
+                <div><div class="policy-title">Lockdown Mode</div><div class="policy-sub">Breach response: freezes ALL scopes &amp; halts sync.</div></div>
+                <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Activate Lockdown Mode?" data-confirm="Breach response freezes PDS, PCD, PPI, and SPI globally and halts all sync. Re-entering the API password is required to lift Lockdown." data-confirm-ok="Lockdown Mode activated (prototype).">Activate Lockdown</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab: Freezes -->
+          <div data-subtab-panel="freezes" hidden>
+            <div class="card max-w-680">
+              <div class="card-header"><h2 class="card-title">Global Freezes</h2></div>
+              <p class="muted small mt-0">Freeze individual FutureBridge data scopes globally. Refactoring and factory resets remain blocked until all scopes are unfrozen.</p>
+              <div class="policy-row">
+                <div class="flex items-center gap-2"><strong>PDS</strong><span class="small muted"><span class="status-dot dot-green"></span> Active</span></div>
+                <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Freeze PDS Scope?" data-confirm="Freeze Player Data Snapshots globally?" data-confirm-ok="PDS scope frozen (prototype).">Freeze</button>
+              </div>
+              <div class="policy-row">
+                <div class="flex items-center gap-2"><strong>PCD</strong><span class="small muted"><span class="status-dot dot-green"></span> Active</span></div>
+                <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Freeze PCD Scope?" data-confirm="Freeze Player Cloud Data globally?" data-confirm-ok="PCD scope frozen (prototype).">Freeze</button>
+              </div>
+              <div class="policy-row">
+                <div class="flex items-center gap-2"><strong>PPI</strong><span class="small muted"><span class="status-dot dot-green"></span> Active</span></div>
+                <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Freeze PPI Scope?" data-confirm="Freeze Player Profile Identities globally?" data-confirm-ok="PPI scope frozen (prototype).">Freeze</button>
+              </div>
+              <div class="policy-row">
+                <div class="flex items-center gap-2"><strong>SPI</strong><span class="small muted"><span class="status-dot dot-green"></span> Active</span></div>
+                <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Freeze SPI Scope?" data-confirm="Freeze Server Profile Identities globally?" data-confirm-ok="SPI scope frozen (prototype).">Freeze</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab: Resets & Refactor -->
+          <div data-subtab-panel="resets" hidden>
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Refactor IDs</h2></div>
+                <p class="muted small mt-0">Regenerates UUIDs/keys across the selected scope (useful after a suspected breach). Connected players may need to rejoin.</p>
+                <div class="flex wrap gap-1 mt-2">
+                  <button type="button" class="btn btn-sm" data-confirm-title="Refactor PDS IDs?" data-confirm="Regenerate all PDS snapshot IDs?" data-confirm-ok="PDS IDs refactored (prototype).">Refactor PDS</button>
+                  <button type="button" class="btn btn-sm" data-confirm-title="Refactor PCD IDs?" data-confirm="Regenerate all PCD IDs?" data-confirm-ok="PCD IDs refactored (prototype).">Refactor PCD</button>
+                  <button type="button" class="btn btn-sm" data-confirm-title="Refactor PPI IDs?" data-confirm="Regenerate all opaque PPI IDs? Players must rejoin." data-confirm-ok="PPI IDs refactored (prototype).">Refactor PPI</button>
+                  <button type="button" class="btn btn-sm" data-confirm-title="Refactor SPI IDs?" data-confirm="Regenerate all SPI keys?" data-confirm-ok="SPI IDs refactored (prototype).">Refactor SPI</button>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Reset / Wipe Data</h2><span class="badge">Requires API Password</span></div>
+                <p class="muted small mt-0">Irreversibly wipes selected records or resets the entire database to initial state.</p>
+                <form data-confirm-title="Execute Irreversible Reset?" data-confirm="This reset operation is irreversible. Verify your backup before continuing." data-confirm-ok="Reset simulated (prototype).">
+                  <div class="field">
+                    <label for="reset-target">Reset Target</label>
+                    <select id="reset-target">
+                      <option value="pds">Wipe PDS Snapshots</option>
+                      <option value="pcd">Wipe PCDs &amp; Entries</option>
+                      <option value="ppi">Wipe PPIs</option>
+                      <option value="spi">Wipe SPIs</option>
+                      <option value="factory">Factory Reset Entire DB</option>
+                    </select>
+                  </div>
+                  <label class="inline-check"><input type="checkbox"><span>Also reset API Admin &amp; unlock Architecture Mode (Factory Reset only)</span></label>
+                  <div class="flex gap-1 wrap">
+                    <input type="password" placeholder="Re-enter API Password" aria-label="Re-enter API Password" required class="flex-1">
+                    <button class="btn btn-danger" type="submit">Execute Reset</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab: Architecture & /db -->
+          <div data-subtab-panel="connections" hidden>
+            <div class="grid-main-side">
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">PEN / STEN Architecture</h2>
+                  <span class="badge badge-green">Individual (Locked)</span>
+                </div>
+                <p class="muted small mt-0">PEN (Player Environment) and STEN (Stance Environment) are isolated into two separate MariaDB databases with zero cross-database foreign keys.</p>
+                <div class="grid-2 mt-2">
+                  <div class="card-recessed">
+                    <div class="flex justify-between items-center mb-1"><strong>PEN Database</strong><span class="mono small">futurebridge_pen</span></div>
+                    <div class="pill-list">
+                      <span class="table-pill pen">fb_ppi</span><span class="table-pill pen">fb_pcds</span><span class="table-pill pen">fb_pcd_chest</span><span class="table-pill pen">fb_state_snapshots</span><span class="table-pill pen">fb_ppi_blocks</span><span class="table-pill pen">fb_super_ender_chest</span>
+                    </div>
+                  </div>
+                  <div class="card-recessed">
+                    <div class="flex justify-between items-center mb-1"><strong>STEN Database</strong><span class="mono small">futurebridge_sten</span></div>
+                    <div class="pill-list">
+                      <span class="table-pill sten">fb_sten_servers</span><span class="table-pill sten">fb_spi_requests</span><span class="table-pill sten">fb_portals</span><span class="table-pill sten">fb_settings</span><span class="table-pill sten">fb_api_admin</span><span class="table-pill sten">fb_operator_requests</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="stack">
+                <div class="card">
+                  <div class="card-header"><h2 class="card-title">Web DB Console (/db)</h2><span class="badge badge-yellow">Disabled</span></div>
+                  <p class="muted small mt-0">Optional Adminer interface mounted at <code>&lt;api_url&gt;/db</code>. Keep disabled in production unless protected behind HTTPS + basic auth.</p>
+                  <div class="code-box">FB_DB_ADMINER_ENABLED=true
+docker compose --profile web --profile db-console up -d</div>
+                </div>
+                <div class="card">
+                  <div class="card-header"><h2 class="card-title">DBeaver Connection (Recommended)</h2></div>
+                  <div class="code-box mb-1">ssh -L 3307:127.0.0.1:3306 agent@fb.dynamintworks.com</div>
+                  <button type="button" class="btn btn-sm" data-copy="ssh -L 3307:127.0.0.1:3306 agent@fb.dynamintworks.com">Copy SSH Tunnel</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: SPI ==================== -->
+        <section data-tab-panel="spi" aria-label="SPI" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Enrolled SPI</div><div class="kpi-value">2</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem mentha-gem--amber" aria-hidden="true"></span></div><div><div class="kpi-label">Pending Requests</div><div class="kpi-value">1</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Allowlist</div><div class="kpi-value">2</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem mentha-gem--crimson" aria-hidden="true"></span></div><div><div class="kpi-label">Blocklist</div><div class="kpi-value">0</div></div></div>
+          </div>
+
+          <div class="subtabs" role="tablist" aria-label="SPI sections">
+            <button type="button" class="subtab active" role="tab" aria-selected="true" data-subtab-btn="servers">Servers</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="requests">Requests <span class="badge badge-yellow">1</span></button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="lists">Allowlist &amp; Blocklist</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="blocks">Player Blocks</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="worldsync">World Sync</button>
+          </div>
+
+          <div class="grid-main-side">
+            <div class="stack">
+              <!-- SPI Subtab: Servers -->
+              <div data-subtab-panel="servers" class="card">
+                <div class="card-header"><h2 class="card-title">Enrolled Servers (2)</h2></div>
+                <div class="table-wrap">
+                  <table class="fb-table">
+                    <thead><tr><th>Server</th><th>Status</th><th>Provider / MC</th><th>Endpoint</th><th>Actions</th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td><div class="strong">CocoaSMP</div><div class="flex items-center gap-1 mt-1"><span class="badge badge-home">HOME</span><span class="dim small mono">cocoa-smp</span></div></td>
+                        <td><span class="flex items-center gap-1 small"><span class="status-dot dot-green"></span>Online</span></td>
+                        <td><div>Self-hosted</div><div class="dim small">MC 1.21.80</div></td>
+                        <td class="mono small">cocoa.local:19132</td>
+                        <td><button type="button" class="btn btn-sm btn-danger" data-confirm-title="Revoke CocoaSMP?" data-confirm="Remove & revoke cocoa-smp, its portals, and server blocks?" data-confirm-ok="CocoaSMP revoke simulated.">Revoke</button></td>
+                      </tr>
+                      <tr>
+                        <td><div class="strong">Gildma</div><div class="dim small mono mt-1">gildma</div></td>
+                        <td><span class="flex items-center gap-1 small"><span class="status-dot dot-green"></span>Online</span></td>
+                        <td><div>Self-hosted</div><div class="dim small">MC 1.21.80</div></td>
+                        <td class="mono small">gildma.local:19134</td>
+                        <td>
+                          <div class="flex gap-1 wrap">
+                            <button type="button" class="btn btn-sm" data-demo-submit="Gildma set as Home Server.">Home</button>
+                            <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Revoke Gildma?" data-confirm="Remove & revoke gildma from FutureBridge?" data-confirm-ok="Gildma revoke simulated.">Revoke</button>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- SPI Subtab: Requests -->
+              <div data-subtab-panel="requests" class="stack" hidden>
+                <div class="card">
+                  <div class="card-header"><div><h2 class="card-title">Pending S-to-A Setup Requests (1)</h2><p class="card-desc">Servers requesting enrollment via <code>/futurebridge:setup</code> → <strong>S-to-A Setup</strong>. Auto-discards after 5 minutes.</p></div></div>
+                  <div class="table-wrap">
+                    <table class="fb-table">
+                      <thead><tr><th>Server</th><th>Provider / MC</th><th>Home?</th><th>Expires In</th><th>Actions</th></tr></thead>
+                      <tbody>
+                        <tr>
+                          <td><div class="strong">SkySMP</div><div class="dim small mono">sky-smp</div></td>
+                          <td><div>Pterodactyl</div><div class="dim small">MC 1.21.80</div></td>
+                          <td><span class="dim small">No</span></td>
+                          <td><span class="badge badge-yellow">3:42</span></td>
+                          <td>
+                            <div class="flex gap-1">
+                              <button type="button" class="btn btn-sm btn-primary" data-confirm-title="Approve SkySMP?" data-confirm="Approve S-to-A enrollment for sky-smp?" data-confirm-ok="SkySMP approved (prototype).">Approve</button>
+                              <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Decline SkySMP?" data-confirm="Decline and discard request for sky-smp?" data-confirm-ok="SkySMP declined (prototype).">Decline</button>
+                            </div>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-header"><h2 class="card-title">Create SPI (A-to-S Setup)</h2></div>
+                  <form data-demo-submit="One-time A-to-S enrollment token generated.">
+                    <div class="grid-2">
+                      <div class="field"><label for="spi-sid">Server ID</label><input id="spi-sid" type="text" placeholder="SkySMP" required></div>
+                      <div class="field"><label for="spi-dname">Display Name</label><input id="spi-dname" type="text" placeholder="Sky SMP" required></div>
+                    </div>
+                    <div class="grid-2">
+                      <div class="field"><label for="spi-prov">Provider</label><input id="spi-prov" type="text" placeholder="self-hosted, pterodactyl"></div>
+                      <div class="field"><label for="spi-port">Transfer Port</label><input id="spi-port" type="number" value="19132"></div>
+                    </div>
+                    <button type="submit" class="btn btn-primary w-full">Create SPI &amp; Generate Token</button>
+                  </form>
+                </div>
+              </div>
+
+              <!-- SPI Subtab: Allowlist & Blocklist -->
+              <div data-subtab-panel="lists" class="card" hidden>
+                <div class="card-header">
+                  <h2 class="card-title">Allowlist &amp; Blocklist</h2>
+                  <button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Allowlist" data-toggle-label="Allowlist"></button>
+                </div>
+                <div class="grid-2">
+                  <div>
+                    <h3 class="small muted mt-0">ALLOWLIST</h3>
+                    <div class="policy-row"><span class="mono">cocoa-smp</span><button type="button" class="btn btn-sm btn-danger">Remove</button></div>
+                    <div class="policy-row"><span class="mono">gildma</span><button type="button" class="btn btn-sm btn-danger">Remove</button></div>
+                  </div>
+                  <div>
+                    <h3 class="small muted mt-0">BLOCKLIST</h3>
+                    <p class="muted small">No servers blocklisted.</p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- SPI Subtab: Player Blocks -->
+              <div data-subtab-panel="blocks" class="card" hidden>
+                <div class="card-header"><div><h2 class="card-title">PPI Player Blocks (Server &amp; Global Bans)</h2><p class="card-desc">Players blocked from specific registered servers or all servers (<code>*</code>).</p></div></div>
+                <div class="table-wrap">
+                  <table class="fb-table">
+                    <thead><tr><th>Player</th><th>Scope</th><th>Reason</th><th>By</th><th>Action</th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td><strong>GriefBotAlias</strong><div class="dim mono small">fb_ppi_9a4c1e…</div></td>
+                        <td><span class="badge badge-red">ALL SERVERS</span></td>
+                        <td class="small muted">Portal griefing</td>
+                        <td class="small dim">admin</td>
+                        <td><button type="button" class="btn btn-sm">Unblock</button></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- SPI Subtab: World Sync -->
+              <div data-subtab-panel="worldsync" class="stack" hidden>
+                <div class="card">
+                  <div class="card-header">
+                    <div><h2 class="card-title">Gamerules Sync</h2><p class="card-desc">Synchronize selected Minecraft gamerules across enrolled servers.</p></div>
+                    <button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Gamerules Sync" data-toggle-label="Gamerules Sync"></button>
+                  </div>
+                  <div class="grid-2 mt-1">
+                    <label class="inline-check"><input type="checkbox" checked><span>keepInventory</span></label>
+                    <label class="inline-check"><input type="checkbox" checked><span>pvp</span></label>
+                    <label class="inline-check"><input type="checkbox" checked><span>doDaylightCycle</span></label>
+                    <label class="inline-check"><input type="checkbox"><span>mobGriefing</span></label>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm mt-1">Save Gamerules</button>
+                </div>
+                <div class="card">
+                  <div class="card-header">
+                    <div><h2 class="card-title">Weather &amp; Time Sync</h2><p class="card-desc">Enforce consistent weather and time-of-day ticks (0–24000).</p></div>
+                    <button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Time Sync" data-toggle-label="Time Sync"></button>
+                  </div>
+                  <div class="flex gap-1 wrap">
+                    <button type="button" class="btn btn-sm btn-ghost">Day (1000)</button>
+                    <button type="button" class="btn btn-sm btn-ghost">Noon (6000)</button>
+                    <button type="button" class="btn btn-sm btn-ghost">Sunset (12000)</button>
+                    <button type="button" class="btn btn-sm btn-ghost">Night (18000)</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SPI Right Rail -->
+            <div class="stack">
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Home-Only Direct Join Lock</h2><button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Home-Only Direct Join Lock" data-toggle-label="Home-Only Direct Join Lock"></button></div>
+                <p class="muted small mt-0">Players whose last server was Home cannot manually join a non-home server (portals exempt).</p>
+              </div>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Last Session Join</h2><button type="button" class="toggle-btn" aria-pressed="false" aria-label="Toggle Last Session Join" data-toggle-label="Last Session Join"></button></div>
+                <p class="muted small mt-0">Automatically returns players to the last server &amp; position they played on.</p>
+              </div>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Force Newcomers to Home</h2><button type="button" class="toggle-btn on" aria-pressed="true" aria-label="Toggle Force Newcomers to Home" data-toggle-label="Force Newcomers to Home"></button></div>
+                <p class="muted small mt-0">Unrecognized players without a PPI are routed to the Home Server.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 4: PORTALS ==================== -->
+        <section data-tab-panel="portals" aria-label="Portals" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Registered Portals</div><div class="kpi-value">4</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Connection Pairs</div><div class="kpi-value">2</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Active Portals</div><div class="kpi-value">4</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Network Flow</div><div class="kpi-value sm ok">● Enabled</div></div></div>
+          </div>
+
+          <div class="grid-main-side">
+            <div class="stack">
+              <div class="card">
+                <div class="card-header wrap">
+                  <div><h2 class="card-title">Portals Network &amp; Flow Control</h2><p class="card-desc">Manage portal links, pause server-to-server traffic, or revoke connections.</p></div>
+                  <button type="button" class="btn btn-primary" data-confirm-title="Pause Portal Network?" data-confirm="Temporarily halt all inter-server portal transfers?" data-confirm-ok="Portal network paused (prototype).">▷ Network ON — Pause All</button>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Connection Pairs (Network Flow)</h2></div>
+                <div class="table-wrap">
+                  <table class="fb-table">
+                    <thead><tr><th>Pair</th><th>Portals</th><th>Color</th><th>Flow Status</th><th>Actions</th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td class="mono small">cocoa-smp ↔ gildma</td>
+                        <td>2 / 2 active</td>
+                        <td><span class="color-swatch sw-emerald"></span>emerald</td>
+                        <td><span class="small"><span class="status-dot dot-green"></span> Allowing</span></td>
+                        <td>
+                          <div class="flex gap-1">
+                            <button type="button" class="btn btn-sm">Block Flow</button>
+                            <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Revoke Portal Pair?" data-confirm="Revoke cocoa-smp ↔ gildma portal pair?" data-confirm-ok="Portal pair revoked (prototype).">Revoke Pair</button>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Registered Portals (2)</h2></div>
+                <div class="table-wrap">
+                  <table class="fb-table">
+                    <thead><tr><th>Server → Target</th><th>Coords / Axis</th><th>State</th><th>Actions</th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td><strong>cocoa-smp → gildma</strong><div class="dim small mono">minecraft:overworld</div></td>
+                        <td class="mono small">128, 64, -42 (X)</td>
+                        <td><span class="small"><span class="status-dot dot-green"></span> Active</span></td>
+                        <td><div class="flex gap-1"><button type="button" class="btn btn-sm">Disable</button><button type="button" class="btn btn-sm btn-danger" data-confirm-title="Delete Portal?" data-confirm="Delete this portal entry?" data-confirm-ok="Portal deleted (prototype).">Delete</button></div></td>
+                      </tr>
+                      <tr>
+                        <td><strong>gildma → cocoa-smp</strong><div class="dim small mono">minecraft:overworld</div></td>
+                        <td class="mono small">-16, 70, 88 (Z)</td>
+                        <td><span class="small"><span class="status-dot dot-green"></span> Active</span></td>
+                        <td><div class="flex gap-1"><button type="button" class="btn btn-sm">Disable</button><button type="button" class="btn btn-sm btn-danger" data-confirm-title="Delete Portal?" data-confirm="Delete this portal entry?" data-confirm-ok="Portal deleted (prototype).">Delete</button></div></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Portal Summary</h2></div>
+              <div class="policy-row"><span class="muted">Total Portals</span><strong>4</strong></div>
+              <div class="policy-row"><span class="muted">Active</span><strong class="text-ok">● 4</strong></div>
+              <div class="policy-row"><span class="muted">Disabled</span><strong>0</strong></div>
+              <div class="policy-row"><span class="muted">Connection Pairs</span><strong>2</strong></div>
+              <div class="policy-row"><span class="muted">Network Status</span><strong class="text-ok">● Enabled</strong></div>
+              <p class="dim small mt-2 mb-0">Portals are ignited in-game by operators using Flint &amp; Steel on a 4×5 quartz frame.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 5: MESSAGES ==================== -->
+        <section data-tab-panel="messages" aria-label="Messages" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Messages Sent</div><div class="kpi-value">6</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Targeted Servers</div><div class="kpi-value">2</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Registered Players</div><div class="kpi-value">14</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Last Broadcast</div><div class="kpi-value sm">20:05</div></div></div>
+          </div>
+
+          <div class="grid-main-side-eq">
+            <div class="card">
+              <div class="card-header"><div><h2 class="card-title">Send Message</h2><p class="card-desc">Send a global broadcast, a server announcement, or a private message.</p></div></div>
+              <form data-demo-submit="Message dispatched to connected servers.">
+                <div class="field"><label for="msg-scope">Scope</label><select id="msg-scope"><option value="global">Global (All Registered Servers)</option><option value="local">Local (Single Server)</option><option value="private">Private (Specific Player)</option></select></div>
+                <div class="field"><label for="msg-server">Target Server (for Local)</label><select id="msg-server"><option value="">Select a server...</option><option>CocoaSMP</option><option>Gildma</option></select></div>
+                <div class="field"><label for="msg-player">Target Player (for Private)</label><input id="msg-player" type="text" placeholder="FB Alias or PPI UUID..."></div>
+                <div class="field"><label for="fb-msg-title">Prefix (optional)</label><input id="fb-msg-title" type="text" placeholder="Maintenance"></div>
+                <div class="field">
+                  <label for="fb-msg-body">Message</label>
+                  <textarea id="fb-msg-body" required maxlength="280" placeholder="Type your message..."></textarea>
+                  <div class="dim small text-right" id="fb-msg-count">0 / 280</div>
+                </div>
+                <button class="btn btn-primary w-full" type="submit">Send Message</button>
+              </form>
+            </div>
+            <div class="stack">
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Recent Messages</h2></div>
+                <div class="activity-row"><div><strong>Maintenance</strong><div class="muted small">Scheduled maintenance in 10 minutes. Items safely synced.</div></div><span class="badge">GLOBAL</span></div>
+                <div class="activity-row"><div><strong>Welcome</strong><div class="muted small">Welcome to CocoaSMP &amp; Gildma! Use /pen to open your Cloud.</div></div><span class="badge">LOCAL</span></div>
+              </div>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Message Templates</h2></div>
+                <div class="stack-sm">
+                  <div class="template-item"><div><strong>Maintenance</strong><div class="dim small">Notify about scheduled maintenance.</div></div><button type="button" class="btn btn-sm" data-template-title="Maintenance" data-template-body="Scheduled maintenance will begin shortly. Your items are safely synced.">▷</button></div>
+                  <div class="template-item"><div><strong>Announcement</strong><div class="dim small">General community update.</div></div><button type="button" class="btn btn-sm" data-template-title="Announcement" data-template-body="Hello everyone! We have deployed a new FutureBridge update.">▷</button></div>
+                  <div class="template-item"><div><strong>Welcome</strong><div class="dim small">Welcome message for players.</div></div><button type="button" class="btn btn-sm" data-template-title="Welcome" data-template-body="Welcome to the FutureBridge network! Use /pen to manage your Profile &amp; Cloud.">▷</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 6: PPI ==================== -->
+        <section data-tab-panel="ppi" aria-label="PPI" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Opted-In Players</div><div class="kpi-value">14</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Auto Sync</div><div class="kpi-value sm ok">● Enabled</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span></div><div><div class="kpi-label">Exported Profiles</div><div class="kpi-value">2</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem mentha-gem--amber" aria-hidden="true"></span></div><div><div class="kpi-label">Pending Deletions</div><div class="kpi-value">0</div></div></div>
+          </div>
+
+          <div class="grid-main-side">
+            <div class="card">
+              <div class="card-header"><div><h2 class="card-title">Opted-In Player Profiles</h2><p class="card-desc">Opaque FutureBridge Player IDs (<code>fb_ppi</code>) only — zero raw XUIDs or raw Minecraft usernames.</p></div></div>
+              <div class="table-wrap">
+                <table class="fb-table">
+                  <thead><tr><th>Player</th><th>Status</th><th>Frozen</th><th>Actions</th></tr></thead>
+                  <tbody>
+                    <tr class="selected">
+                      <td><strong>MintBuilder</strong><div class="dim mono small">fb_ppi_7f3a91c0…</div></td>
+                      <td><span class="badge badge-green">active</span></td>
+                      <td><span class="dim small">No</span></td>
+                      <td><button type="button" class="btn btn-sm">Inspect</button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>CocoaExplorer</strong><div class="dim mono small">fb_ppi_2d8b44e1…</div></td>
+                      <td><span class="badge badge-green">active</span></td>
+                      <td><span class="badge badge-red">Frozen</span></td>
+                      <td><button type="button" class="btn btn-sm">Inspect</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Player Profile</h2></div>
+              <div class="policy-row"><span class="muted">FB Alias</span><strong>MintBuilder</strong></div>
+              <div class="policy-row"><span class="muted">Opaque PPI ID</span><span class="mono small">fb_ppi_7f3a91c0-4a12…</span></div>
+              <div class="policy-row"><span class="muted">Status</span><span class="badge badge-green">active</span></div>
+              <div class="policy-row"><span class="muted">Frozen</span><strong>No</strong></div>
+              <div class="stack-sm mt-2">
+                <button type="button" class="btn w-full">Freeze Profile (Visitor Mode)</button>
+                <button type="button" class="btn btn-danger w-full" data-confirm-title="Full Block Player?" data-confirm="FULL BLOCK MintBuilder from ALL registered servers?" data-confirm-ok="Full block simulated.">Full Block (All Servers)</button>
+                <button type="button" class="btn w-full" data-confirm-title="Refactor PPI ID?" data-confirm="Refactor this player's opaque PPI ID? They will need to rejoin." data-confirm-ok="PPI ID refactored (prototype).">Refactor ID</button>
+                <button type="button" class="btn btn-danger w-full" data-confirm-title="Immediate Deletion?" data-confirm="IMMEDIATELY DELETE this player's PPI, PCD, and data? This cannot be undone." data-confirm-ok="Immediate deletion simulated.">Immediate Deletion</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 7: PCD ==================== -->
+        <section data-tab-panel="pcd" aria-label="PCD" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Clouds</div><div class="kpi-value">11</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Total Members</div><div class="kpi-value">16</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Stored Entries</div><div class="kpi-value">318</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Corrupted PCDs</div><div class="kpi-value ok">0</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Active Clouds</div><div class="kpi-value ok">● 11</div></div></div>
+          </div>
+
+          <div class="subtabs" role="tablist" aria-label="PCD sections">
+            <button type="button" class="subtab active" role="tab" aria-selected="true" data-subtab-btn="clouds">Clouds</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="import">Import / Export</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="raw">Raw Editor</button>
+          </div>
+
+          <div class="grid-main-side">
+            <div class="stack">
+              <div data-subtab-panel="clouds" class="stack">
+                <div class="card">
+                  <div class="card-header wrap">
+                    <div><h2 class="card-title">Opted-In Player Clouds (PCD)</h2><p class="card-desc">Clouds whose owners enabled Operator Management.</p></div>
+                    <form class="flex gap-1" data-demo-submit="New empty PCD created.">
+                      <input type="text" placeholder="Name (optional)" aria-label="New PCD name" class="w-140">
+                      <button class="btn btn-primary btn-sm" type="submit">+ Create PCD</button>
+                    </form>
+                  </div>
+                  <div class="table-wrap">
+                    <table class="fb-table">
+                      <thead><tr><th>Cloud Name</th><th>Owner (PPI)</th><th>Entries</th><th>Status</th><th>Integrity</th><th>Action</th></tr></thead>
+                      <tbody>
+                        <tr class="selected">
+                          <td><strong>MintVault</strong></td>
+                          <td>MintBuilder</td>
+                          <td>24</td>
+                          <td><span class="badge badge-green">active</span></td>
+                          <td><span class="badge badge-green">✓ Healthy</span></td>
+                          <td><button type="button" class="btn btn-sm">Open</button></td>
+                        </tr>
+                        <tr>
+                          <td><strong>SharedGuildChest</strong></td>
+                          <td>CocoaExplorer</td>
+                          <td>52</td>
+                          <td><span class="badge badge-green">active</span></td>
+                          <td><span class="badge badge-green">✓ Healthy</span></td>
+                          <td><button type="button" class="btn btn-sm">Open</button></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-header"><h2 class="card-title">Chest Entries — MintVault (3 shown)</h2></div>
+                  <div class="grid-2">
+                    <div class="entry-chip"><div class="flex items-center gap-2"><span class="mc-badge-icon" aria-hidden="true">◆</span><div><div class="strong small">Diamond ×16</div><div class="dim small">inventory · cocoa-smp</div></div></div><button type="button" class="btn btn-sm btn-danger" aria-label="Remove entry">×</button></div>
+                    <div class="entry-chip"><div class="flex items-center gap-2"><span class="mc-badge-icon" aria-hidden="true">⛏</span><div><div class="strong small">Netherite Pickaxe ×1</div><div class="dim small">inventory · gildma</div></div></div><button type="button" class="btn btn-sm btn-danger" aria-label="Remove entry">×</button></div>
+                  </div>
+                </div>
+              </div>
+
+              <div data-subtab-panel="import" class="card" hidden>
+                <div class="card-header"><h2 class="card-title">Import PCD (.json) — Corruption Checked</h2></div>
+                <form data-demo-submit="PCD JSON validated & imported.">
+                  <div class="field"><label for="pcd-imp">PCD JSON Payload</label><textarea id="pcd-imp" class="code-editor" placeholder='{"format":"futurebridge-pcd-v1","pcd":{"pcdName":"ImportedVault"},"entries":[]}'></textarea></div>
+                  <label class="inline-check"><input type="checkbox"><span>Replace existing entries if importing into an existing PCD</span></label>
+                  <button type="submit" class="btn btn-primary">Validate &amp; Import PCD</button>
+                </form>
+              </div>
+
+              <div data-subtab-panel="raw" class="card" hidden>
+                <div class="card-header"><h2 class="card-title">Raw JSON Maintenance Editor — MintVault</h2></div>
+                <form data-confirm-title="Overwrite Raw PCD JSON?" data-confirm="Strict schema validation runs on save. Overwrite MintVault?" data-confirm-ok="Raw PCD JSON validated & saved (prototype).">
+                  <textarea class="code-editor" aria-label="Raw PCD JSON">{
+  "pcd": { "pcdName": "MintVault", "sharingEnabled": true },
+  "entries": [
+    { "kind": "inventory", "typeId": "minecraft:diamond", "amount": 16 }
+  ]
+}</textarea>
+                  <div class="flex gap-1 mt-2">
+                    <button type="submit" class="btn btn-primary">Validate &amp; Save Raw JSON</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <div class="stack">
+              <div class="card">
+                <div class="card-header">
+                  <div><h2 class="card-title">MintVault</h2><div class="dim small">Owner: MintBuilder · <span class="mono">pcd_4c19a2…</span></div></div>
+                  <span class="badge badge-green">Active</span>
+                </div>
+                <div class="integrity-grid mb-2">
+                  <div class="integrity-item">Structure<strong>Valid</strong></div>
+                  <div class="integrity-item">Entries<strong>24</strong></div>
+                  <div class="integrity-item">Checksums<strong>SHA-256</strong></div>
+                  <div class="integrity-item">Refs<strong>Linked</strong></div>
+                </div>
+                <div class="flex wrap gap-1">
+                  <button type="button" class="btn btn-sm">Export PCD (.json)</button>
+                  <button type="button" class="btn btn-sm">Export Entries</button>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">Cloud Maintenance</h2></div>
+                <div class="stack-sm">
+                  <button type="button" class="btn w-full">Freeze PCD (Visitor Mode)</button>
+                  <button type="button" class="btn w-full" data-confirm-title="Reset PCD PIN?" data-confirm="Clear the 4-digit PIN on MintVault?" data-confirm-ok="PCD PIN cleared (prototype).">Reset PIN</button>
+                  <button type="button" class="btn btn-danger w-full" data-confirm-title="Immediate PCD Deletion?" data-confirm="IMMEDIATELY DELETE MintVault and all 24 entries?" data-confirm-ok="PCD deletion simulated.">Immediate Deletion</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 8: API ACCOUNT ==================== -->
+        <section data-tab-panel="account" aria-label="API Account" hidden>
+          <div class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Account Type</div><div class="kpi-value sm">Operator</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Access Level</div><div class="kpi-value sm">Admin</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Active Sessions</div><div class="kpi-value">1</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon"><span class="mentha-gem" aria-hidden="true"></span></div><div><div class="kpi-label">Last Access</div><div class="kpi-value sm">Dec 29, 20:15</div></div></div>
+          </div>
+
+          <div class="subtabs" role="tablist" aria-label="API Account sections">
+            <button type="button" class="subtab active" role="tab" aria-selected="true" data-subtab-btn="profile">Profile</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="access">Access &amp; Requests (1)</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="creds">Credentials</button>
+            <button type="button" class="subtab" role="tab" aria-selected="false" data-subtab-btn="updates">Updates •</button>
+          </div>
+
+          <!-- Account Subtab: Profile -->
+          <div data-subtab-panel="profile" class="grid-main-side-eq">
+            <div class="card">
+              <div class="card-header"><div><h2 class="card-title">Account Profile</h2><p class="card-desc">Your operator account for the FutureBridge API.</p></div></div>
+              <form data-demo-submit="Profile preferences saved.">
+                <div class="field"><label for="acc-user">Username</label><input id="acc-user" type="text" value="admin" readonly></div>
+                <div class="field"><label for="acc-display">Display Name</label><input id="acc-display" type="text" value="Mint (Operator)"></div>
+                <div class="field"><label for="acc-email">Email</label><input id="acc-email" type="email" value="ops@dynamintworks.com"></div>
+                <div class="policy-row"><div><div class="policy-title">Enable session notifications</div><div class="policy-sub">Notify when a new session accesses your account.</div></div><input type="checkbox" checked class="w-auto" aria-label="Enable session notifications"></div>
+                <div class="policy-row"><div><div class="policy-title">Show advanced tools</div><div class="policy-sub">Display experimental or developer options.</div></div><input type="checkbox" class="w-auto" aria-label="Show advanced tools"></div>
+                <div class="flex justify-end mt-2"><button class="btn btn-primary" type="submit">✓ Save Changes</button></div>
+              </form>
+            </div>
+            <div class="stack">
+              <div class="card">
+                <div class="card-header"><h2 class="card-title">API Access</h2></div>
+                <div class="field"><label for="acc-ep">API Endpoint</label><div class="flex gap-1"><input id="acc-ep" type="text" class="mono" value="http://futurebridge-api:3000" readonly><button type="button" class="btn btn-sm" data-copy="http://futurebridge-api:3000">Copy</button></div></div>
+                <div class="field"><label for="acc-key">API Key Prefix</label><input id="acc-key" type="text" class="mono" value="fbk_9a2c..." readonly></div>
+                <div class="policy-row"><span class="muted">Account Status</span><span class="small text-ok"><span class="status-dot dot-green"></span> Active</span></div>
+                <div class="policy-row"><span class="muted">Email Notifications</span><span class="small text-warn"><span class="status-dot dot-yellow"></span> Not configured</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Account Subtab: Access & Requests -->
+          <div data-subtab-panel="access" class="card" hidden>
+            <div class="card-header">
+              <div class="flex items-center gap-2"><h2 class="card-title">Operator Account Requests</h2><span class="badge">1 total</span></div>
+            </div>
+            <div class="table-wrap">
+              <table class="fb-table">
+                <thead><tr><th>Desired Username</th><th>Email</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><strong>kestrel_ops</strong></td>
+                    <td class="small">kestrel@dynamintworks.com</td>
+                    <td class="small muted">Portal &amp; SPI maintenance</td>
+                    <td><span class="badge badge-yellow">pending</span></td>
+                    <td>
+                      <div class="flex gap-1">
+                        <button type="button" class="btn btn-sm btn-primary" data-confirm-title="Approve Operator?" data-confirm="Approve operator account request for kestrel_ops?" data-confirm-ok="Operator request approved (prototype).">Approve</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-confirm-title="Deny Operator?" data-confirm="Deny operator request for kestrel_ops?" data-confirm-ok="Operator request denied (prototype).">Deny</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Account Subtab: Credentials -->
+          <div data-subtab-panel="creds" class="card max-w-620" hidden>
+            <div class="card-header"><h2 class="card-title">Main API Account — Terminal Only</h2><span class="badge badge-green">Protected</span></div>
+            <p class="muted mt-0">For security, operator accounts <strong>cannot</strong> reset, change, or delete the main FutureBridge API account from the web dashboard (enforced by API <code>403 terminal_only</code>).</p>
+            <div class="field mt-2">
+              <label for="reset-cmd">Host terminal command</label>
+              <div class="flex gap-1">
+                <input id="reset-cmd" type="text" class="mono" value="docker exec -it futurebridge-api node api/src/reset-admin-cli.js" readonly>
+                <button type="button" class="btn btn-sm" data-copy="docker exec -it futurebridge-api node api/src/reset-admin-cli.js">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Account Subtab: Updates -->
+          <div data-subtab-panel="updates" class="grid-main-side" hidden>
+            <div class="card">
+              <div class="card-header">
+                <div><h2 class="card-title">FutureBridge Updater (GitHub Releases)</h2><p class="card-desc">Lightweight 6-hour cached check against <code>MintXeido/FutureBridge</code>.</p></div>
+                <button type="button" class="btn btn-primary btn-sm">Check Now</button>
+              </div>
+              <div class="grid-2 mb-2">
+                <div class="kpi-card"><div><div class="kpi-label">Installed API</div><div class="kpi-value sm">v0.9.18</div></div></div>
+                <div class="kpi-card"><div><div class="kpi-label">Latest Release</div><div class="kpi-value sm ok">v0.9.19</div></div></div>
+              </div>
+              <div class="flash flash-ok"><span>New release <strong>v0.9.19</strong> is available! Run the host script below.</span></div>
+              <div class="field">
+                <label for="upd-cmd">Safe Host Update Command</label>
+                <div class="flex gap-1">
+                  <input id="upd-cmd" type="text" class="mono" value="sudo bash vps/fb-update.sh --tag v0.9.19" readonly>
+                  <button type="button" class="btn btn-sm" data-copy="sudo bash vps/fb-update.sh --tag v0.9.19">Copy</button>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h2 class="card-title">Release Assets &amp; Integrity</h2></div>
+              <div class="policy-row"><div><div class="policy-title">API Archive</div><div class="dim small mono">futurebridge-api-v0.9.19.zip</div></div><span class="badge badge-green">Ready</span></div>
+              <div class="policy-row"><div><div class="policy-title">Behavior Pack</div><div class="dim small mono">futurebridge-bp-v0.9.19.mcpack</div></div><span class="badge badge-green">Ready</span></div>
+              <div class="policy-row"><div><div class="policy-title">Resource Pack</div><div class="dim small mono">futurebridge-rp-v0.9.19.mcpack</div></div><span class="badge badge-green">Ready</span></div>
+              <div class="policy-row"><div><div class="policy-title">SHA-256 Checksums</div><div class="dim small mono">SHA256SUMS.txt</div></div><span class="badge badge-green">Verified</span></div>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- =======================================================================
+       MENTHA FRAMELESS TRANSLUCENT CONFIRMATION MODAL (Draw Engine Pattern)
+       ======================================================================= -->
+  <div id="mentha-confirm-modal" class="mentha-modal-overlay" role="alertdialog" aria-modal="true" aria-labelledby="mentha-modal-title" aria-describedby="mentha-modal-desc" hidden>
+    <div class="mentha-modal-frameless">
+      <div class="mentha-modal-frameless__icon" aria-hidden="true">
+        <svg class="ico ico-xl" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      </div>
+      <h2 id="mentha-modal-title" class="mentha-modal-frameless__title">Confirm Action</h2>
+      <p id="mentha-modal-desc" class="mentha-modal-frameless__desc">Are you sure you want to proceed?</p>
+      <hr class="mentha-modal-frameless__divider">
+      <div class="mentha-modal-frameless__actions">
+        <button type="button" id="mentha-modal-yes" class="mentha-ghost-btn mentha-ghost-btn--yes">Yes</button>
+        <button type="button" id="mentha-modal-no" class="mentha-ghost-btn mentha-ghost-btn--no">No</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
