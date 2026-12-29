@@ -2,6 +2,28 @@
 
 const { portalColorKey } = require('./identity');
 
+const PORTAL_MIN_WIDTH = 4;
+const PORTAL_MAX_WIDTH = 23;
+const PORTAL_MIN_HEIGHT = 5;
+const PORTAL_MAX_HEIGHT = 23;
+const PORTAL_DEFAULT_WIDTH = 4;
+const PORTAL_DEFAULT_HEIGHT = 5;
+
+function validatePortalDimensions(width, height) {
+  const resolvedWidth = width === undefined ? PORTAL_DEFAULT_WIDTH : width;
+  const resolvedHeight = height === undefined ? PORTAL_DEFAULT_HEIGHT : height;
+  const validW = typeof resolvedWidth === 'number' && Number.isInteger(resolvedWidth) && resolvedWidth >= PORTAL_MIN_WIDTH && resolvedWidth <= PORTAL_MAX_WIDTH;
+  const validH = typeof resolvedHeight === 'number' && Number.isInteger(resolvedHeight) && resolvedHeight >= PORTAL_MIN_HEIGHT && resolvedHeight <= PORTAL_MAX_HEIGHT;
+  if (!validW || !validH) {
+    return {
+      ok: false,
+      error: 'invalid_portal_dimensions',
+      message: `Portal dimensions must be integers with width ${PORTAL_MIN_WIDTH}-${PORTAL_MAX_WIDTH} and height ${PORTAL_MIN_HEIGHT}-${PORTAL_MAX_HEIGHT}.`
+    };
+  }
+  return { ok: true, width: resolvedWidth, height: resolvedHeight };
+}
+
 function portalPairKey(serverA, serverB) {
   return `pair:${[String(serverA), String(serverB)].sort().join('<->')}`;
 }
@@ -68,7 +90,11 @@ function evaluatePortalList(rows, { portalsEnabled = true, blockedPairs = [], en
     const flowBlocked = !portalsEnabled || blockedSet.has(r.pairKey);
     const targetEnrolled = !!(r.targetServerId && enrolledSet.has(r.targetServerId));
     const active = !!r.active && !flowBlocked && targetEnrolled;
-    return { ...r, active, flowBlocked, targetEnrolled };
+    const rawW = Number(r.width);
+    const rawH = Number(r.height);
+    const width = Number.isInteger(rawW) && rawW >= PORTAL_MIN_WIDTH && rawW <= PORTAL_MAX_WIDTH ? rawW : PORTAL_DEFAULT_WIDTH;
+    const height = Number.isInteger(rawH) && rawH >= PORTAL_MIN_HEIGHT && rawH <= PORTAL_MAX_HEIGHT ? rawH : PORTAL_DEFAULT_HEIGHT;
+    return { ...r, width, height, active, flowBlocked, targetEnrolled };
   });
 }
 
@@ -150,6 +176,13 @@ function evaluateLastSessionRedirect({
 }
 
 module.exports = {
+  PORTAL_MIN_WIDTH,
+  PORTAL_MAX_WIDTH,
+  PORTAL_MIN_HEIGHT,
+  PORTAL_MAX_HEIGHT,
+  PORTAL_DEFAULT_WIDTH,
+  PORTAL_DEFAULT_HEIGHT,
+  validatePortalDimensions,
   portalPairKey,
   isServerActivelyEnrolled,
   recalculatePortalPair,
