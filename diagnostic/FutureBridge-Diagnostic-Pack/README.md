@@ -24,14 +24,14 @@ It checks whether the script can access a joining player's inventory component a
    cd ~/FutureBridge
    STAMP=$(date +%Y%m%d-%H%M%S)
    mkdir -p "backups/$STAMP"
-   ditto minecraft/cocoa "backups/$STAMP/cocoa"
-   ditto minecraft/gildma "backups/$STAMP/gildma"
+   ditto minecraft/<server-a> "backups/$STAMP/server-a"
+   ditto minecraft/<server-b> "backups/$STAMP/server-b"
    ```
 
 3. Copy the `FutureBridge_Diagnostic` folder into **each** server's shared behavior-pack directory:
 
-   - `minecraft/cocoa/behavior_packs/FutureBridge_Diagnostic/`
-   - `minecraft/gildma/behavior_packs/FutureBridge_Diagnostic/`
+   - `minecraft/<server-a>/behavior_packs/FutureBridge_Diagnostic/`
+   - `minecraft/<server-b>/behavior_packs/FutureBridge_Diagnostic/`
 
    If a `behavior_packs` directory does not exist under the server data directory, create it. Keep `manifest.json` at the root of `FutureBridge_Diagnostic`.
 
@@ -50,7 +50,7 @@ It checks whether the script can access a joining player's inventory component a
 
    ```sh
    docker compose up -d
-   docker compose logs --tail=150 futurebridge-cocoa futurebridge-gildma
+   docker compose logs --tail=150 <bedrock-server-a-service> <bedrock-server-b-service>
    ```
 
 6. Join each server with a test player. On initial spawn, the player should see three `[FutureBridge Diagnostic]` messages. Logs should also contain `Script loaded` and a JSON summary for the joining player.

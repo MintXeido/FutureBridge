@@ -16,7 +16,7 @@ Preview build (manifest version `1.0.19`). Pack UUIDs are preserved (`7d839e7c-7
 
 ## SPI enrollment and setup
 - Operator command: `/futurebridge:setup`.
-- Enter API base URL, stable server ID (e.g. `CocoaSMP` or `Gildma`), display name, and `SPI_ENROLLMENT_TOKEN`.
+- Enter API base URL, stable server ID (e.g. `HubServer` or `SurvivalServer`), display name, and `SPI_ENROLLMENT_TOKEN`.
 - Calls `POST /v1/spi/register`, persists only the server-specific token and server config in world dynamic properties (never the bootstrap enrollment token), then verifies with `GET /v1/spi/servers/{serverId}` and sends a heartbeat.
 - After setup succeeds, already-online players are prompted for onboarding automatically.
 - Re-running setup rotates the server token and invalidates the previous token.

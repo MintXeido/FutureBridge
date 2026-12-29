@@ -50,7 +50,7 @@ Instead, report vulnerabilities privately using **GitHub Security Advisories**:
 ### Out of Scope
 - Vulnerabilities in Minecraft Bedrock Edition, Bedrock Dedicated Server (BDS), third-party add-ons, MariaDB, PHP, Node.js, Caddy, or Docker themselves (report those upstream).
 - Social engineering, phishing, or credential stuffing against operators' personal accounts.
-- Denial-of-service (DoS/DDoS) or automated scanning directed at live public servers (such as `CocoaSMP`, `Gildma`, or `fb.dynamintworks.com`). **All security testing must be performed strictly on your own local or isolated test instance.**
+- Denial-of-service (DoS/DDoS) or automated scanning directed at live public servers (such as participating community servers or `fb.dynamintworks.com`). **All security testing must be performed strictly on your own local or isolated test instance.**
 
 ---
 

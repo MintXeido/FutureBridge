@@ -4,7 +4,7 @@
 **Version:** `2026-12-28-beta-2` (Beta Release)  
 **Operator / Project:** FutureBridge (DynaMint Crafts Team)
 
-> **Beta Notice:** FutureBridge is currently in **beta development** connecting participating Minecraft Bedrock servers (such as CocoaSMP and Gildma). Features, retention intervals, and security safeguards may evolve as we prepare for production release.
+> **Beta Notice:** FutureBridge is currently in **beta development** connecting participating Minecraft Bedrock servers. Features, retention intervals, and security safeguards may evolve as we prepare for production release.
 
 ## 1. Core Privacy Principles
 - **No Raw Minecraft XUIDs Stored:** When XUID lookup is enabled (`FB_XUID_LOOKUP_ENABLED` / `FB_MC_API_KEY`), FutureBridge performs an optional server-side Bedrock XUID lookup via third-party processor **`mc-api.io`** using your Xbox gamertag so your account can be recognized across username changes. Raw Minecraft XUIDs are **never** stored in MariaDB, logs, caches, or exports — only a domain-separated keyed **HMAC-SHA-256 digest** (`minecraft-xuid-hmac`) is saved for lookup.
@@ -63,4 +63,4 @@ If FutureBridge updates its mandatory consent terms, you will be asked to review
 - You retain full access to `/futurebridge:pendashboard` to export or delete your data.
 
 ## 7. Contact
-For privacy inquiries, data issues, or security disclosures during the beta, contact your participating server operator (CocoaSMP / Gildma) or the FutureBridge / DynaMint Crafts Team administrators.
+For privacy inquiries, data issues, or security disclosures during the beta, contact your participating server operator or the FutureBridge / DynaMint Crafts Team administrators.

@@ -100,5 +100,5 @@ Status legend:
 | **Freeze Progress** | Not exposed on stable `Player` | Track custom temperature/freeze state if needed by gameplay |
 | **Unlocked Recipes / Recipe Book** | No Script API getter/setter | Track custom progression unlocks in a server/global API table |
 | **Cross-world Entities / Pets** | Entities are world-local; cloning risks duplication | Record ownership & metadata registry; let destination server spawn on explicit claim |
-| **Direct Cross-World Teleport** | Coordinates differ across CocoaSMP and Gildma | Keep `player_server_state` strictly per server; route arrivals to safe arrival points |
+| **Direct Cross-World Teleport** | Coordinates differ across linked servers (e.g., Server A and Server B) | Keep `player_server_state` strictly per server; route arrivals to safe arrival points |
 | **Direct `/v1/privacy/export/:token` HTTPS** | Local dev uses HTTP `localhost:3000` | Terminate TLS in reverse proxy before public/Exaroton deployment |
