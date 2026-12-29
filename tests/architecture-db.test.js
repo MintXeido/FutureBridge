@@ -13,7 +13,7 @@ const {
 
 test('every schema table maps strictly to either PEN or STEN with zero overlap or cross-DB FKs', () => {
   assert.equal(PEN_SCHEMA.length + STEN_SCHEMA.length, schema.length);
-  assert.equal(PEN_SCHEMA.length, 19);
+  assert.equal(PEN_SCHEMA.length, 20);
   assert.equal(STEN_SCHEMA.length, 13);
 
   for (const stmt of schema) {
@@ -39,6 +39,7 @@ test('detectTargetEnv routes confirmed PEN and STEN tables accurately', () => {
   assert.equal(detectTargetEnv('SELECT * FROM fb_ppi WHERE player_id=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_pcds LIMIT 1'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_pcd_chest WHERE pcd_id=?'), 'pen');
+  assert.equal(detectTargetEnv('SELECT * FROM fb_pcd_ownership WHERE owner_player_id=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_ppi_blocks WHERE server_id=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_entity_transfers WHERE status=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_super_ender_chest WHERE player_id=?'), 'pen');
@@ -142,6 +143,25 @@ test('initDb applies XUID-HMAC additive migration once and is idempotent on subs
       if (s === 'SHOW INDEX FROM fb_identities') return [state.identIndexes.map(Key_name => ({ Key_name }))];
       if (s === 'SHOW COLUMNS FROM fb_onboarding') return [state.onbCols.map(Field => ({ Field }))];
       if (s === 'SHOW INDEX FROM fb_onboarding') return [state.onbIndexes.map(Key_name => ({ Key_name }))];
+      if (s === 'SHOW COLUMNS FROM fb_entity_transfers') return [[
+        { Field: 'transfer_id' }, { Field: 'operation_id' }, { Field: 'ownership_id' }, { Field: 'entity_uid' },
+        { Field: 'owner_player_id', Null: 'YES' }, { Field: 'pcd_id' }, { Field: 'source_server_id' },
+        { Field: 'target_server_id' }, { Field: 'source_portal_id' }, { Field: 'target_portal_id' },
+        { Field: 'transfer_mode' }, { Field: 'schema_version' }, { Field: 'entity_type_id' },
+        { Field: 'entity_json' }, { Field: 'payload_bytes' }, { Field: 'payload_sha256' },
+        { Field: 'status', Type: "enum('staging','pending','claimed','spawned','quarantined','rollback_claimed','rolled_back','cancelled','expired')" },
+        { Field: 'claim_token' }, { Field: 'claim_expires_ms' }, { Field: 'claimed_by_server_id' },
+        { Field: 'retry_count' }, { Field: 'quarantine_reason' }, { Field: 'expires_at_ms' },
+        { Field: 'created_at' }, { Field: 'updated_at' }, { Field: 'completed_at' }
+      ]];
+      if (s === 'SHOW INDEX FROM fb_entity_transfers') return [[
+        { Key_name: 'PRIMARY' }, { Key_name: 'uq_entity_op' }, { Key_name: 'idx_entity_target' },
+        { Key_name: 'idx_entity_target_poll' }, { Key_name: 'idx_entity_portal_poll' },
+        { Key_name: 'idx_entity_owner_status' }, { Key_name: 'idx_entity_pcd_status' },
+        { Key_name: 'idx_entity_source_rollback' }, { Key_name: 'idx_entity_ownership' },
+        { Key_name: 'idx_entity_claim_exp' }, { Key_name: 'idx_entity_exp' }
+      ]];
+      if (s.includes('information_schema.TABLE_CONSTRAINTS')) return [[{ CONSTRAINT_NAME: 'fk_transfer_ownership' }]];
 
       if (s.startsWith('ALTER TABLE fb_identities ADD COLUMN xuid_owner_player_id')) state.identCols.push('xuid_owner_player_id');
       if (s.startsWith('ALTER TABLE fb_identities ADD KEY idx_identity_player_provider')) state.identIndexes.push('idx_identity_player_provider');
@@ -158,7 +178,7 @@ test('initDb applies XUID-HMAC additive migration once and is idempotent on subs
       const migMatch = /INSERT IGNORE INTO fb_migrations\(migration_key\) VALUES \('([^']+)'\)/.exec(s);
       if (migMatch) state.migrations.add(migMatch[1]);
       if (s.includes("WHERE migration_key='ppi-op-mgmt-default-on-v1'")) return [[{ 1: 1 }]];
-      if (s.startsWith('SELECT document_key FROM fb_consent_docs')) return [[{ document_key: 'mandatory-core' }]];
+      if (s.startsWith('SELECT document_key')) return [[{ document_key: 'mandatory-core', body: '' }]];
       return [[]];
     }
   };
@@ -211,9 +231,18 @@ test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disc
     async execute(sql, params = []) {
       const s = String(sql).trim();
       calls.push({ sql: s, params });
-      if (s.startsWith('SELECT document_key FROM fb_consent_docs')) {
+      if (s.startsWith('SELECT document_key, body FROM fb_consent_docs')) {
         const key = `${params[0]}:${params[1]}`;
-        return [docs.has(key) ? [{ document_key: params[0] }] : []];
+        const existing = docs.get(key);
+        return [existing ? [{ document_key: existing.document_key, body: existing.body }] : []];
+      }
+      if (s.startsWith("UPDATE fb_consent_docs SET body = REPLACE")) {
+        const key = `${params[0]}:${params[1]}`;
+        const existing = docs.get(key);
+        if (existing && existing.body.includes('/futurebridge:pendashboard')) {
+          existing.body = existing.body.replaceAll('/futurebridge:pendashboard', '/futurebridge:pen');
+        }
+        return [{}];
       }
       if (s.startsWith('UPDATE fb_consent_docs SET is_active=0')) {
         const skipVersion = params[0];
@@ -247,16 +276,29 @@ test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disc
   assert.match(current.body, /minecraft-xuid-hmac/);
   assert.match(current.body, /fb_ppi/);
   assert.match(current.body, /NEVER stored/i);
+  assert.match(current.body, /\/futurebridge:pen\b/);
+  assert.doesNotMatch(current.body, /\/futurebridge:pendashboard/);
   assert.equal(calls.length, 3);
 
   // Run 2: Idempotent — only checks existence and performs no UPDATE or INSERT.
   calls = [];
   await seedMandatoryConsent({ penPool });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].sql.startsWith('SELECT document_key FROM fb_consent_docs'), true);
+  assert.equal(calls[0].sql.startsWith('SELECT document_key, body FROM fb_consent_docs'), true);
   const activeDocs = [...docs.values()].filter(d => d.document_key === 'mandatory-core' && d.is_active === 1);
   assert.equal(activeDocs.length, 1);
   assert.equal(activeDocs[0].version, '2026-12-28-beta-2');
+
+  // Run 3: Existing deployment with stale /futurebridge:pendashboard is repaired in-place without version bump.
+  current.body = current.body.replace('/futurebridge:pen', '/futurebridge:pendashboard');
+  calls = [];
+  await seedMandatoryConsent({ penPool });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].sql.startsWith("UPDATE fb_consent_docs SET body = REPLACE"), true);
+  assert.match(current.body, /\/futurebridge:pen\b/);
+  assert.doesNotMatch(current.body, /\/futurebridge:pendashboard/);
+  assert.equal(current.is_active, 1);
+  assert.equal(current.version, '2026-12-28-beta-2');
 });
 
 test('FB122526-1021 schema defines width and height TINYINT UNSIGNED defaults (4x5) on fb_portals and fb_portal_arrivals in STEN_SCHEMA', () => {
@@ -319,6 +361,25 @@ test('initDb applies portal-dimensions-v1 additive migration once and is idempot
       if (s === 'SHOW INDEX FROM fb_onboarding') return [[{ Key_name: 'PRIMARY' }, { Key_name: 'idx_onboarding_xuid' }]];
       if (s === 'SHOW COLUMNS FROM fb_portals') return [state.portalCols.map(Field => ({ Field }))];
       if (s === 'SHOW COLUMNS FROM fb_portal_arrivals') return [state.arrivalCols.map(Field => ({ Field }))];
+      if (s === 'SHOW COLUMNS FROM fb_entity_transfers') return [[
+        { Field: 'transfer_id' }, { Field: 'operation_id' }, { Field: 'ownership_id' }, { Field: 'entity_uid' },
+        { Field: 'owner_player_id', Null: 'YES' }, { Field: 'pcd_id' }, { Field: 'source_server_id' },
+        { Field: 'target_server_id' }, { Field: 'source_portal_id' }, { Field: 'target_portal_id' },
+        { Field: 'transfer_mode' }, { Field: 'schema_version' }, { Field: 'entity_type_id' },
+        { Field: 'entity_json' }, { Field: 'payload_bytes' }, { Field: 'payload_sha256' },
+        { Field: 'status', Type: "enum('staging','pending','claimed','spawned','quarantined','rollback_claimed','rolled_back','cancelled','expired')" },
+        { Field: 'claim_token' }, { Field: 'claim_expires_ms' }, { Field: 'claimed_by_server_id' },
+        { Field: 'retry_count' }, { Field: 'quarantine_reason' }, { Field: 'expires_at_ms' },
+        { Field: 'created_at' }, { Field: 'updated_at' }, { Field: 'completed_at' }
+      ]];
+      if (s === 'SHOW INDEX FROM fb_entity_transfers') return [[
+        { Key_name: 'PRIMARY' }, { Key_name: 'uq_entity_op' }, { Key_name: 'idx_entity_target' },
+        { Key_name: 'idx_entity_target_poll' }, { Key_name: 'idx_entity_portal_poll' },
+        { Key_name: 'idx_entity_owner_status' }, { Key_name: 'idx_entity_pcd_status' },
+        { Key_name: 'idx_entity_source_rollback' }, { Key_name: 'idx_entity_ownership' },
+        { Key_name: 'idx_entity_claim_exp' }, { Key_name: 'idx_entity_exp' }
+      ]];
+      if (s.includes('information_schema.TABLE_CONSTRAINTS')) return [[{ CONSTRAINT_NAME: 'fk_transfer_ownership' }]];
 
       if (s === 'ALTER TABLE fb_portals ADD COLUMN width TINYINT UNSIGNED NOT NULL DEFAULT 4 AFTER axis') state.portalCols.push('width');
       if (s === 'ALTER TABLE fb_portals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width') state.portalCols.push('height');
@@ -334,7 +395,7 @@ test('initDb applies portal-dimensions-v1 additive migration once and is idempot
       const migMatch = /INSERT IGNORE INTO fb_migrations\(migration_key\) VALUES \('([^']+)'\)/.exec(s);
       if (migMatch) state.migrations.add(migMatch[1]);
       if (s.includes("WHERE migration_key='ppi-op-mgmt-default-on-v1'")) return [[{ 1: 1 }]];
-      if (s.startsWith('SELECT document_key FROM fb_consent_docs')) return [[{ document_key: 'mandatory-core' }]];
+      if (s.startsWith('SELECT document_key')) return [[{ document_key: 'mandatory-core', body: '' }]];
       return [[]];
     }
   };
@@ -367,4 +428,181 @@ test('initDb applies portal-dimensions-v1 additive migration once and is idempot
     s.startsWith('ALTER TABLE fb_portals') || s.startsWith('ALTER TABLE fb_portal_arrivals')
   );
   assert.equal(portalAltersRun2.length, 0);
+});
+
+test('FB122526-1226 schema defines fb_pcd_ownership before fb_entity_transfers in PEN_SCHEMA with canonical ENUMs, scoped unique keys, and zero raw XUID/username columns', () => {
+  const ownershipIdx = schema.findIndex(s => /CREATE TABLE IF NOT EXISTS\s+fb_pcd_ownership\b/i.test(s));
+  const transfersIdx = schema.findIndex(s => /CREATE TABLE IF NOT EXISTS\s+fb_entity_transfers\b/i.test(s));
+  assert.ok(ownershipIdx >= 0, 'fb_pcd_ownership must be in schema[]');
+  assert.ok(transfersIdx >= 0, 'fb_entity_transfers must be in schema[]');
+  assert.ok(ownershipIdx < transfersIdx, 'fb_pcd_ownership must appear before fb_entity_transfers so clean installs satisfy fk_transfer_ownership');
+
+  const ownershipStmt = PEN_SCHEMA.find(s => /CREATE TABLE IF NOT EXISTS\s+fb_pcd_ownership\b/i.test(s));
+  assert.ok(ownershipStmt, 'fb_pcd_ownership must be in PEN_SCHEMA');
+  assert.match(ownershipStmt, /asset_kind\s+VARCHAR\(32\)\s+NOT NULL\s+DEFAULT\s+'entity'/i);
+  assert.match(ownershipStmt, /status\s+ENUM\('active','in_transit','quarantined','deceased','released'\)\s+NOT NULL\s+DEFAULT\s+'active'/i);
+  assert.match(ownershipStmt, /UNIQUE KEY\s+uq_ownership_entity_uid\s*\(entity_uid\)/i);
+  assert.match(ownershipStmt, /KEY\s+idx_ownership_pcd_owner\s*\(pcd_id,\s*owner_player_id\)/i);
+  assert.match(ownershipStmt, /CONSTRAINT\s+fk_ownership_pcd\s+FOREIGN KEY\s*\(pcd_id\)\s+REFERENCES\s+fb_pcds\(pcd_id\)/i);
+  assert.match(ownershipStmt, /CONSTRAINT\s+fk_ownership_player\s+FOREIGN KEY\s*\(owner_player_id\)\s+REFERENCES\s+fb_ppi\(player_id\)\s+ON DELETE SET NULL/i);
+  assert.doesNotMatch(ownershipStmt, /\b(?:xuid|raw_xuid|mc_username|minecraft_username|gamertag)\b/i, 'fb_pcd_ownership must never have raw XUID or username columns');
+
+  const transfersStmt = PEN_SCHEMA.find(s => /CREATE TABLE IF NOT EXISTS\s+fb_entity_transfers\b/i.test(s));
+  assert.ok(transfersStmt, 'fb_entity_transfers must be in PEN_SCHEMA');
+  assert.match(transfersStmt, /owner_player_id\s+CHAR\(36\)\s+NULL/i);
+  assert.match(transfersStmt, /pcd_id\s+CHAR\(36\)\s+NULL/i);
+  assert.match(transfersStmt, /payload_sha256\s+CHAR\(64\)\s+NULL/i);
+  assert.match(transfersStmt, /status\s+ENUM\('staging','pending','claimed','spawned','quarantined','rollback_claimed','rolled_back','cancelled','expired'\)\s+NOT NULL\s+DEFAULT\s+'staging'/i);
+  assert.match(transfersStmt, /claim_token\s+CHAR\(36\)\s+NULL/i);
+  assert.match(transfersStmt, /claim_expires_ms\s+BIGINT\s+NULL/i);
+  assert.match(transfersStmt, /claimed_by_server_id\s+VARCHAR\(80\)\s+NULL/i);
+  assert.match(transfersStmt, /retry_count\s+TINYINT UNSIGNED\s+NOT NULL\s+DEFAULT\s+0/i);
+  assert.match(transfersStmt, /quarantine_reason\s+VARCHAR\(160\)\s+NULL/i);
+  assert.match(transfersStmt, /UNIQUE KEY\s+uq_entity_op\s*\(source_server_id,\s*operation_id\)/i);
+  assert.match(transfersStmt, /CONSTRAINT\s+fk_transfer_ownership\s+FOREIGN KEY\s*\(ownership_id\)\s+REFERENCES\s+fb_pcd_ownership\(ownership_id\)\s+ON DELETE SET NULL/i);
+  assert.doesNotMatch(transfersStmt, /\b(?:xuid|raw_xuid|mc_username|minecraft_username|gamertag)\b/i, 'fb_entity_transfers must never have raw XUID or username columns');
+});
+
+test('detectTargetEnv routes FB122526-1226 DDL to PEN and hyphenated migration marker strictly to STEN', () => {
+  assert.equal(detectTargetEnv('SELECT * FROM fb_pcd_ownership WHERE pcd_id=? AND owner_player_id=?'), 'pen');
+  assert.equal(detectTargetEnv('SHOW COLUMNS FROM fb_entity_transfers'), 'pen');
+  assert.equal(detectTargetEnv('SHOW INDEX FROM fb_entity_transfers'), 'pen');
+  assert.equal(
+    detectTargetEnv('ALTER TABLE fb_entity_transfers ADD CONSTRAINT fk_transfer_ownership FOREIGN KEY (ownership_id) REFERENCES fb_pcd_ownership(ownership_id) ON DELETE SET NULL'),
+    'pen'
+  );
+  assert.equal(
+    detectTargetEnv("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0917-pcd-ownership-and-entity-transfers-v1')"),
+    'sten'
+  );
+});
+
+test('initDb upgrades legacy 8-column fb_entity_transfers once and is idempotent on subsequent startups', async () => {
+  const state = {
+    etCols: [
+      { Field: 'transfer_id', Null: 'NO', Type: 'char(36)' },
+      { Field: 'owner_player_id', Null: 'NO', Type: 'char(36)' },
+      { Field: 'source_server_id', Null: 'NO', Type: 'varchar(80)' },
+      { Field: 'target_server_id', Null: 'NO', Type: 'varchar(80)' },
+      { Field: 'entity_json', Null: 'NO', Type: 'longtext' },
+      { Field: 'status', Null: 'NO', Type: "enum('pending','claimed','spawned','expired')" },
+      { Field: 'expires_at_ms', Null: 'NO', Type: 'bigint(20)' },
+      { Field: 'created_at', Null: 'NO', Type: 'timestamp(3)' }
+    ],
+    etIndexes: ['PRIMARY', 'idx_entity_target', 'idx_entity_exp'],
+    hasFk: false,
+    backfillCount: 0,
+    migrations: new Set()
+  };
+  let executedSql = [];
+
+  const mockPool = {
+    async query(sql) {
+      const s = String(sql).trim();
+      executedSql.push(s);
+      if (s === 'SHOW TABLES') return [[]];
+      if (s === 'SHOW COLUMNS FROM fb_ppi') return [[
+        { Field: 'player_id' }, { Field: 'display_name' }, { Field: 'fb_username' },
+        { Field: 'auto_if_sync' }, { Field: 'cross_messaging' }, { Field: 'sync_messages' },
+        { Field: 'allow_op_management' }, { Field: 'frozen' }
+      ]];
+      if (s === 'SHOW INDEX FROM fb_ppi') return [[{ Key_name: 'uq_fb_username' }]];
+      if (s === 'SHOW COLUMNS FROM fb_presence') return [[{ Field: 'last_server_id' }, { Field: 'last_position_json' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcds') return [[{ Field: 'player_id', Null: 'YES' }, { Field: 'allow_op_management' }, { Field: 'frozen' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcd_chest') return [[{ Field: 'player_id', Null: 'YES' }, { Field: 'frozen' }, { Field: 'sync_origin' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcd_members') return [[{ Field: 'join_mode', Type: "enum('dormant','merge')" }, { Field: 'prev_sharing_enabled' }]];
+      if (s === 'SHOW COLUMNS FROM fb_sten_servers') return [[
+        { Field: 'status', Type: "enum('registered','pending_approval','online','starting','stopping','offline','suspended')" },
+        { Field: 'server_provider' }, { Field: 'mc_version' }, { Field: 'approval_token_hash' },
+        { Field: 'auth_token_hash' }, { Field: 'transfer_host' }, { Field: 'transfer_port' }, { Field: 'is_home_server' }
+      ]];
+      if (s === 'SHOW COLUMNS FROM fb_export_tokens') return [[{ Field: 'token_enc' }]];
+      if (s === 'SHOW COLUMNS FROM fb_super_ender_chest') return [[{ Field: 'lock_server_id' }, { Field: 'lock_token' }, { Field: 'lock_expires_ms' }]];
+      if (s === 'SHOW COLUMNS FROM fb_api_admin') return [[
+        { Field: 'api_key_hash', Type: 'varchar(255)' }, { Field: 'display_name' }, { Field: 'email' },
+        { Field: 'role' }, { Field: 'prefs_json' }, { Field: 'last_login_at' }, { Field: 'last_login_ip' }
+      ]];
+      if (s === 'SHOW COLUMNS FROM fb_identities') return [[{ Field: 'provider' }, { Field: 'subject' }, { Field: 'player_id' }, { Field: 'xuid_owner_player_id' }]];
+      if (s === 'SHOW INDEX FROM fb_identities') return [[{ Key_name: 'PRIMARY' }, { Key_name: 'idx_identity_player_provider' }, { Key_name: 'uq_identity_one_xuid_per_player' }]];
+      if (s === 'SHOW COLUMNS FROM fb_onboarding') return [[{ Field: 'session_id' }, { Field: 'username_hash' }, { Field: 'xuid_hash' }]];
+      if (s === 'SHOW INDEX FROM fb_onboarding') return [[{ Key_name: 'PRIMARY' }, { Key_name: 'idx_onboarding_xuid' }]];
+      if (s === 'SHOW COLUMNS FROM fb_portals') return [[{ Field: 'axis' }, { Field: 'width' }, { Field: 'height' }]];
+      if (s === 'SHOW COLUMNS FROM fb_portal_arrivals') return [[{ Field: 'axis' }, { Field: 'width' }, { Field: 'height' }, { Field: 'is_home_respawn' }, { Field: 'arrival_mode' }, { Field: 'target_player_name' }]];
+
+      if (s === 'SHOW COLUMNS FROM fb_entity_transfers') return [state.etCols.map(c => ({ ...c }))];
+      if (s === 'SHOW INDEX FROM fb_entity_transfers') return [state.etIndexes.map(Key_name => ({ Key_name }))];
+      if (s.includes('information_schema.TABLE_CONSTRAINTS')) {
+        return [state.hasFk ? [{ CONSTRAINT_NAME: 'fk_transfer_ownership' }] : []];
+      }
+
+      if (s === 'ALTER TABLE fb_entity_transfers MODIFY COLUMN owner_player_id CHAR(36) NULL') {
+        state.etCols.find(c => c.Field === 'owner_player_id').Null = 'YES';
+      } else if (s.startsWith('ALTER TABLE fb_entity_transfers MODIFY COLUMN status ENUM')) {
+        state.etCols.find(c => c.Field === 'status').Type = "enum('staging','pending','claimed','spawned','quarantined','rollback_claimed','rolled_back','cancelled','expired')";
+      } else if (s.startsWith("UPDATE fb_entity_transfers SET operation_id = CONCAT('legacy:', transfer_id)")) {
+        state.backfillCount++;
+      } else if (s.startsWith('ALTER TABLE fb_entity_transfers ADD COLUMN ')) {
+        const colMatch = /^ALTER TABLE fb_entity_transfers ADD COLUMN\s+([a-z0-9_]+)/i.exec(s);
+        if (colMatch && !state.etCols.some(c => c.Field === colMatch[1])) {
+          state.etCols.push({ Field: colMatch[1], Null: 'YES', Type: 'varchar(120)' });
+        }
+      } else if (s.startsWith('ALTER TABLE fb_entity_transfers ADD UNIQUE KEY ')) {
+        const idxMatch = /^ALTER TABLE fb_entity_transfers ADD UNIQUE KEY\s+([a-z0-9_]+)/i.exec(s);
+        if (idxMatch && !state.etIndexes.includes(idxMatch[1])) state.etIndexes.push(idxMatch[1]);
+      } else if (s.startsWith('ALTER TABLE fb_entity_transfers ADD KEY ')) {
+        const idxMatch = /^ALTER TABLE fb_entity_transfers ADD KEY\s+([a-z0-9_]+)/i.exec(s);
+        if (idxMatch && !state.etIndexes.includes(idxMatch[1])) state.etIndexes.push(idxMatch[1]);
+      } else if (s.startsWith('ALTER TABLE fb_entity_transfers ADD CONSTRAINT fk_transfer_ownership')) {
+        state.hasFk = true;
+      }
+
+      if (s.startsWith('SELECT COUNT(*) AS c FROM fb_sten_servers')) return [[{ c: 1 }]];
+      return [[]];
+    },
+    async execute(sql) {
+      const s = String(sql).trim();
+      executedSql.push(s);
+      const migMatch = /INSERT IGNORE INTO fb_migrations\(migration_key\) VALUES \('([^']+)'\)/.exec(s);
+      if (migMatch) state.migrations.add(migMatch[1]);
+      if (s.includes("WHERE migration_key='ppi-op-mgmt-default-on-v1'")) return [[{ 1: 1 }]];
+      if (s.startsWith('SELECT document_key')) return [[{ document_key: 'mandatory-core', body: '' }]];
+      return [[]];
+    }
+  };
+
+  const deps = {
+    pool: mockPool,
+    config: { allowList: false },
+    ensureAssignedFbUsername: async () => {},
+    refreshOfflineServers: async () => {},
+    runTempDataCleanup: async () => {},
+    runDeletionSweeper: async () => {}
+  };
+
+  // Run 1: Legacy 8-column fb_entity_transfers upgraded in-place.
+  await initDb(deps);
+  const etAltersRun1 = executedSql.filter(s => s.startsWith('ALTER TABLE fb_entity_transfers'));
+  // 2 MODIFY (owner_player_id, status) + 2 operation_id (ADD + MODIFY) + 17 ADD COLUMN + 8 ADD KEY/UNIQUE + 1 ADD CONSTRAINT = 30
+  assert.equal(etAltersRun1.length, 30);
+  assert.equal(state.backfillCount, 1);
+  assert.equal(state.etCols.length, 26);
+  assert.equal(state.etCols.find(c => c.Field === 'owner_player_id').Null, 'YES');
+  assert.equal(state.etIndexes.includes('uq_entity_op'), true);
+  assert.equal(state.etIndexes.includes('idx_entity_target_poll'), true);
+  assert.equal(state.etIndexes.includes('idx_entity_portal_poll'), true);
+  assert.equal(state.etIndexes.includes('idx_entity_owner_status'), true);
+  assert.equal(state.etIndexes.includes('idx_entity_pcd_status'), true);
+  assert.equal(state.etIndexes.includes('idx_entity_source_rollback'), true);
+  assert.equal(state.etIndexes.includes('idx_entity_ownership'), true);
+  assert.equal(state.etIndexes.includes('idx_entity_claim_exp'), true);
+  assert.equal(state.hasFk, true);
+  assert.equal(state.migrations.has('v0917-pcd-ownership-and-entity-transfers-v1'), true);
+
+  // Run 2: Already-migrated DB — zero fb_entity_transfers ALTERs and zero backfill UPDATEs.
+  executedSql = [];
+  await initDb(deps);
+  const etAltersRun2 = executedSql.filter(s => s.startsWith('ALTER TABLE fb_entity_transfers'));
+  const etBackfillRun2 = executedSql.filter(s => s.startsWith('UPDATE fb_entity_transfers'));
+  assert.equal(etAltersRun2.length, 0);
+  assert.equal(etBackfillRun2.length, 0);
 });

@@ -183,6 +183,7 @@ function createAdminOps({
       await penConn.execute('UPDATE fb_server_state SET player_id=? WHERE player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_ppi_blocks SET player_id=? WHERE player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_super_ender_chest SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await penConn.execute('UPDATE fb_pcd_ownership SET owner_player_id=? WHERE owner_player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_entity_transfers SET owner_player_id=? WHERE owner_player_id=?', [newId, oldId]);
       await stenConn.execute('UPDATE fb_audit_log SET player_id=? WHERE player_id=?', [newId, oldId]);
       await stenConn.execute('UPDATE fb_portal_arrivals SET player_id=? WHERE player_id=?', [newId, oldId]);
@@ -198,6 +199,8 @@ function createAdminOps({
     try {
       await penConn.execute('UPDATE fb_pcds SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_pcd_chest SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+      await penConn.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+      await penConn.execute('UPDATE fb_entity_transfers SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_pcd_members SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_pcd_mgmt_requests SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_state_snapshots SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
@@ -517,6 +520,8 @@ function createAdminOps({
         UNION ALL SELECT 'pcd', COUNT(*) FROM fb_pcds
         UNION ALL SELECT 'entries', COUNT(*) FROM fb_pcd_chest
         UNION ALL SELECT 'pds', COUNT(*) FROM fb_state_snapshots
+        UNION ALL SELECT 'ownedEntities', COUNT(*) FROM fb_pcd_ownership WHERE status IN ('active','in_transit','quarantined')
+        UNION ALL SELECT 'quarantinedEntities', COUNT(*) FROM fb_entity_transfers WHERE status='quarantined'
       `);
       const [stenCounts] = await stenTarget.query(`
         SELECT 'spi' AS k, COUNT(*) AS c FROM fb_sten_servers
@@ -1236,7 +1241,7 @@ function createAdminOps({
       try {
         await penConn.query('SET FOREIGN_KEY_CHECKS=0');
         if (stenConn !== penConn) await stenConn.query('SET FOREIGN_KEY_CHECKS=0');
-        const penFactory = ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_cooldowns','fb_pcd_mgmt_requests','fb_state_snapshots','fb_server_state','fb_presence','fb_deletion_requests','fb_export_tokens','fb_consents','fb_identities','fb_onboarding','fb_pcds','fb_ppi','fb_ppi_blocks','fb_super_ender_chest','fb_entity_transfers'];
+        const penFactory = ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_cooldowns','fb_pcd_mgmt_requests','fb_pcd_ownership','fb_state_snapshots','fb_server_state','fb_presence','fb_deletion_requests','fb_export_tokens','fb_consents','fb_identities','fb_onboarding','fb_pcds','fb_ppi','fb_ppi_blocks','fb_super_ender_chest','fb_entity_transfers'];
         const stenFactory = ['fb_rate_limits','fb_portals','fb_portal_arrivals','fb_spi_requests','fb_sten_servers','fb_operator_requests','fb_audit_log','fb_api_sessions'];
         if (action === 'factory') {
           for (const t of penFactory) await penConn.query(`TRUNCATE TABLE \`${t}\``);
@@ -1252,7 +1257,8 @@ function createAdminOps({
           await penConn.query('TRUNCATE TABLE fb_state_snapshots');
           await penConn.query('TRUNCATE TABLE fb_server_state');
         } else if (action === 'pcd') {
-          for (const t of ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_mgmt_requests','fb_pcds']) {
+          await penConn.query('UPDATE fb_entity_transfers SET ownership_id=NULL, pcd_id=NULL WHERE ownership_id IS NOT NULL OR pcd_id IS NOT NULL');
+          for (const t of ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_mgmt_requests','fb_pcd_ownership','fb_pcds']) {
             await penConn.query(`TRUNCATE TABLE \`${t}\``);
           }
         } else if (action === 'ppi') {
@@ -1818,9 +1824,14 @@ function createAdminOps({
           const [activeMems] = await conn.execute("SELECT player_id FROM fb_pcd_members WHERE pcd_id=? AND status='active'", [pcd.pcd_id]);
           for (const m of activeMems) {
             await conn.execute("UPDATE fb_pcds SET status='active' WHERE player_id=? AND status='dormant'", [m.player_id]);
+            const [memberOwn] = await conn.execute('SELECT pcd_id FROM fb_pcds WHERE player_id=? LIMIT 1', [m.player_id]);
+            if (memberOwn.length && memberOwn[0].pcd_id !== pcd.pcd_id) {
+              await conn.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=? AND owner_player_id=?', [memberOwn[0].pcd_id, pcd.pcd_id, m.player_id]);
+            }
             kickedMembers++;
           }
           await conn.execute('DELETE FROM fb_pcd_mgmt_requests WHERE pcd_id=?', [pcd.pcd_id]);
+          await conn.execute('DELETE FROM fb_pcd_ownership WHERE pcd_id=?', [pcd.pcd_id]);
           await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [pcd.pcd_id]);
           await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=?', [pcd.pcd_id]);
           await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [pcd.pcd_id]);
@@ -1852,6 +1863,10 @@ function createAdminOps({
         if (action === 'block_player') {
           await pool.execute("INSERT INTO fb_pcd_members(pcd_id, player_id, role, status) VALUES (?,?,'member','blocked') ON DUPLICATE KEY UPDATE status='blocked'", [pcd.pcd_id, b.targetPlayerId]);
           await pool.execute("UPDATE fb_pcds SET status='active' WHERE player_id=? AND status='dormant'", [b.targetPlayerId]);
+          const [targetOwn] = await pool.execute('SELECT pcd_id FROM fb_pcds WHERE player_id=? LIMIT 1', [b.targetPlayerId]);
+          if (targetOwn.length && targetOwn[0].pcd_id !== pcd.pcd_id) {
+            await pool.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=? AND owner_player_id=?', [targetOwn[0].pcd_id, pcd.pcd_id, b.targetPlayerId]);
+          }
           sendJson(res, 200, { status: 'blocked', targetPlayerId: b.targetPlayerId });
           return true;
         }
@@ -1863,6 +1878,10 @@ function createAdminOps({
         if (action === 'kick_member') {
           await pool.execute("DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id=? AND status='active'", [pcd.pcd_id, b.targetPlayerId]);
           await pool.execute("UPDATE fb_pcds SET status='active' WHERE player_id=? AND status='dormant'", [b.targetPlayerId]);
+          const [targetOwn] = await pool.execute('SELECT pcd_id FROM fb_pcds WHERE player_id=? LIMIT 1', [b.targetPlayerId]);
+          if (targetOwn.length && targetOwn[0].pcd_id !== pcd.pcd_id) {
+            await pool.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=? AND owner_player_id=?', [targetOwn[0].pcd_id, pcd.pcd_id, b.targetPlayerId]);
+          }
           sendJson(res, 200, { status: 'kicked', targetPlayerId: b.targetPlayerId });
           return true;
         }
@@ -1881,8 +1900,11 @@ function createAdminOps({
             await conn.beginTransaction();
             await conn.query('SET FOREIGN_KEY_CHECKS=0');
             // Swap ownership cleanly: previous owner's slot gets a fresh empty PCD, target's old dormant PCD is replaced.
+            // Companion owner_player_id is immutable: pets follow their owner's active PCD without re-parenting owner_player_id.
             const [targetOld] = await conn.execute('SELECT pcd_id FROM fb_pcds WHERE player_id=? LIMIT 1', [b.targetPlayerId]);
             if (targetOld.length) {
+              await conn.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=? AND owner_player_id=?', [pcd.pcd_id, targetOld[0].pcd_id, b.targetPlayerId]);
+              await conn.execute('DELETE FROM fb_pcd_ownership WHERE pcd_id=?', [targetOld[0].pcd_id]);
               await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [targetOld[0].pcd_id]);
               await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [targetOld[0].pcd_id]);
             }
@@ -1891,6 +1913,9 @@ function createAdminOps({
             await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id=?', [pcd.pcd_id, b.targetPlayerId]);
             const newOwnerPcd = randomUUID();
             await conn.execute("INSERT INTO fb_pcds(pcd_id, player_id, status, revision) VALUES (?,?,'active',0)", [newOwnerPcd, pcd.player_id]);
+            if (pcd.player_id) {
+              await conn.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=? AND owner_player_id=?', [newOwnerPcd, pcd.pcd_id, pcd.player_id]);
+            }
             await conn.query('SET FOREIGN_KEY_CHECKS=1');
             await conn.commit();
           } catch (e) {
