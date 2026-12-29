@@ -280,17 +280,72 @@ const schema = [
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   CONSTRAINT fk_sec_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id)
 ) ENGINE=InnoDB`,
+`CREATE TABLE IF NOT EXISTS fb_pcd_ownership (
+  ownership_id CHAR(36) PRIMARY KEY,
+  entity_uid CHAR(36) NOT NULL,
+  pcd_id CHAR(36) NOT NULL,
+  owner_player_id CHAR(36) NULL,
+  asset_kind VARCHAR(32) NOT NULL DEFAULT 'entity',
+  entity_type_id VARCHAR(120) NOT NULL,
+  custom_name VARCHAR(64) NULL,
+  status ENUM('active','in_transit','quarantined','deceased','released') NOT NULL DEFAULT 'active',
+  last_server_id VARCHAR(80) NOT NULL,
+  last_dimension_id VARCHAR(80) NULL,
+  active_transfer_id CHAR(36) NULL,
+  snapshot_json JSON NULL,
+  payload_bytes INT UNSIGNED NOT NULL DEFAULT 0,
+  frozen TINYINT(1) NOT NULL DEFAULT 0,
+  revision INT UNSIGNED NOT NULL DEFAULT 1,
+  last_seen_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_ownership_entity_uid (entity_uid),
+  KEY idx_ownership_pcd_status (pcd_id, status),
+  KEY idx_ownership_owner_status (owner_player_id, status),
+  KEY idx_ownership_pcd_owner (pcd_id, owner_player_id),
+  KEY idx_ownership_server_status (last_server_id, status),
+  KEY idx_ownership_active_transfer (active_transfer_id),
+  CONSTRAINT fk_ownership_pcd FOREIGN KEY (pcd_id) REFERENCES fb_pcds(pcd_id),
+  CONSTRAINT fk_ownership_player FOREIGN KEY (owner_player_id) REFERENCES fb_ppi(player_id) ON DELETE SET NULL
+) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_entity_transfers (
   transfer_id CHAR(36) PRIMARY KEY,
-  owner_player_id CHAR(36) NOT NULL,
+  operation_id VARCHAR(120) NOT NULL,
+  ownership_id CHAR(36) NULL,
+  entity_uid CHAR(36) NULL,
+  owner_player_id CHAR(36) NULL,
+  pcd_id CHAR(36) NULL,
   source_server_id VARCHAR(80) NOT NULL,
   target_server_id VARCHAR(80) NOT NULL,
+  source_portal_id CHAR(36) NULL,
+  target_portal_id CHAR(36) NULL,
+  transfer_mode ENUM('accompanied','unattended') NOT NULL DEFAULT 'accompanied',
+  schema_version TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  entity_type_id VARCHAR(120) NULL,
   entity_json JSON NOT NULL,
-  status ENUM('pending','claimed','spawned','expired') NOT NULL DEFAULT 'pending',
+  payload_bytes INT UNSIGNED NOT NULL DEFAULT 0,
+  payload_sha256 CHAR(64) NULL,
+  status ENUM('staging','pending','claimed','spawned','quarantined','rollback_claimed','rolled_back','cancelled','expired') NOT NULL DEFAULT 'staging',
+  claim_token CHAR(36) NULL,
+  claim_expires_ms BIGINT NULL,
+  claimed_by_server_id VARCHAR(80) NULL,
+  retry_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  quarantine_reason VARCHAR(160) NULL,
   expires_at_ms BIGINT NOT NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  KEY idx_entity_target(target_server_id, owner_player_id, status),
-  KEY idx_entity_exp(expires_at_ms)
+  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  completed_at TIMESTAMP(3) NULL,
+  UNIQUE KEY uq_entity_op (source_server_id, operation_id),
+  KEY idx_entity_target (target_server_id, owner_player_id, status),
+  KEY idx_entity_target_poll (target_server_id, status, expires_at_ms),
+  KEY idx_entity_portal_poll (target_portal_id, status, expires_at_ms),
+  KEY idx_entity_owner_status (owner_player_id, status, expires_at_ms),
+  KEY idx_entity_pcd_status (pcd_id, status),
+  KEY idx_entity_source_rollback (source_server_id, status, expires_at_ms),
+  KEY idx_entity_ownership (ownership_id, status),
+  KEY idx_entity_claim_exp (status, claim_expires_ms),
+  KEY idx_entity_exp (expires_at_ms),
+  CONSTRAINT fk_transfer_ownership FOREIGN KEY (ownership_id) REFERENCES fb_pcd_ownership(ownership_id) ON DELETE SET NULL
 ) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_operator_requests (
   request_id CHAR(36) PRIMARY KEY,
@@ -576,6 +631,62 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
   if (!arrDimNames.has('height')) await pool.query('ALTER TABLE fb_portal_arrivals ADD COLUMN height TINYINT UNSIGNED NOT NULL DEFAULT 5 AFTER width');
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('portal-dimensions-v1')");
 
+  // FB122526-1226 (#12 Stage 1): Additive, idempotent schema migration for fb_pcd_ownership & hardened fb_entity_transfers.
+  const [etCols] = await pool.query('SHOW COLUMNS FROM fb_entity_transfers');
+  const etColMap = new Map(etCols.map(c => [c.Field, c]));
+  if (String(etColMap.get('owner_player_id')?.Null || '').toUpperCase() === 'NO') {
+    await pool.query('ALTER TABLE fb_entity_transfers MODIFY COLUMN owner_player_id CHAR(36) NULL');
+  }
+  const etStatusType = String(etColMap.get('status')?.Type || '').toLowerCase();
+  if (!etStatusType.includes("'staging'") || !etStatusType.includes("'rollback_claimed'") || !etStatusType.includes("'cancelled'")) {
+    await pool.query(
+      "ALTER TABLE fb_entity_transfers MODIFY COLUMN status ENUM('staging','pending','claimed','spawned','quarantined','rollback_claimed','rolled_back','cancelled','expired') NOT NULL DEFAULT 'staging'"
+    );
+  }
+  if (!etColMap.has('operation_id')) {
+    await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN operation_id VARCHAR(120) NULL AFTER transfer_id');
+    await pool.query("UPDATE fb_entity_transfers SET operation_id = CONCAT('legacy:', transfer_id) WHERE operation_id IS NULL OR TRIM(operation_id) = ''");
+    await pool.query('ALTER TABLE fb_entity_transfers MODIFY COLUMN operation_id VARCHAR(120) NOT NULL');
+  }
+  if (!etColMap.has('ownership_id')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN ownership_id CHAR(36) NULL AFTER operation_id');
+  if (!etColMap.has('entity_uid')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN entity_uid CHAR(36) NULL AFTER ownership_id');
+  if (!etColMap.has('pcd_id')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN pcd_id CHAR(36) NULL AFTER owner_player_id');
+  if (!etColMap.has('source_portal_id')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN source_portal_id CHAR(36) NULL AFTER target_server_id');
+  if (!etColMap.has('target_portal_id')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN target_portal_id CHAR(36) NULL AFTER source_portal_id');
+  if (!etColMap.has('transfer_mode')) await pool.query("ALTER TABLE fb_entity_transfers ADD COLUMN transfer_mode ENUM('accompanied','unattended') NOT NULL DEFAULT 'accompanied' AFTER target_portal_id");
+  if (!etColMap.has('schema_version')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN schema_version TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER transfer_mode');
+  if (!etColMap.has('entity_type_id')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN entity_type_id VARCHAR(120) NULL AFTER schema_version');
+  if (!etColMap.has('payload_bytes')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN payload_bytes INT UNSIGNED NOT NULL DEFAULT 0 AFTER entity_json');
+  if (!etColMap.has('payload_sha256')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN payload_sha256 CHAR(64) NULL AFTER payload_bytes');
+  if (!etColMap.has('claim_token')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN claim_token CHAR(36) NULL AFTER status');
+  if (!etColMap.has('claim_expires_ms')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN claim_expires_ms BIGINT NULL AFTER claim_token');
+  if (!etColMap.has('claimed_by_server_id')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN claimed_by_server_id VARCHAR(80) NULL AFTER claim_expires_ms');
+  if (!etColMap.has('retry_count')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN retry_count TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER claimed_by_server_id');
+  if (!etColMap.has('quarantine_reason')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN quarantine_reason VARCHAR(160) NULL AFTER retry_count');
+  if (!etColMap.has('updated_at')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) AFTER created_at');
+  if (!etColMap.has('completed_at')) await pool.query('ALTER TABLE fb_entity_transfers ADD COLUMN completed_at TIMESTAMP(3) NULL AFTER updated_at');
+
+  const [etIndexes] = await pool.query('SHOW INDEX FROM fb_entity_transfers');
+  const etIdxNames = new Set(etIndexes.map(i => i.Key_name));
+  if (!etIdxNames.has('uq_entity_op')) await pool.query('ALTER TABLE fb_entity_transfers ADD UNIQUE KEY uq_entity_op (source_server_id, operation_id)');
+  if (!etIdxNames.has('idx_entity_target_poll')) await pool.query('ALTER TABLE fb_entity_transfers ADD KEY idx_entity_target_poll (target_server_id, status, expires_at_ms)');
+  if (!etIdxNames.has('idx_entity_portal_poll')) await pool.query('ALTER TABLE fb_entity_transfers ADD KEY idx_entity_portal_poll (target_portal_id, status, expires_at_ms)');
+  if (!etIdxNames.has('idx_entity_owner_status')) await pool.query('ALTER TABLE fb_entity_transfers ADD KEY idx_entity_owner_status (owner_player_id, status, expires_at_ms)');
+  if (!etIdxNames.has('idx_entity_pcd_status')) await pool.query('ALTER TABLE fb_entity_transfers ADD KEY idx_entity_pcd_status (pcd_id, status)');
+  if (!etIdxNames.has('idx_entity_source_rollback')) await pool.query('ALTER TABLE fb_entity_transfers ADD KEY idx_entity_source_rollback (source_server_id, status, expires_at_ms)');
+  if (!etIdxNames.has('idx_entity_ownership')) await pool.query('ALTER TABLE fb_entity_transfers ADD KEY idx_entity_ownership (ownership_id, status)');
+  if (!etIdxNames.has('idx_entity_claim_exp')) await pool.query('ALTER TABLE fb_entity_transfers ADD KEY idx_entity_claim_exp (status, claim_expires_ms)');
+
+  const [etFkRows] = await penTarget.query(
+    "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fb_entity_transfers' AND CONSTRAINT_NAME = 'fk_transfer_ownership' AND CONSTRAINT_TYPE = 'FOREIGN KEY'"
+  );
+  if (!etFkRows.length) {
+    await penTarget.query(
+      'ALTER TABLE fb_entity_transfers ADD CONSTRAINT fk_transfer_ownership FOREIGN KEY (ownership_id) REFERENCES fb_pcd_ownership(ownership_id) ON DELETE SET NULL'
+    );
+  }
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0917-pcd-ownership-and-entity-transfers-v1')");
+
   // Extend fb_api_admin with profile/preference metadata columns & scrypt-sized api_key_hash.
   const [admCols097] = await pool.query('SHOW COLUMNS FROM fb_api_admin');
   const admNames097 = new Set(admCols097.map(c => c.Field));
@@ -633,8 +744,16 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
 async function seedMandatoryConsent(pool) {
   const target = pool.penPool || pool;
   const version = '2026-12-28-beta-2';
-  const [rows] = await target.execute('SELECT document_key FROM fb_consent_docs WHERE document_key=? AND version=?', ['mandatory-core', version]);
-  if (rows.length) return;
+  const [rows] = await target.execute('SELECT document_key, body FROM fb_consent_docs WHERE document_key=? AND version=?', ['mandatory-core', version]);
+  if (rows.length) {
+    if (String(rows[0].body || '').includes('/futurebridge:pendashboard')) {
+      await target.execute(
+        "UPDATE fb_consent_docs SET body = REPLACE(body, '/futurebridge:pendashboard', '/futurebridge:pen') WHERE document_key=? AND version=? AND body LIKE '%/futurebridge:pendashboard%'",
+        ['mandatory-core', version]
+      );
+    }
+    return;
+  }
   const body = [
     'FutureBridge Mandatory Consent — Privacy Policy & Terms of Service (Beta 2026-12-28)',
     '',
@@ -651,7 +770,7 @@ async function seedMandatoryConsent(pool) {
     '- Keep your PIN, recovery code, and export links private. Operators may temporarily freeze accounts/Clouds or reset PINs upon request for safety.',
     '- Beta disclaimer: provided as-is during beta testing. Full documents: PRIVACY_POLICY.md & TERMS_OF_SERVICE.md.',
     '',
-    'You may decline and remain in Visitor Mode while keeping access to /futurebridge:pendashboard to export or delete your data.'
+    'You may decline and remain in Visitor Mode while keeping access to /futurebridge:pen to export or delete your data.'
   ].join('\n');
   await target.execute("UPDATE fb_consent_docs SET is_active=0 WHERE document_key='mandatory-core' AND is_mandatory=1 AND version<>?", [version]);
   await target.execute(
