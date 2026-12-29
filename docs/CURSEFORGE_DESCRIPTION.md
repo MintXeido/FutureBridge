@@ -28,7 +28,7 @@ FutureBridge links multiple **Minecraft Bedrock Dedicated Servers (BDS)** togeth
 - **Privacy-First Identity (Zero XUIDs, Zero Raw Usernames):** FutureBridge issues persistent, opaque UUID-based **FutureBridge Player IDs (`fb_ppi`)** shared across enrolled servers. Raw Minecraft usernames are never stored in MariaDB; lookups use server-scoped keyed HMAC-SHA-256 digests (`FB_USERNAME_HASH_KEY`), and Minecraft XUIDs are never persisted.
 - **Consent-Gated Onboarding:** Mandatory and optional consent documents are tracked and versioned independently. Players who decline updated mandatory terms remain in **Visitor Mode** for protected services while retaining access to `/futurebridge:pen` and privacy/deletion controls. Unconfigured servers never block gameplay.
 - **Player Cloud Data (PCD) & Auto IF-Sync:** Synchronizes inventory and hotbar layout, equipped armor, offhand, enchantments, custom names/lore, writable and signed books, bundle/shulker box contents, health, hunger, saturation, XP, active effects, tags, selected hotbar slot, and gamemode (`Survival`, `Creative`, `Adventure`, `Spectator`). Supports personal clouds and shared **Pool** clouds with PIN protection and recovery codes.
-- **Cross-Server Portals:** Build 4×5 quartz portals to pair two enrolled Bedrock servers with color-coded flat animated portal planes, countdown transfer protection, and automatic pre-transfer state sync.
+- **Cross-Server Portals:** Build custom-sized quartz portals (from 4×5 minimum up to 23×23 maximum, like Nether portals) to pair two enrolled Bedrock servers with color-coded flat animated portal planes, countdown transfer protection, and automatic pre-transfer state sync.
 - **Operational & Security Controls:** Built-in API outage protection, **Panic Mode**, **Lockdown Mode**, and provider-agnostic server auto-wake webhooks.
 
 ---
@@ -100,9 +100,9 @@ In player-facing forms, FutureBridge uses approachable names for underlying syst
 
 ### 5. Building & Pairing Cross-Server Portals
 
-1. Build a **4×5** vertical frame using any quartz block variant (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow **2×3** interior. No item frames are required.
+1. Build a vertical rectangular frame from **4×5 minimum up to 23×23 maximum** using any quartz block variant (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow interior from **2×3** up to **21×21** (like Nether portals). No item frames are required.
 2. As an **operator**, right-click the quartz frame with **Flint & Steel** to open the **Link FutureBridge Portal** form and select a registered target server.
-3. The portal enters `pending_pair` state until an operator on the partner server builds a reciprocal 4×5 quartz portal targeting your server back.
+3. The portal enters `pending_pair` state until an operator on the partner server builds a reciprocal quartz portal (`4×5` to `23×23`) targeting your server back.
 4. Once paired, both portals ignite automatically with flat 2px-thick animated portal planes in a shared deterministic color (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). Breaking either portal extinguishes its partner automatically.
 5. **Traveling through a portal:** Stand inside an active portal for a **5-second hotbar countdown** (step out to cancel). Before transferring, FutureBridge runs a locked, verified `fsync` state upload and queues a portal arrival so you spawn centered inside the destination portal with a **10-second arrival grace** to prevent teleport loops.
 
