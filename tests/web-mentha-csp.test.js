@@ -75,9 +75,11 @@ test('web/public/assets CSS layers provide dual Mentha themes, reduced motion, a
 
   // Dual-theme tokens
   assert.match(combined, /\[data-theme="light"\]/);
-  assert.match(combined, /--mentha-bg:\s*#f4faf7;/i);
+  assert.match(combined, /--mentha-bg:\s*#ffffff;/i);
+  assert.match(combined, /--mentha-bg-leaf:\s*#d9f6e6;/i);
   assert.match(combined, /\[data-theme="dark"\]/);
   assert.match(combined, /--mentha-bg:\s*#383838;/i);
+  assert.match(combined, /--mentha-bg-gradient:\s*none;/i);
 
   // Opt-in cursor & reduced motion
   assert.match(combined, /\.mentha-cursor\s*\{/);
@@ -87,12 +89,22 @@ test('web/public/assets CSS layers provide dual Mentha themes, reduced motion, a
 });
 
 test('Mentha CSS avoids Safari dark-gray botanical gradient fade and nested .search-pill input box', () => {
+  const tokens = read(path.join(ASSETS_DIR, 'mentha-tokens.css'));
   const surfaces = read(path.join(ASSETS_DIR, 'mentha-surfaces.css'));
   const components = read(path.join(ASSETS_DIR, 'mentha-components.css'));
 
-  // Light botanical gradients must fade to rgba(255, 255, 255, 0), never `transparent`
+  // Light botanical gradient token must fade to rgba(255, 255, 255, 0), never `transparent`
+  const tokenGradientMatch = tokens.match(/--mentha-bg-gradient:[\s\S]*?;/);
+  assert.ok(tokenGradientMatch, 'Expected --mentha-bg-gradient token in mentha-tokens.css');
+  assert.doesNotMatch(tokenGradientMatch[0], /\btransparent\b/i, '--mentha-bg-gradient must not use transparent');
+  assert.match(tokenGradientMatch[0], /rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*0\s*\)/);
+
+  // Light botanical surface gradients must fade to rgba(255, 255, 255, 0), never `transparent`
+  assert.match(surfaces, /html\s*\{\s*background-color:\s*var\(--mentha-bg\);\s*\}/);
   const botanicalMatch = surfaces.match(/\[data-theme="light"\]\s*\.mentha-body--botanical\s*\{[\s\S]*?\}/);
   assert.ok(botanicalMatch, 'Expected [data-theme="light"] .mentha-body--botanical rule');
+  assert.match(botanicalMatch[0], /background-color:\s*#ffffff;/i);
+  assert.match(botanicalMatch[0], /var\(\s*--mentha-bg-gradient,/);
   assert.doesNotMatch(botanicalMatch[0], /\btransparent\b/i, 'Light botanical gradients must not use transparent');
   assert.match(botanicalMatch[0], /rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*0\s*\)/);
 

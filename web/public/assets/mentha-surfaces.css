@@ -10,6 +10,10 @@
 }
 
 /* Base Body & Botanical Light Background Pattern */
+html {
+  background-color: var(--mentha-bg);
+}
+
 .mentha-body {
   margin: 0;
   padding: 0;
@@ -23,11 +27,15 @@
   transition: background-color 220ms var(--mentha-ease), color 220ms var(--mentha-ease);
 }
 
+html[data-theme="light"] .mentha-body--botanical,
 [data-theme="light"] .mentha-body--botanical {
-  background-image:
-    radial-gradient(circle at 10% 14%, rgba(28, 232, 163, 0.16) 0%, rgba(255, 255, 255, 0) 40%),
-    radial-gradient(circle at 90% 84%, rgba(41, 229, 242, 0.14) 0%, rgba(255, 255, 255, 0) 44%),
-    radial-gradient(circle at 52% 2%, rgba(220, 246, 232, 0.55) 0%, rgba(255, 255, 255, 0) 36%);
+  background-color: #ffffff;
+  background-image: var(
+    --mentha-bg-gradient,
+    radial-gradient(circle at 12% 14%, rgba(28, 232, 163, 0.22) 0%, rgba(255, 255, 255, 0) 44%),
+    radial-gradient(circle at 88% 84%, rgba(168, 240, 206, 0.42) 0%, rgba(255, 255, 255, 0) 48%),
+    linear-gradient(135deg, #ffffff 0%, #effcf5 44%, #d6f5e4 78%, #ffffff 100%)
+  );
   background-attachment: fixed;
 }
 

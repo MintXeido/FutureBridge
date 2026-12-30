@@ -8,12 +8,17 @@
    ========================================================================== */
 
 :root,
+html[data-theme="light"],
 [data-theme="light"] {
   color-scheme: light;
 
-  /* --- Botanical Light Substrates (Early Mentha / Mint ID) --- */
-  --mentha-bg: #f4faf7;
-  --mentha-bg-leaf: #e2f5eb;
+  /* --- Botanical Light Substrates (Pure White + Fresh Mint Green Gradient) --- */
+  --mentha-bg: #ffffff;
+  --mentha-bg-leaf: #d9f6e6;
+  --mentha-bg-gradient:
+    radial-gradient(circle at 12% 14%, rgba(28, 232, 163, 0.22) 0%, rgba(255, 255, 255, 0) 44%),
+    radial-gradient(circle at 88% 84%, rgba(168, 240, 206, 0.42) 0%, rgba(255, 255, 255, 0) 48%),
+    linear-gradient(135deg, #ffffff 0%, #effcf5 44%, #d6f5e4 78%, #ffffff 100%);
   --mentha-surface: #ffffff;
   --mentha-surface-subtle: #f6f8f7;
   --mentha-surface-recessed: #ebf1ee;
@@ -104,11 +109,13 @@
    DARK MENTHA UX — MATTE CHARCOAL PNEUMATIC WORKSPACE
    Directly bridges DM Neumorphism -> Scroy UI
    ========================================================================== */
+html[data-theme="dark"],
 [data-theme="dark"] {
   color-scheme: dark;
 
   --mentha-bg: #383838;
   --mentha-bg-leaf: #303030;
+  --mentha-bg-gradient: none;
   --mentha-surface: #343434;
   --mentha-surface-subtle: #3d3d3d;
   --mentha-surface-recessed: #2b2b2b;
