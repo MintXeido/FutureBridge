@@ -115,10 +115,41 @@ function hasXuidField(obj) {
   return Object.keys(obj).some(key => key.toLowerCase() === 'xuid');
 }
 
-function stripRawPlayerName(state) {
-  if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
-  const { playerName, displayName, username, ...rest } = state;
-  return rest;
+const PROHIBITED_RAW_IDENTITY_KEYS = new Set([
+  'playername',
+  'player_name',
+  'displayname',
+  'display_name',
+  'username',
+  'user_name',
+  'mcusername',
+  'mc_username',
+  'minecraftusername',
+  'minecraft_username',
+  'gamertag',
+  'gamer_tag',
+  'rawusername',
+  'raw_username',
+  'rawplayername',
+  'raw_player_name',
+  'ownername',
+  'owner_name',
+  'sourceplayername',
+  'source_player_name',
+  'xuid'
+]);
+
+function stripRawPlayerName(value, depth = 0) {
+  if (value === null || value === undefined || typeof value !== 'object' || depth > 20) return value;
+  if (Array.isArray(value)) {
+    return value.map(item => stripRawPlayerName(item, depth + 1));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (PROHIBITED_RAW_IDENTITY_KEYS.has(k.toLowerCase())) continue;
+    out[k] = stripRawPlayerName(v, depth + 1);
+  }
+  return out;
 }
 
 function validPin(pin) {

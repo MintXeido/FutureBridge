@@ -108,20 +108,43 @@ test('hasXuidField detects xuid case-insensitively', () => {
   assert.equal(hasXuidField(null), false);
 });
 
-test('stripRawPlayerName removes raw username keys without mutating item data', () => {
+test('stripRawPlayerName removes raw username keys recursively and case-insensitively without mutating item data', () => {
   const input = {
     sourceServer: 'HubServer',
     playerName: 'RawName',
     displayName: 'RawDisplay',
     username: 'RawUser',
-    inventory: [{ slot: 0, typeId: 'minecraft:diamond', amount: 3 }]
+    SourcePlayerName: 'MixedSource',
+    XUID: '2535412345678901',
+    inventory: [
+      {
+        slot: 0,
+        typeId: 'minecraft:diamond',
+        amount: 3,
+        meta: {
+          PlayerName: 'NestedPlayer',
+          owner_name: 'NestedOwner',
+          GamerTag: 'NestedTag',
+          mc_username: 'NestedMc',
+          lore: ['KeepMe']
+        }
+      }
+    ]
   };
   const clean = stripRawPlayerName(input);
   assert.equal('playerName' in clean, false);
   assert.equal('displayName' in clean, false);
   assert.equal('username' in clean, false);
+  assert.equal('SourcePlayerName' in clean, false);
+  assert.equal('XUID' in clean, false);
   assert.equal(clean.sourceServer, 'HubServer');
-  assert.deepEqual(clean.inventory, input.inventory);
+  assert.equal(clean.inventory[0].typeId, 'minecraft:diamond');
+  assert.equal(clean.inventory[0].amount, 3);
+  assert.equal('PlayerName' in clean.inventory[0].meta, false);
+  assert.equal('owner_name' in clean.inventory[0].meta, false);
+  assert.equal('GamerTag' in clean.inventory[0].meta, false);
+  assert.equal('mc_username' in clean.inventory[0].meta, false);
+  assert.deepEqual(clean.inventory[0].meta.lore, ['KeepMe']);
 });
 
 test('4-digit PIN supports leading zeroes and uses salted scrypt hashing', () => {
