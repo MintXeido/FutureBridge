@@ -742,9 +742,18 @@ function createAdminOps({
         }
 
         if (b.action === 'force_rollback') {
-          if (['claimed', 'spawned', 'rolled_back', 'cancelled'].includes(row.status)) {
+          if (['claimed', 'spawned'].includes(row.status)) {
             await conn.rollback();
             sendJson(res, 409, { error: 'cannot_rollback_claimed_or_spawned', currentStatus: row.status });
+            return true;
+          }
+          const canForceRollback =
+            row.status === 'pending' ||
+            row.status === 'quarantined' ||
+            (row.status === 'rollback_claimed' && row.claim_expires_ms !== null && Number(row.claim_expires_ms) <= now);
+          if (!canForceRollback) {
+            await conn.rollback();
+            sendJson(res, 409, { error: 'cannot_rollback_in_current_state', currentStatus: row.status });
             return true;
           }
           const qExp = now + (policy.quarantineTtlMs || 86400000);

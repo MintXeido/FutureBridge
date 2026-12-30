@@ -322,6 +322,32 @@ function validateContainerItems(items, depth, state) {
   return { ok: true };
 }
 
+const RAW_PLAYER_NAME_KEYS = new Set([
+  'playername',
+  'username',
+  'mcusername',
+  'gamertag',
+  'rawusername',
+  'rawplayername',
+  'player_name',
+  'mc_username',
+  'ownername',
+  'owner_name'
+]);
+
+function stripRawPlayerNameDeep(value, depth = 0) {
+  if (value === null || value === undefined || typeof value !== 'object' || depth > 20) return value;
+  if (Array.isArray(value)) {
+    return value.map(item => stripRawPlayerNameDeep(item, depth + 1));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (RAW_PLAYER_NAME_KEYS.has(k.toLowerCase())) continue;
+    out[k] = stripRawPlayerNameDeep(v, depth + 1);
+  }
+  return out;
+}
+
 function hasNestedXuidField(value, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 20) return false;
   if (Array.isArray(value)) {
@@ -458,8 +484,8 @@ function validateEntityTransferPayload(entityObj) {
     }
   }
 
-  // Privacy strip & size check
-  const sanitized = stripRawPlayerName(entityObj);
+  // Privacy strip (recursive, case-insensitive) & size check
+  const sanitized = stripRawPlayerNameDeep(stripRawPlayerName(entityObj));
   const serialized = JSON.stringify(sanitized);
   const payloadBytes = Buffer.byteLength(serialized, 'utf8');
   if (payloadBytes > ENTITY_MAX_PAYLOAD_BYTES) {
@@ -696,6 +722,7 @@ module.exports = {
   normalizeEntityTransferPolicy,
   evaluateEntityTransferPolicy,
   hasNestedXuidField,
+  stripRawPlayerNameDeep,
   validateEntityTransferPayload,
   validateEntityPortalRoute,
   validatePortalDimensions,

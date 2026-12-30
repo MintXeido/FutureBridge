@@ -86,11 +86,11 @@ function createHarness(overrides = {}) {
       const hit = [...state.ownership.values()].find(r => r.entity_uid === params[0]);
       return [hit ? [hit] : []];
     }
-    if (q.startsWith('SELECT ownership_id, owner_player_id, frozen, pcd_id FROM fb_pcd_ownership WHERE ownership_id=?')) {
+    if (q.startsWith('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE ownership_id=?')) {
       const hit = state.ownership.get(params[0]);
       return [hit ? [hit] : []];
     }
-    if (q.startsWith('SELECT ownership_id, owner_player_id, frozen, pcd_id FROM fb_pcd_ownership WHERE entity_uid=?')) {
+    if (q.startsWith('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE entity_uid=?')) {
       const hit = [...state.ownership.values()].find(r => r.entity_uid === params[0]);
       return [hit ? [hit] : []];
     }
@@ -98,9 +98,17 @@ function createHarness(overrides = {}) {
       const hit = state.ownership.get(params[0]);
       return [hit ? [hit] : []];
     }
-    if (q.startsWith('SELECT owner_player_id, pcd_id, revision FROM fb_pcd_ownership WHERE ownership_id=?')) {
+    if (q.startsWith('SELECT owner_player_id, pcd_id, frozen, revision FROM fb_pcd_ownership WHERE ownership_id=?')) {
       const hit = state.ownership.get(params[0]);
       return [hit ? [hit] : []];
+    }
+    if (q.startsWith('SELECT transfer_id, status FROM fb_entity_transfers WHERE (')) {
+      const activeStatuses = new Set(['staging', 'pending', 'claimed', 'rollback_claimed']);
+      const hit = [...state.transfers.values()].find(r =>
+        activeStatuses.has(r.status) &&
+        ((r.ownership_id && params.includes(r.ownership_id)) || (r.entity_uid && params.includes(r.entity_uid)))
+      );
+      return [hit ? [{ transfer_id: hit.transfer_id, status: hit.status }] : []];
     }
     if (q.startsWith("SELECT COUNT(*) AS c FROM fb_pcd_ownership WHERE pcd_id=?")) {
       const c = [...state.ownership.values()].filter(r => r.pcd_id === params[0] && ['active', 'in_transit', 'quarantined'].includes(r.status)).length;
@@ -139,7 +147,7 @@ function createHarness(overrides = {}) {
     }
     if (q.startsWith('UPDATE fb_pcd_ownership SET custom_name=?')) {
       const r = state.ownership.get(params[6]);
-      if (r) { r.custom_name = params[0]; r.revision = params[5]; }
+      if (r) { r.custom_name = params[0]; r.last_server_id = params[1]; r.revision = params[5]; }
       return [{ affectedRows: r ? 1 : 0 }];
     }
     if (q.startsWith('UPDATE fb_pcd_ownership SET status=?, active_transfer_id=NULL')) {
@@ -526,4 +534,88 @@ test('FB122526-1226 OWN-01..OWN-05: Ownership PCD register, patch revision guard
   const rel = await call('POST', `/v1/pcd/ownership/${oid}/release`, { playerId: p2, reason: 'deceased' }, 'tokA');
   assert.equal(rel.status, 200);
   assert.equal(rel.body.status, 'deceased');
+});
+
+test('FB122526-1226 AppSec Cycle-1 Remediation: anti-duplication in-flight guard, PATCH snapshot/server binding, claim flow-block, fallback rate limit, and release freeze', async () => {
+  const { portalPairKey } = require('../api/api/src/portal-policy');
+  const { state, call } = createHarness();
+  const p1 = randomUUID();
+  const uid = randomUUID();
+  state.consentedPlayers.add(p1);
+
+  // Register owned wolf
+  const reg = await call('POST', '/v1/pcd/ownership/register', {
+    playerId: p1, entityUid: uid, entityTypeId: 'minecraft:wolf', customName: 'Alpha', operationId: 'reg-sec-1'
+  }, 'tokA');
+  assert.equal(reg.status, 201);
+  const oid = reg.body.ownershipId;
+
+  // Medium #1: PATCH validates snapshot via validateEntityTransferPayload & ignores caller-supplied lastServerId
+  const badPatch = await call('PATCH', `/v1/pcd/ownership/${oid}`, {
+    playerId: p1, expectedRevision: 1, snapshot: { typeId: 'minecraft:wolf', tags: ['fb:spoof'] }
+  }, 'tokA');
+  assert.equal(badPatch.status, 400);
+  assert.equal(badPatch.body.error, 'invalid_entity_tags');
+
+  const okPatch = await call('PATCH', `/v1/pcd/ownership/${oid}`, {
+    playerId: p1, expectedRevision: 1, lastServerId: 'sC', customName: 'Alpha2'
+  }, 'tokA');
+  assert.equal(okPatch.status, 200);
+  assert.equal(state.ownership.get(oid).last_server_id, 'sA');
+
+  // HIGH: Stage first transfer -> second concurrent stage for same entityUid/ownershipId MUST return 409 transfer_already_in_flight
+  const st1 = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-dup-1', ownerPlayerId: p1,
+    entities: [{ ownershipId: oid, entityUid: uid, entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(st1.status, 201);
+  const tid1 = st1.body.staged[0].transferId;
+
+  const stDupStaging = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-dup-2', ownerPlayerId: p1,
+    entities: [{ ownershipId: oid, entityUid: uid, entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(stDupStaging.status, 409);
+  assert.equal(stDupStaging.body.error, 'transfer_already_in_flight');
+
+  // HIGH: Unattended/unowned transfer (ownerPlayerId: null) cannot hijack an owned entityUid
+  state.policy = { ...state.policy, mode: 'all_allowed' };
+  const stHijack = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-hijack-1', transferMode: 'unattended', ownerPlayerId: null,
+    entities: [{ entityUid: uid, entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(stHijack.status, 403);
+  assert.equal(stHijack.body.error, 'ownership_mismatch');
+
+  // Commit st1 -> ownership status='in_transit' -> still blocked from duplicate stage
+  await call('POST', '/v1/entities/commit', { transferIds: [tid1] }, 'tokA');
+  const stDupInTransit = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-dup-3', ownerPlayerId: p1,
+    entities: [{ ownershipId: oid, entityUid: uid, entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(stDupInTransit.status, 409);
+  assert.equal(stDupInTransit.body.error, 'transfer_already_in_flight');
+
+  // Medium #2: POST /v1/entities/claim enforces portal_flow_blocked (T-05)
+  state.blockedPairs = [portalPairKey('sA', 'sB')];
+  const claimBlocked = await call('POST', '/v1/entities/claim', { transferId: tid1 }, 'tokB');
+  assert.equal(claimBlocked.status, 403);
+  assert.equal(claimBlocked.body.error, 'portal_flow_blocked');
+  state.blockedPairs = [];
+
+  // Low #1: Portal rate limit fallback applies even when sourcePortalId is omitted
+  state.rateCounts.set('entity_q_server_pair:sA:sB', 20);
+  const pairRateLimited = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-pair-rl', transferMode: 'unattended', ownerPlayerId: null,
+    entities: [{ entity: { typeId: 'minecraft:cow', health: 10 } }]
+  }, 'tokA');
+  assert.equal(pairRateLimited.status, 429);
+  assert.equal(pairRateLimited.body.scope, 'portal');
+
+  // Low #2: POST /v1/pcd/ownership/:id/release enforces account_frozen & entity_frozen
+  state.frozenPlayers.add(p1);
+  assert.equal((await call('POST', `/v1/pcd/ownership/${oid}/release`, { playerId: p1 }, 'tokA')).status, 423);
+  state.frozenPlayers.delete(p1);
+  state.ownership.get(oid).frozen = 1;
+  assert.equal((await call('POST', `/v1/pcd/ownership/${oid}/release`, { playerId: p1 }, 'tokA')).status, 423);
 });

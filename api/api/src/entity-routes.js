@@ -14,6 +14,7 @@ const {
   ENTITY_MAX_PAYLOAD_BYTES,
   ENTITY_MAX_NAME_LENGTH,
   ENTITY_TYPE_ID_REGEX,
+  portalPairKey,
   hasNestedXuidField,
   evaluateEntityTransferPolicy,
   validateEntityTransferPayload,
@@ -406,20 +407,7 @@ function createEntityRoutes({
           }
           customName = b.customName;
         }
-        let snapshotJson = undefined;
-        let payloadBytes = undefined;
-        if (b.snapshot !== undefined && b.snapshot !== null) {
-          const sanitized = stripRawPlayerName(b.snapshot);
-          const serialized = JSON.stringify(sanitized);
-          const bytes = Buffer.byteLength(serialized, 'utf8');
-          if (bytes > ENTITY_MAX_PAYLOAD_BYTES) {
-            sendJson(res, 413, { error: 'entity_payload_too_large' });
-            return true;
-          }
-          snapshotJson = serialized;
-          payloadBytes = bytes;
-        }
-        const lastServerId = typeof b.lastServerId === 'string' && validId(b.lastServerId, 80) ? b.lastServerId : serverId;
+        const lastServerId = serverId;
         const lastDimensionId = typeof b.dimensionId === 'string' && b.dimensionId.trim() ? b.dimensionId.trim().slice(0, 80) : undefined;
 
         const conn = await pool.getConnection();
@@ -434,6 +422,18 @@ function createEntityRoutes({
             await conn.rollback();
             sendJson(res, 409, { error: 'revision_conflict', currentRevision: Number(row.revision) });
             return true;
+          }
+          let snapshotJson = undefined;
+          let payloadBytes = undefined;
+          if (b.snapshot !== undefined && b.snapshot !== null) {
+            const val = validateEntityTransferPayload({ ...b.snapshot, typeId: b.snapshot.typeId || row.entity_type_id });
+            if (!val.ok) {
+              await conn.rollback();
+              sendJson(res, val.status, { error: val.error, message: val.message });
+              return true;
+            }
+            snapshotJson = val.serialized;
+            payloadBytes = val.payloadBytes;
           }
           const nextRev = Number(row.revision) + 1;
           await conn.execute(
@@ -525,14 +525,17 @@ function createEntityRoutes({
         const serverId = await requireBoundSpiServer(req, res, b.serverId);
         if (!serverId) return true;
         if (hasXuidField(b) || hasNestedXuidField(b)) { sendJson(res, 400, { error: 'xuid_not_supported' }); return true; }
+        if (!(await checkEntityGlobalCircuitBreakers(res))) return true;
         if (!validUuid(b.playerId)) { sendJson(res, 400, { error: 'Expected valid playerId' }); return true; }
+        if ((await getPlayerFreezeStatus(b.playerId)).frozen) { sendJson(res, 423, { error: 'account_frozen' }); return true; }
         const reason = typeof b.reason === 'string' && b.reason.trim() ? b.reason.trim().slice(0, 160) : 'server_quarantine';
         const conn = await pool.getConnection();
         try {
           await conn.beginTransaction();
-          const [rows] = await conn.execute('SELECT owner_player_id, pcd_id, revision FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [ownershipId]);
+          const [rows] = await conn.execute('SELECT owner_player_id, pcd_id, frozen, revision FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [ownershipId]);
           if (!rows.length) { await conn.rollback(); sendJson(res, 404, { error: 'ownership_not_found' }); return true; }
           if (rows[0].owner_player_id !== b.playerId) { await conn.rollback(); sendJson(res, 403, { error: 'ownership_mismatch' }); return true; }
+          if (rows[0].frozen) { await conn.rollback(); sendJson(res, 423, { error: 'entity_frozen' }); return true; }
           const nextRev = Number(rows[0].revision) + 1;
           await conn.execute("UPDATE fb_pcd_ownership SET status='quarantined', revision=?, updated_at=CURRENT_TIMESTAMP(3) WHERE ownership_id=?", [nextRev, ownershipId]);
           await conn.commit();
@@ -549,14 +552,17 @@ function createEntityRoutes({
         const serverId = await requireBoundSpiServer(req, res, b.serverId);
         if (!serverId) return true;
         if (hasXuidField(b) || hasNestedXuidField(b)) { sendJson(res, 400, { error: 'xuid_not_supported' }); return true; }
+        if (!(await checkEntityGlobalCircuitBreakers(res))) return true;
         if (!validUuid(b.playerId)) { sendJson(res, 400, { error: 'Expected valid playerId' }); return true; }
+        if ((await getPlayerFreezeStatus(b.playerId)).frozen) { sendJson(res, 423, { error: 'account_frozen' }); return true; }
         const nextStatus = b.reason === 'deceased' || b.status === 'deceased' ? 'deceased' : 'released';
         const conn = await pool.getConnection();
         try {
           await conn.beginTransaction();
-          const [rows] = await conn.execute('SELECT owner_player_id, pcd_id, revision FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [ownershipId]);
+          const [rows] = await conn.execute('SELECT owner_player_id, pcd_id, frozen, revision FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [ownershipId]);
           if (!rows.length) { await conn.rollback(); sendJson(res, 404, { error: 'ownership_not_found' }); return true; }
           if (rows[0].owner_player_id !== b.playerId) { await conn.rollback(); sendJson(res, 403, { error: 'ownership_mismatch' }); return true; }
+          if (rows[0].frozen) { await conn.rollback(); sendJson(res, 423, { error: 'entity_frozen' }); return true; }
           const nextRev = Number(rows[0].revision) + 1;
           await conn.execute('UPDATE fb_pcd_ownership SET status=?, active_transfer_id=NULL, revision=?, updated_at=CURRENT_TIMESTAMP(3) WHERE ownership_id=?', [nextStatus, nextRev, ownershipId]);
           await conn.commit();
@@ -690,12 +696,13 @@ function createEntityRoutes({
             return true;
           }
         }
-        if (sourcePortalId) {
-          const ptLimit = await consumeEntityRateLimit(`entity_q_portal:${sourcePortalId}`, newCount, ENTITY_PORTAL_RATE_LIMIT, ENTITY_RATE_WINDOW_MS);
-          if (!ptLimit.allowed) {
-            sendJson(res, 429, { error: 'rate_limited', scope: 'portal', retryAfterSeconds: ptLimit.retryAfterSeconds });
-            return true;
-          }
+        const portalRateScope = sourcePortalId
+          ? `entity_q_portal:${sourcePortalId}`
+          : `entity_q_server_pair:${sourceServerId}:${targetServerId}`;
+        const ptLimit = await consumeEntityRateLimit(portalRateScope, newCount, ENTITY_PORTAL_RATE_LIMIT, ENTITY_RATE_WINDOW_MS);
+        if (!ptLimit.allowed) {
+          sendJson(res, 429, { error: 'rate_limited', scope: 'portal', retryAfterSeconds: ptLimit.retryAfterSeconds });
+          return true;
         }
       }
 
@@ -730,6 +737,8 @@ function createEntityRoutes({
         }
 
         const effective = ownerPlayerId ? await resolveEffectivePcd(ownerPlayerId, conn) : null;
+        const seenBatchOwnershipIds = new Set();
+        const seenBatchEntityUids = new Set();
 
         for (const item of validatedItems) {
           const [dup] = await conn.execute(
@@ -748,24 +757,32 @@ function createEntityRoutes({
           }
 
           let resolvedOwnershipId = null;
-          if (ownerPlayerId && (item.ownershipId || item.entityUid)) {
+          let resolvedEntityUid = item.entityUid;
+          if (item.ownershipId || item.entityUid) {
             const [ownRows] = item.ownershipId
-              ? await conn.execute('SELECT ownership_id, owner_player_id, frozen, pcd_id FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [item.ownershipId])
-              : await conn.execute('SELECT ownership_id, owner_player_id, frozen, pcd_id FROM fb_pcd_ownership WHERE entity_uid=? FOR UPDATE', [item.entityUid]);
+              ? await conn.execute('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [item.ownershipId])
+              : await conn.execute('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE entity_uid=? FOR UPDATE', [item.entityUid]);
 
             if (ownRows.length) {
-              if (ownRows[0].owner_player_id !== ownerPlayerId) {
+              const ownRow = ownRows[0];
+              if (!ownerPlayerId || ownRow.owner_player_id !== ownerPlayerId) {
                 await conn.rollback();
-                sendJson(res, 403, { error: 'ownership_mismatch', message: 'Entity ownership belongs to a different player.' });
+                sendJson(res, 403, { error: 'ownership_mismatch', message: 'Entity ownership belongs to a different player or cannot be transferred unattended.' });
                 return true;
               }
-              if (ownRows[0].frozen) {
+              if (ownRow.frozen) {
                 await conn.rollback();
                 sendJson(res, 423, { error: 'entity_frozen', message: 'Owned entity is frozen.' });
                 return true;
               }
-              resolvedOwnershipId = ownRows[0].ownership_id;
-            } else if (item.entityUid && effective) {
+              if (ownRow.status !== 'active' || ownRow.active_transfer_id) {
+                await conn.rollback();
+                sendJson(res, 409, { error: 'transfer_already_in_flight', message: 'Owned entity already has an active or quarantined transfer.' });
+                return true;
+              }
+              resolvedOwnershipId = ownRow.ownership_id;
+              if (!resolvedEntityUid && ownRow.entity_uid) resolvedEntityUid = ownRow.entity_uid;
+            } else if (ownerPlayerId && item.entityUid && effective) {
               const [capRows] = await conn.execute(
                 "SELECT COUNT(*) AS c FROM fb_pcd_ownership WHERE pcd_id=? AND status IN ('active','in_transit','quarantined')",
                 [effective.pcdId]
@@ -796,6 +813,36 @@ function createEntityRoutes({
             }
           }
 
+          if (resolvedOwnershipId && seenBatchOwnershipIds.has(resolvedOwnershipId)) {
+            await conn.rollback();
+            sendJson(res, 409, { error: 'transfer_already_in_flight', message: 'Duplicate ownershipId in same batch.' });
+            return true;
+          }
+          if (resolvedEntityUid && seenBatchEntityUids.has(resolvedEntityUid)) {
+            await conn.rollback();
+            sendJson(res, 409, { error: 'transfer_already_in_flight', message: 'Duplicate entityUid in same batch.' });
+            return true;
+          }
+
+          // Anti-duplication guard: reject if any active in-flight transfer already exists for this ownership_id or entity_uid
+          if (resolvedOwnershipId || resolvedEntityUid) {
+            const inflightConds = [];
+            const inflightParams = [];
+            if (resolvedOwnershipId) { inflightConds.push('ownership_id=?'); inflightParams.push(resolvedOwnershipId); }
+            if (resolvedEntityUid) { inflightConds.push('entity_uid=?'); inflightParams.push(resolvedEntityUid); }
+            const [inflight] = await conn.execute(
+              `SELECT transfer_id, status FROM fb_entity_transfers WHERE (${inflightConds.join(' OR ')}) AND status IN ('staging','pending','claimed','rollback_claimed') LIMIT 1 FOR UPDATE`,
+              inflightParams
+            );
+            if (inflight.length) {
+              await conn.rollback();
+              sendJson(res, 409, { error: 'transfer_already_in_flight', existingTransferId: inflight[0].transfer_id, currentStatus: inflight[0].status });
+              return true;
+            }
+          }
+          if (resolvedOwnershipId) seenBatchOwnershipIds.add(resolvedOwnershipId);
+          if (resolvedEntityUid) seenBatchEntityUids.add(resolvedEntityUid);
+
           const transferId = randomUUID();
           await conn.execute(
             `INSERT INTO fb_entity_transfers(
@@ -808,7 +855,7 @@ function createEntityRoutes({
               transferId,
               item.itemOpId,
               resolvedOwnershipId,
-              item.entityUid,
+              resolvedEntityUid,
               ownerPlayerId,
               effective ? effective.pcdId : null,
               sourceServerId,
@@ -1096,6 +1143,7 @@ function createEntityRoutes({
       if (!(await getPortalsEnabled())) { sendJson(res, 403, { error: 'portals_disabled' }); return true; }
       const policy = await getEntityTransferPolicy();
       if (!policy.enabled) { sendJson(res, 403, { error: 'entity_transfers_disabled' }); return true; }
+      const blockedPairs = await getPortalFlowBlocked();
 
       const now = Date.now();
       const claimToken = randomUUID();
@@ -1109,6 +1157,12 @@ function createEntityRoutes({
         if (row.target_server_id !== targetServerId) {
           await conn.rollback();
           sendJson(res, 403, { error: 'target_server_mismatch', message: 'Transfer belongs to a different target server.' });
+          return true;
+        }
+        const pairKey = portalPairKey(row.source_server_id, row.target_server_id);
+        if (blockedPairs.includes(pairKey) || blockedPairs.includes(row.source_server_id) || blockedPairs.includes(row.target_server_id)) {
+          await conn.rollback();
+          sendJson(res, 403, { error: 'portal_flow_blocked', message: 'Portal flow between these servers is currently blocked.' });
           return true;
         }
         if (row.owner_player_id) {
