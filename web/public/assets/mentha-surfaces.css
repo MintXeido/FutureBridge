@@ -25,9 +25,9 @@
 
 [data-theme="light"] .mentha-body--botanical {
   background-image:
-    radial-gradient(circle at 10% 14%, rgba(28, 232, 163, 0.16) 0%, transparent 40%),
-    radial-gradient(circle at 90% 84%, rgba(41, 229, 242, 0.14) 0%, transparent 44%),
-    radial-gradient(circle at 52% 2%, rgba(220, 246, 232, 0.55) 0%, transparent 36%);
+    radial-gradient(circle at 10% 14%, rgba(28, 232, 163, 0.16) 0%, rgba(255, 255, 255, 0) 40%),
+    radial-gradient(circle at 90% 84%, rgba(41, 229, 242, 0.14) 0%, rgba(255, 255, 255, 0) 44%),
+    radial-gradient(circle at 52% 2%, rgba(220, 246, 232, 0.55) 0%, rgba(255, 255, 255, 0) 36%);
   background-attachment: fixed;
 }
 

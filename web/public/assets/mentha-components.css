@@ -1136,6 +1136,26 @@ textarea:focus {
   border-color: var(--mentha-mint-deep);
 }
 
+/* Keep .search-pill inner input borderless (higher specificity after base input[type=...] rules) */
+.search-pill input[type="search"],
+.search-pill input[type="text"],
+.search-pill input {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+  outline: none;
+  min-height: 0;
+}
+
+.search-pill input:focus,
+.search-pill input:focus-visible {
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+
 select {
   appearance: none;
   padding-right: 34px;

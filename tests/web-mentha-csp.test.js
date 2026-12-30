@@ -86,6 +86,28 @@ test('web/public/assets CSS layers provide dual Mentha themes, reduced motion, a
   assert.match(combined, /\.state-panel--error\s*\{/);
 });
 
+test('Mentha CSS avoids Safari dark-gray botanical gradient fade and nested .search-pill input box', () => {
+  const surfaces = read(path.join(ASSETS_DIR, 'mentha-surfaces.css'));
+  const components = read(path.join(ASSETS_DIR, 'mentha-components.css'));
+
+  // Light botanical gradients must fade to rgba(255, 255, 255, 0), never `transparent`
+  const botanicalMatch = surfaces.match(/\[data-theme="light"\]\s*\.mentha-body--botanical\s*\{[\s\S]*?\}/);
+  assert.ok(botanicalMatch, 'Expected [data-theme="light"] .mentha-body--botanical rule');
+  assert.doesNotMatch(botanicalMatch[0], /\btransparent\b/i, 'Light botanical gradients must not use transparent');
+  assert.match(botanicalMatch[0], /rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*0\s*\)/);
+
+  // .search-pill input override must appear AFTER base input[type="search"] rule with higher specificity
+  const baseInputIdx = components.indexOf('input[type="search"]');
+  const searchPillOverrideIdx = components.indexOf('.search-pill input[type="search"]');
+  assert.ok(baseInputIdx !== -1 && searchPillOverrideIdx > baseInputIdx, 'Expected .search-pill input[type="search"] override after base input[type="search"]');
+  const overrideSlice = components.slice(searchPillOverrideIdx, searchPillOverrideIdx + 350);
+  assert.match(overrideSlice, /background:\s*transparent;/);
+  assert.match(overrideSlice, /border:\s*none;/);
+  assert.match(overrideSlice, /border-radius:\s*0;/);
+  assert.match(overrideSlice, /box-shadow:\s*none;/);
+  assert.match(overrideSlice, /padding:\s*0;/);
+});
+
 test('web/public/assets/app.js implements CSP-safe theme persistence, cursor toggle, modal focus trap, and drawer ARIA', () => {
   const appJs = read(path.join(ASSETS_DIR, 'app.js'));
   assert.match(appJs, /fb_mentha_theme/);
