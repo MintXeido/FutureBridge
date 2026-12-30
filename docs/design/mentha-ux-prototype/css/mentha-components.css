@@ -1184,6 +1184,32 @@ textarea:focus {
   border-color: var(--mentha-mint-deep);
 }
 
+/* Override base input[type="search"]/input[type="text"] box styling inside .search-pill */
+.search-pill input[type="search"],
+.search-pill input[type="text"],
+.search-pill input {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+  outline: none;
+  color: var(--mentha-text-primary);
+  font-size: 13px;
+  width: 100%;
+}
+
+.search-pill input[type="search"]:focus,
+.search-pill input[type="text"]:focus,
+.search-pill input:focus,
+.search-pill input[type="search"]:focus-visible,
+.search-pill input[type="text"]:focus-visible,
+.search-pill input:focus-visible {
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+
 select {
   appearance: none;
   padding-right: 34px;
