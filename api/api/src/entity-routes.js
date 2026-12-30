@@ -426,6 +426,11 @@ function createEntityRoutes({
           let snapshotJson = undefined;
           let payloadBytes = undefined;
           if (b.snapshot !== undefined && b.snapshot !== null) {
+            if (typeof b.snapshot !== 'object' || Array.isArray(b.snapshot)) {
+              await conn.rollback();
+              sendJson(res, 400, { error: 'invalid_entity_payload', message: 'snapshot must be a JSON object.' });
+              return true;
+            }
             const val = validateEntityTransferPayload({ ...b.snapshot, typeId: b.snapshot.typeId || row.entity_type_id });
             if (!val.ok) {
               await conn.rollback();
@@ -759,9 +764,13 @@ function createEntityRoutes({
           let resolvedOwnershipId = null;
           let resolvedEntityUid = item.entityUid;
           if (item.ownershipId || item.entityUid) {
-            const [ownRows] = item.ownershipId
-              ? await conn.execute('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [item.ownershipId])
-              : await conn.execute('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE entity_uid=? FOR UPDATE', [item.entityUid]);
+            let ownRows = [];
+            if (item.ownershipId) {
+              [ownRows] = await conn.execute('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE ownership_id=? FOR UPDATE', [item.ownershipId]);
+            }
+            if (!ownRows.length && item.entityUid) {
+              [ownRows] = await conn.execute('SELECT ownership_id, entity_uid, owner_player_id, status, active_transfer_id, frozen, pcd_id FROM fb_pcd_ownership WHERE entity_uid=? FOR UPDATE', [item.entityUid]);
+            }
 
             if (ownRows.length) {
               const ownRow = ownRows[0];

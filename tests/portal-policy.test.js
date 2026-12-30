@@ -499,7 +499,7 @@ test('FB122526-1226 T-14, T-15, T-18: validateEntityTransferPayload enforces siz
     tags: ['pet_home'],
     effects: [{ typeId: 'minecraft:speed', amplifier: 1, duration: 200 }],
     dynamicProperties: { nickname: 'good_boy' },
-    container: [{ typeId: 'minecraft:bone', amount: 3, meta: { PlayerName: 'NestedMixedCase', username: 'NestedLower', owner_name: 'NestedOwner' } }],
+    container: [{ typeId: 'minecraft:bone', amount: 3, meta: { PlayerName: 'NestedMixedCase', username: 'NestedLower', owner_name: 'NestedOwner', sourcePlayerName: 'NestedSource' } }],
     playerName: 'ShouldBeStripped',
     GamerTag: 'MixedCaseTop'
   });
@@ -509,6 +509,7 @@ test('FB122526-1226 T-14, T-15, T-18: validateEntityTransferPayload enforces siz
   assert.equal(valid.sanitized.container[0].meta.PlayerName, undefined);
   assert.equal(valid.sanitized.container[0].meta.username, undefined);
   assert.equal(valid.sanitized.container[0].meta.owner_name, undefined);
+  assert.equal(valid.sanitized.container[0].meta.sourcePlayerName, undefined);
   assert.equal(valid.payloadSha256.length, 64);
 
   // T-18: XUID rejected

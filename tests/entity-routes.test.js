@@ -551,6 +551,12 @@ test('FB122526-1226 AppSec Cycle-1 Remediation: anti-duplication in-flight guard
   const oid = reg.body.ownershipId;
 
   // Medium #1: PATCH validates snapshot via validateEntityTransferPayload & ignores caller-supplied lastServerId
+  const nonObjPatch = await call('PATCH', `/v1/pcd/ownership/${oid}`, {
+    playerId: p1, expectedRevision: 1, snapshot: ['not-an-object']
+  }, 'tokA');
+  assert.equal(nonObjPatch.status, 400);
+  assert.equal(nonObjPatch.body.error, 'invalid_entity_payload');
+
   const badPatch = await call('PATCH', `/v1/pcd/ownership/${oid}`, {
     playerId: p1, expectedRevision: 1, snapshot: { typeId: 'minecraft:wolf', tags: ['fb:spoof'] }
   }, 'tokA');
@@ -578,7 +584,7 @@ test('FB122526-1226 AppSec Cycle-1 Remediation: anti-duplication in-flight guard
   assert.equal(stDupStaging.status, 409);
   assert.equal(stDupStaging.body.error, 'transfer_already_in_flight');
 
-  // HIGH: Unattended/unowned transfer (ownerPlayerId: null) cannot hijack an owned entityUid
+  // HIGH: Unattended/unowned transfer (ownerPlayerId: null) cannot hijack an owned entityUid (even with bogus ownershipId)
   state.policy = { ...state.policy, mode: 'all_allowed' };
   const stHijack = await call('POST', '/v1/entities/stage', {
     targetServerId: 'sB', operationId: 'op-hijack-1', transferMode: 'unattended', ownerPlayerId: null,
@@ -586,6 +592,13 @@ test('FB122526-1226 AppSec Cycle-1 Remediation: anti-duplication in-flight guard
   }, 'tokA');
   assert.equal(stHijack.status, 403);
   assert.equal(stHijack.body.error, 'ownership_mismatch');
+
+  const stHijackBogusOid = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-hijack-2', transferMode: 'unattended', ownerPlayerId: null,
+    entities: [{ ownershipId: randomUUID(), entityUid: uid, entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(stHijackBogusOid.status, 403);
+  assert.equal(stHijackBogusOid.body.error, 'ownership_mismatch');
 
   // Commit st1 -> ownership status='in_transit' -> still blocked from duplicate stage
   await call('POST', '/v1/entities/commit', { transferIds: [tid1] }, 'tokA');
@@ -618,4 +631,160 @@ test('FB122526-1226 AppSec Cycle-1 Remediation: anti-duplication in-flight guard
   state.frozenPlayers.delete(p1);
   state.ownership.get(oid).frozen = 1;
   assert.equal((await call('POST', `/v1/pcd/ownership/${oid}/release`, { playerId: p1 }, 'tokA')).status, 423);
+});
+
+test('FB122526-1226 ET-02 & ET-03/T-11: /cancel staging guard and claim lease-expiry reclaim', async () => {
+  const { state, call } = createHarness();
+  const p1 = randomUUID();
+  const uid1 = randomUUID();
+  const uid2 = randomUUID();
+  state.consentedPlayers.add(p1);
+
+  // ET-02: Stage -> wrong server cannot cancel (403) -> source server cancels (200) -> ownership stays active
+  const stCancel = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-cancel-1', ownerPlayerId: p1,
+    entities: [{ entityUid: uid1, entity: { typeId: 'minecraft:wolf', health: 20 } }]
+  }, 'tokA');
+  assert.equal(stCancel.status, 201);
+  const tidCancel = stCancel.body.staged[0].transferId;
+  const oidCancel = stCancel.body.staged[0].ownershipId;
+
+  const wrongCancel = await call('POST', '/v1/entities/cancel', { transferIds: [tidCancel] }, 'tokB');
+  assert.equal(wrongCancel.status, 403);
+  assert.equal(wrongCancel.body.error, 'server_id_mismatch');
+
+  const okCancel = await call('POST', '/v1/entities/cancel', { transferIds: [tidCancel], reason: 'entity_died_before_remove' }, 'tokA');
+  assert.equal(okCancel.status, 200);
+  assert.equal(okCancel.body.cancelledCount, 1);
+  assert.equal(state.transfers.get(tidCancel).status, 'cancelled');
+  assert.equal(state.ownership.get(oidCancel).status, 'active');
+
+  // ET-03 / T-11: Stage -> commit -> claim -> concurrent claim blocked -> lease expires -> reclaim issues fresh token -> stale token rejected
+  const stLease = await call('POST', '/v1/entities/stage', {
+    targetServerId: 'sB', operationId: 'op-lease-1', ownerPlayerId: p1,
+    entities: [{ entityUid: uid2, entity: { typeId: 'minecraft:cat', health: 10 } }]
+  }, 'tokA');
+  assert.equal(stLease.status, 201);
+  const tidLease = stLease.body.staged[0].transferId;
+
+  const commitRes = await call('POST', '/v1/entities/commit', { transferIds: [tidLease] }, 'tokA');
+  assert.equal(commitRes.status, 200);
+
+  // Cannot cancel an already-committed (pending) transfer
+  const cancelPending = await call('POST', '/v1/entities/cancel', { transferIds: [tidLease] }, 'tokA');
+  assert.equal(cancelPending.status, 409);
+  assert.equal(cancelPending.body.error, 'cannot_cancel_non_staging');
+
+  const claim1 = await call('POST', '/v1/entities/claim', { transferId: tidLease }, 'tokB');
+  assert.equal(claim1.status, 200);
+  assert.equal(claim1.body.retryCount, 1);
+  const token1 = claim1.body.claimToken;
+
+  // Concurrent claim while lease is active must fail (409)
+  const claimConcurrent = await call('POST', '/v1/entities/claim', { transferId: tidLease }, 'tokB');
+  assert.equal(claimConcurrent.status, 409);
+  assert.equal(claimConcurrent.body.error, 'already_claimed_or_expired');
+
+  // Simulate lease expiry -> target server reclaims with fresh claimToken
+  state.transfers.get(tidLease).claim_expires_ms = Date.now() - 1000;
+  const claim2 = await call('POST', '/v1/entities/claim', { transferId: tidLease }, 'tokB');
+  assert.equal(claim2.status, 200);
+  assert.equal(claim2.body.retryCount, 2);
+  const token2 = claim2.body.claimToken;
+  assert.notEqual(token2, token1);
+
+  // Stale claimToken1 is rejected on /complete (409), fresh claimToken2 succeeds (200)
+  const staleComplete = await call('POST', '/v1/entities/complete', { transferId: tidLease, claimToken: token1 }, 'tokB');
+  assert.equal(staleComplete.status, 409);
+  assert.equal(staleComplete.body.error, 'invalid_or_expired_claim');
+
+  const okComplete = await call('POST', '/v1/entities/complete', { transferId: tidLease, claimToken: token2 }, 'tokB');
+  assert.equal(okComplete.status, 200);
+  assert.equal(okComplete.body.status, 'spawned');
+});
+
+test('FB122526-1226 AppSec Fix #4: POST /v1/api-admin/entities/action force_rollback strictly restricts allowed states', async () => {
+  const { createAdminOps } = require('../api/api/src/admin-ops');
+  const transfers = new Map();
+  const ownership = new Map();
+  const now = Date.now();
+
+  const conn = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+    release: () => {},
+    execute: async (sql, params = []) => {
+      const q = sql.replace(/\s+/g, ' ').trim();
+      if (q.startsWith('SELECT * FROM fb_entity_transfers WHERE transfer_id=?')) {
+        const hit = transfers.get(params[0]);
+        return [hit ? [hit] : []];
+      }
+      if (q.startsWith("UPDATE fb_entity_transfers SET status='quarantined', quarantine_reason='operator_rollback_requested'")) {
+        const r = transfers.get(params[1]);
+        if (r) { r.status = 'quarantined'; r.quarantine_reason = 'operator_rollback_requested'; r.claim_token = null; r.claim_expires_ms = null; }
+        return [{ affectedRows: r ? 1 : 0 }];
+      }
+      if (q.startsWith("UPDATE fb_pcd_ownership SET status='quarantined'")) {
+        const r = ownership.get(params[1]);
+        if (r) { r.status = 'quarantined'; r.active_transfer_id = params[0]; }
+        return [{ affectedRows: r ? 1 : 0 }];
+      }
+      throw new Error(`Unhandled admin mock SQL: ${q}`);
+    }
+  };
+  const pool = {
+    execute: async (sql, params = []) => {
+      const q = sql.replace(/\s+/g, ' ').trim();
+      if (q.startsWith('SELECT username, expires_at_ms FROM fb_api_sessions')) {
+        return [[{ username: 'admin', expires_at_ms: Date.now() + 60000 }]];
+      }
+      return conn.execute(sql, params);
+    },
+    getConnection: async () => conn
+  };
+
+  const adminOps = createAdminOps({
+    pool,
+    sendJson: (res, status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); },
+    readJson,
+    bearerToken: (req) => (req.headers.authorization || '').replace(/^Bearer\s+/i, ''),
+    auditEvent: async () => {},
+    getEntityTransferPolicy: async () => ({ quarantineTtlMs: 86400000 })
+  });
+
+  async function callForceRollback(transferId) {
+    const req = makeReq('POST', '/v1/api-admin/entities/action', { transferId, action: 'force_rollback' }, { authorization: 'Bearer admintok' });
+    const { res, out } = makeRes();
+    const handled = await adminOps.handleAdminRoute(req, res, new URL('http://localhost/v1/api-admin/entities/action'));
+    assert.equal(handled, true);
+    return out;
+  }
+
+  const cases = [
+    { status: 'staging', claim_expires_ms: null, expect: 409, error: 'cannot_rollback_in_current_state' },
+    { status: 'claimed', claim_expires_ms: now + 30000, expect: 409, error: 'cannot_rollback_claimed_or_spawned' },
+    { status: 'spawned', claim_expires_ms: null, expect: 409, error: 'cannot_rollback_claimed_or_spawned' },
+    { status: 'rollback_claimed', claim_expires_ms: now + 30000, expect: 409, error: 'cannot_rollback_in_current_state' },
+    { status: 'rollback_claimed', claim_expires_ms: now - 1000, expect: 200, error: null },
+    { status: 'pending', claim_expires_ms: null, expect: 200, error: null },
+    { status: 'quarantined', claim_expires_ms: null, expect: 200, error: null }
+  ];
+
+  for (const c of cases) {
+    const tid = randomUUID();
+    transfers.set(tid, {
+      transfer_id: tid,
+      ownership_id: null,
+      owner_player_id: null,
+      source_server_id: 'sA',
+      target_server_id: 'sB',
+      status: c.status,
+      claim_expires_ms: c.claim_expires_ms
+    });
+    const res = await callForceRollback(tid);
+    assert.equal(res.status, c.expect, `Expected ${c.expect} for status=${c.status} (claim_expires_ms=${c.claim_expires_ms})`);
+    if (c.error) assert.equal(res.body.error, c.error);
+    if (c.expect === 200) assert.equal(transfers.get(tid).status, 'quarantined');
+  }
 });
