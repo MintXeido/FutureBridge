@@ -14,7 +14,7 @@ It uses persistent, opaque FutureBridge Player IDs and server-scoped HMAC-SHA-25
 | Component | Version | Manifest / Notes |
 | --- | --- | --- |
 | **API** | `0.9.19` | Node.js 22 + MariaDB, **Communal vs Individual (`PEN` + `STEN`)** dual-DB router locked at `/setup`, rate-limited SPI/admin endpoints, S-to-A & A-to-S SPI setup, `spi-cli.js` ([`api/`](api/), [`releases/FutureBridge-API-0.9.19.zip`](releases/FutureBridge-API-0.9.19.zip)) |
-| **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; **mobile-responsive drawer UI**, `/setup` Communal/Individual selector, **Database → Architecture & `/db`** (DBeaver SSH-tunnel guide + optional Adminer `--profile db-console`), hardened redirects ([`web/`](web/)) |
+| **Web Dashboard** | PHP 8.3 *(optional)* | Compose `--profile web`; **Mentha UX** redesign (dual Light Botanical / Dark Matte Charcoal themes, opt-in custom cursor, frameless confirmation modal, strict `default-src 'self'` CSP with zero inline styles/scripts), 6-step `/setup` wizard, 8-tab `/dashboard` + mobile drawer, **Database → Architecture & `/db`** ([`web/`](web/), [`web/README.md`](web/README.md)) |
 | **Behavior Pack** | `1.121926.64` | Manifest `1.0.56`, `@minecraft/server` `2.13.0-beta`, redesigned 2-mode `/futurebridge:setup` (**S-to-A Setup** w/ auto-poll & **A-to-S Setup** token-only), players-only transfers ([`addon/releases/functional/FutureBridge-Addon-1.121926.64/`](addon/releases/functional/FutureBridge-Addon-1.121926.64/)) |
 | **Resource Pack** | `1.121926.48` | Manifest `1.0.17`, flat portals, sync/error HUD + 29 locales (`+12` new keys, `en_US`/`es_ES`/`es_MX` complete) ([`docs/LANGUAGE_SUPPORT.md`](docs/LANGUAGE_SUPPORT.md)) |
 
@@ -52,7 +52,7 @@ FutureBridge supports two database layouts chosen during **API `/setup`** (locke
 - **Syncing Indicator:** RP `1.121926.48` (introduced in `1.121926.33`) renders a blinking light-blue circle in the top-right corner during automatic I-Sync / F-Sync via `ui/hud_screen.json`, suppressing routine chat clutter.
 - **Exaroton-Style Auto-Wake:** Entering a portal to an `offline`/`starting` server triggers `POST /v1/portals/wake` (and optional `FB_SERVER_WAKE_WEBHOOK_URL`), shows a waiting countdown up to 90s, and auto-transfers once the target reports `online`.
 - **Provider-Agnostic & Optional Web:** Works with Exaroton, Pterodactyl, AMP, Docker, or VPS via webhook ([`docs/SERVER_PROVIDERS.md`](docs/SERVER_PROVIDERS.md)); Panic & Lockdown incident policies documented in [`docs/PANIC_AND_LOCKDOWN_POLICIES.md`](docs/PANIC_AND_LOCKDOWN_POLICIES.md) with terminal control (`api/api/src/panic-cli.js`).
-- **PHP Web Dashboard (`web/`):** Optional package (`docker compose --profile web up -d`) accessible at `<api_url>/login`, `<api_url>/register`, and `<api_url>/dashboard` (also bound locally to `127.0.0.1:8089`). Includes searchable opted-in **PPI** & **PCD** lists, **SPI** provider/MC version metadata, allowlist/blocklist mutual exclusion, manual SPI pre-creation + approval code, server access revocation, **Panic** & **Lockdown** controls, and **API Account** credential management.
+- **PHP Web Dashboard (`web/` — Mentha UX):** Optional package (`docker compose --profile web up -d`) accessible at `<api_url>/setup` (6-step wizard), `<api_url>/login`, `<api_url>/register`, and `<api_url>/dashboard` (8 tabs: **Overview**, **Database**, **SPI**, **Portals**, **Messages**, **PPI**, **PCD**, **API Account** + responsive mobile drawer; also bound locally to `127.0.0.1:8089`). Built on a 3-layer local Mentha UX stylesheet architecture (`mentha-tokens.css`, `mentha-surfaces.css`, `mentha-components.css` — zero external CDNs or web fonts) with a **Light Botanical** / **Dark Mentha Charcoal** theme switcher (`fb_mentha_theme`), opt-in `.mentha-cursor` toggle (`fb_mentha_cursor`), and an accessible frameless confirmation modal (`#mentha-confirm-modal`) replacing `window.confirm()`. Enforces **zero direct DB access from PHP**, strict `default-src 'self'` CSP (zero inline `style="..."` attributes or inline scripts, verified by `tests/web-mentha-csp.test.js`), strict CSRF (`hash_equals`), `HttpOnly`/`SameSite=Lax` sessions, and opaque `fb_ppi` IDs / FutureBridge aliases only (no raw XUIDs or raw Minecraft usernames). See [`web/README.md`](web/README.md) and the interactive reference prototype & handoff spec in [`docs/design/mentha-ux-prototype/`](docs/design/mentha-ux-prototype/).
 - **API Outage Protection:** If a configured server loses connection to the API, non-operators are kicked with a safety message to protect PCD data; operators stay connected with a warning.
 
 ### Dashboards
@@ -99,13 +99,25 @@ FutureBridge/
 │   └── README.txt
 ├── diagnostic/                # Companion diagnostic behavior pack
 ├── docs/
-│   └── Player-State-Sync-Architecture.md
+│   ├── design/mentha-ux-prototype/ # Interactive Mentha UX prototype & handoff spec
+│   ├── CURSEFORGE_DESCRIPTION.md
+│   ├── LANGUAGE_SUPPORT.md
+│   ├── PANIC_AND_LOCKDOWN_POLICIES.md
+│   ├── Player-State-Sync-Architecture.md
+│   └── SERVER_PROVIDERS.md
 ├── minecraft/                 # Local Docker mock server mounts (ignored by git)
 ├── releases/                  # Packaged API, BP, and RP release zip archives
 ├── tests/
 │   ├── identity.test.js       # Unit tests for identity, hashing, PINs, recovery, portals
 │   ├── addon-static.test.js   # Manifest & static privacy/regression checks for latest BP/RP
+│   ├── web-mentha-csp.test.js # Static CSP, Mentha UX dual-theme, and zero-inline-style checks
 │   └── api-integration.test.js# Opt-in live API + MariaDB integration test suite
+├── web/
+│   ├── public/                # Optional PHP 8.3 Mentha UX dashboard (zero direct DB access)
+│   │   ├── assets/            # Local Mentha UX CSS layers (tokens/surfaces/components) & app.js
+│   │   ├── bootstrap.php      # Session, CSRF, strict CSP, and internal API proxy helpers
+│   │   └── index.php          # /setup wizard, /login, /register, and 8-tab /dashboard views
+│   └── README.md              # Web Dashboard setup, Mentha UX features, and security guide
 ├── compose.yml                # Docker Compose stack (MariaDB, API, and local mock Bedrock servers)
 └── .env                       # Local secrets (ignored by git — never commit)
 ```
@@ -154,7 +166,7 @@ Required variables (never commit actual values):
 
 ```bash
 # Unit & static checks (no Docker required)
-node --test tests/identity.test.js tests/addon-static.test.js
+node --test tests/identity.test.js tests/addon-static.test.js tests/web-mentha-csp.test.js
 
 # Live API + MariaDB integration suite (requires running futurebridge-api & futurebridge-mariadb)
 FB_INTEGRATION_TEST=1 node --test tests/api-integration.test.js

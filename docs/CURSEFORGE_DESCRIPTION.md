@@ -163,10 +163,10 @@ After enrollment, configure each server's public **transfer hostname and port** 
 
 When running with `--profile web`, navigate to:
 
-- **`/setup`** — Initial PEN/STEN database architecture selection.
+- **`/setup`** — 6-step Mentha UX API Setup Wizard for initial PEN/STEN database architecture selection and admin bootstrap.
 - **`/register`** — First-time API admin account registration (or register in-game via `/sten` / `/futurebridge:sten` → **My API**).
 - **`/login`** — Sign in with your API Admin Username (or API Key) and Password.
-- **`/dashboard`** — Mobile-responsive drawer interface for managing:
+- **`/dashboard`** — Redesigned **Mentha UX** operator interface with a **Light Botanical / Dark Mentha Charcoal** theme switcher, opt-in custom cursor toggle, accessible frameless confirmation modal, strict `default-src 'self'` CSP (zero inline styles/scripts, zero external CDNs), and a mobile-responsive drawer across 8 tabs (**Overview**, **Database**, **SPI**, **Portals**, **Messages**, **PPI**, **PCD**, **API Account**):
   - **PPI & PCD:** Searchable lists of opted-in profiles and Cloud containers (requires player opt-in `allow_op_management` for operator interventions).
   - **SPI:** Server metadata (provider, Minecraft version, online/offline status), allowlist/blocklist controls, pending S-to-A approvals, A-to-S token pre-creation, and access revocation.
   - **Database & Safety:** Architecture status, **Force Auto IF-Sync** toggle, global freezes (`PDS`/`PCD`/`PPI`/`SPI`), **Panic Mode**, and **Lockdown Mode**.
