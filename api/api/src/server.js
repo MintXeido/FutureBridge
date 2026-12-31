@@ -843,6 +843,56 @@ async function requireBoundSpiServer(req, res, declaredServerId = null) {
   }
   return caller.serverId;
 }
+const DEFAULT_EXPERIMENTAL_FEATURES = Object.freeze({ entityPortalSync: false });
+const EXPERIMENTAL_FEATURE_KEYS = new Set(Object.keys(DEFAULT_EXPERIMENTAL_FEATURES));
+function normalizeExperimentalFeatures(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    entityPortalSync: src.entityPortalSync === true
+  };
+}
+function validateExperimentalFeaturesPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, error: 'invalid_features_payload', message: 'features must be a plain object.' };
+  }
+  const keys = Object.keys(patch);
+  if (keys.length === 0) {
+    return { ok: false, error: 'empty_features_patch', message: 'At least one experimental feature flag is required.' };
+  }
+  for (const k of keys) {
+    if (!EXPERIMENTAL_FEATURE_KEYS.has(k)) {
+      return { ok: false, error: 'unknown_experimental_feature', feature: k, message: `Unknown experimental feature flag: ${k}` };
+    }
+    if (typeof patch[k] !== 'boolean') {
+      return { ok: false, error: 'invalid_experimental_feature_value', feature: k, message: `Experimental feature "${k}" must be a boolean.` };
+    }
+  }
+  return { ok: true };
+}
+async function getExperimentalFeatures(conn = pool) {
+  const raw = await getSetting('experimental_features', DEFAULT_EXPERIMENTAL_FEATURES, conn);
+  return normalizeExperimentalFeatures(raw);
+}
+async function setExperimentalFeatures(patch, conn = pool) {
+  const check = validateExperimentalFeaturesPatch(patch);
+  if (!check.ok) return check;
+  const current = await getExperimentalFeatures(conn);
+  const updated = normalizeExperimentalFeatures({ ...current, ...patch });
+  await setSetting('experimental_features', updated, conn);
+  return { ok: true, features: updated };
+}
+async function checkEntityExperimentalFlag(res) {
+  const features = await getExperimentalFeatures();
+  if (features.entityPortalSync !== true) {
+    sendJson(res, 403, {
+      error: 'experimental_feature_disabled',
+      feature: 'entityPortalSync',
+      message: 'Entity Portal Sync is disabled under Experimental Features.'
+    });
+    return false;
+  }
+  return true;
+}
 async function getEntityTransferPolicy(conn = pool) {
   const raw = await getSetting('entity_transfer_policy', DEFAULT_ENTITY_TRANSFER_POLICY, conn);
   return normalizeEntityTransferPolicy(raw, { strict: false });
@@ -2637,9 +2687,10 @@ async function handler(req, res) {
     const difficulty = await getDifficulty();
     const portalsEnabled = await getPortalsEnabled();
     const worldSync = await getWorldSyncConfig();
+    const experimentalFeatures = await getExperimentalFeatures();
     return sendJson(res, 200, {
       apiVersion: API_VERSION, apiName: CONFIG.apiName,
-      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, worldSync, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
+      features: { allowList: CONFIG.allowList, customConsents: CONFIG.customConsents, forceAutoIfSync, sharedPcdEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, worldSync, experimentalFeatures, offlineTimeoutSeconds: Math.ceil(SERVER_OFFLINE_TIMEOUT_MS / 1000) },
       selfServer, homeServer, servers: mappedServers, activePlayerCount: Number(activePlayers[0].c), activePortalCount: Number(activePortals[0].c)
     });
   }
@@ -2780,6 +2831,24 @@ async function handler(req, res) {
       const worldSync = await setWorldSyncConfig(b);
       await auditEvent('sten_world_sync_update', worldSync.enabled ? 'enabled' : 'disabled', { serverId: b.serverId });
       return sendJson(res, 200, { status: 'updated', worldSync });
+    } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/sten/settings/experimental') {
+    try {
+      const b = await readJson(req);
+      const hasServerId = b.serverId !== undefined && b.serverId !== null && b.serverId !== '';
+      if (hasServerId && !validId(b.serverId, 80)) return sendJson(res, 400, { error: 'invalid_server_id', message: 'serverId must be a valid identifier.' });
+      const serverId = hasServerId ? String(b.serverId).trim() : null;
+      const isAdmin = authorized(req, STEN_ADMIN_TOKEN);
+      if (!isAdmin && !(serverId && await authorizeSpiServer(req, serverId))) {
+        return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+      }
+      const result = await setExperimentalFeatures(b.features);
+      if (!result.ok) {
+        return sendJson(res, 400, { error: result.error, feature: result.feature || null, message: result.message });
+      }
+      await auditEvent('experimental_feature_updated', `entityPortalSync=${result.features.entityPortalSync ? 'true' : 'false'}`, { serverId });
+      return sendJson(res, 200, { status: 'updated', features: result.features });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
 
@@ -3161,6 +3230,7 @@ async function handler(req, res) {
       difficulty: await getDifficulty(),
       portalsEnabled: await getPortalsEnabled(),
       worldSync: await getWorldSyncConfig(),
+      experimentalFeatures: await getExperimentalFeatures(),
       homeServer: await getHomeServer(),
       pendingKicks: getPendingKicksForServer(serverId),
       frozenPlayerIds: await getFrozenPlayerIds(),
@@ -3355,6 +3425,7 @@ const adminOps = createAdminOps({
   getPortalsEnabled, setPortalsEnabled: v => { portalVersion++; return setSetting('portals_enabled', !!v); },
   getPortalFlowBlocked, setPortalFlowBlocked: v => { portalVersion++; return setSetting('portal_flow_blocked', v); },
   getEntityTransferPolicy, setEntityTransferPolicy,
+  getExperimentalFeatures, setExperimentalFeatures,
   tier0HardBlockedEntities: [...TIER0_HARD_BLOCKED_ENTITIES],
   bumpPortalVersion: () => { portalVersion++; },
   recalculatePortalPair,
@@ -3399,6 +3470,7 @@ const entityRoutes = createEntityRoutes({
   readJson,
   requireBoundSpiServer,
   checkEntityGlobalCircuitBreakers,
+  checkEntityExperimentalFlag,
   getEntityTransferPolicy,
   consumeEntityRateLimit,
   reclaimExpiredEntityLeases,

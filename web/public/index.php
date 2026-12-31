@@ -651,6 +651,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'enabled' => ($_POST['enabled'] ?? '0') === '1',
             ], $token);
             break;
+        // Experimental Features (FB122926-0431)
+        case 'toggle_experimental_feature':
+            $featKey = trim((string)($_POST['feature'] ?? ''));
+            $featVal = ($_POST['enabled'] ?? '0') === '1';
+            $r = api_request('/v1/api-admin/settings/experimental', 'POST', [
+                'features' => [$featKey => $featVal],
+            ], $token);
+            break;
+        // Entity Portal Transfers Policy & Quarantine Recovery (FB122526-1226)
+        case 'entity_policy_update':
+            $payload = [];
+            if (isset($_POST['enabled'])) {
+                $payload['enabled'] = ($_POST['enabled'] ?? '0') === '1';
+            }
+            if (isset($_POST['mode']) && in_array((string)$_POST['mode'], ['companions_only', 'all_allowed'], true)) {
+                $payload['mode'] = (string)$_POST['mode'];
+            }
+            if (isset($_POST['allowlist_text'])) {
+                $lines = preg_split('/[\r\n,]+/', (string)$_POST['allowlist_text']) ?: [];
+                $payload['allowlist'] = array_values(array_filter(array_map('trim', $lines), fn($v) => $v !== ''));
+            }
+            if (isset($_POST['denylist_text'])) {
+                $lines = preg_split('/[\r\n,]+/', (string)$_POST['denylist_text']) ?: [];
+                $payload['denylist'] = array_values(array_filter(array_map('trim', $lines), fn($v) => $v !== ''));
+            }
+            if (isset($_POST['pair_key']) && trim((string)$_POST['pair_key']) !== '' && isset($_POST['pair_override'])) {
+                $pk = trim((string)$_POST['pair_key']);
+                $ov = (string)$_POST['pair_override'];
+                $payload['pairOverrides'] = [$pk => $ov];
+            }
+            $r = api_request('/v1/api-admin/settings/entity-transfers', 'POST', $payload, $token);
+            break;
+        case 'entity_transfer_action':
+            $r = api_request('/v1/api-admin/entities/action', 'POST', [
+                'transferId' => trim((string)($_POST['transfer_id'] ?? '')),
+                'action' => trim((string)($_POST['entity_op'] ?? '')),
+            ], $token);
+            break;
         // Messages
         case 'send_message':
             $r = api_request('/v1/api-admin/messages/send', 'POST', [
@@ -773,6 +811,8 @@ $lists = $sum['lists'] ?? ['allowlist'=>[],'blocklist'=>[]];
 $servers = $sum['servers'] ?? [];
 $adminProfile = $sum['adminProfile'] ?? [];
 $worldSync = $settings['worldSync'] ?? ['enabled'=>false,'weather'=>'clear','timeOfDay'=>1000,'gamerules'=>[]];
+$experimentalFeatures = $settings['experimentalFeatures'] ?? ['entityPortalSync'=>false];
+$entityPortalSyncEnabled = !empty($experimentalFeatures['entityPortalSync']);
 $pendingOpCount = (int)($sum['pendingOperatorRequests'] ?? 0);
 $updateSummary = $sum['updateSummary'] ?? ['updateAvailable'=>false,'latestTag'=>null,'status'=>'unchecked'];
 $updateAvailable = !empty($updateSummary['updateAvailable']);
@@ -787,9 +827,20 @@ if ($tab === 'database' && $sub === 'connections') {
     if (($dir['status'] ?? 0) === 200 && is_array($dir['body'])) $dbInfo = $dir['body'];
 }
 $portalsData = ['portals'=>[],'pairs'=>[],'portalsEnabled'=>true];
+$entityPolicyData = ['policy'=>['enabled'=>false,'mode'=>'companions_only','allowlist'=>[],'denylist'=>['minecraft:villager_v2'],'pairOverrides'=>[]],'tier0HardBlocked'=>[]];
+$entityTransfers = [];
+$entityTransfersError = null;
 if ($tab === 'portals') {
     $pr = api_request('/v1/api-admin/portals/list', 'GET', null, $token);
     $portalsData = $pr['body'] ?? $portalsData;
+    $epr = api_request('/v1/api-admin/settings/entity-transfers', 'GET', null, $token);
+    if (($epr['status'] ?? 0) === 200 && is_array($epr['body'])) $entityPolicyData = $epr['body'];
+    $etr = api_request('/v1/api-admin/entities/transfers?limit=100', 'GET', null, $token);
+    if (($etr['status'] ?? 0) === 200 && is_array($etr['body'])) {
+        $entityTransfers = $etr['body']['transfers'] ?? [];
+    } else {
+        $entityTransfersError = (string)($etr['body']['error'] ?? 'Could not load entity transfers.');
+    }
 }
 $messagesHistory = [];
 if ($tab === 'messages') {
@@ -1682,6 +1733,29 @@ docker compose --profile web --profile db-console up -d</div>
             <a class="btn btn-primary w-full" href="/dashboard?tab=spi&sub=requests">Open Requests<?php if ($pendingReqBadge > 0): ?> (<?= $pendingReqBadge ?>)<?php endif; ?></a>
           </div>
           <?php endif; ?>
+
+          <div class="card" id="experimental-features">
+            <div class="card-header">
+              <div class="card-title-wrap"><?= ico('bolt') ?><h2 class="card-title">Experimental Features (WIP)</h2></div>
+              <span class="badge <?= $entityPortalSyncEnabled ? 'badge-yellow' : 'badge-gray' ?>"><?= $entityPortalSyncEnabled ? 'ACTIVE WIP' : 'OFF' ?></span>
+            </div>
+            <div class="flash flash-warn" role="status">Work-in-progress toggles protect API and in-game stability. Disable immediately if any server exhibits instability; quarantined entities remain recoverable.</div>
+            <div class="policy-row">
+              <div>
+                <div class="strong">Entity Portal Sync <span class="mono dim small">(FB122526-1226)</span></div>
+                <div class="dim small">Mode A cross-server mob &amp; companion transfers. Fail-closed OFF by default.</div>
+              </div>
+              <form method="post" action="/dashboard" data-confirm-title="<?= $entityPortalSyncEnabled ? 'Disable Entity Portal Sync?' : 'Enable Experimental Entity Portal Sync?' ?>" data-confirm="<?= $entityPortalSyncEnabled ? 'Stop entity scanning and transfers across connected servers immediately? Existing quarantined entities remain recoverable.' : 'Enable WIP Entity Portal Sync across enrolled servers? Ensure your Entity Transfer Policy on the Portals tab is configured first.' ?>">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="spi">
+                <input type="hidden" name="action" value="toggle_experimental_feature">
+                <input type="hidden" name="feature" value="entityPortalSync">
+                <input type="hidden" name="enabled" value="<?= $entityPortalSyncEnabled ? '0' : '1' ?>">
+                <button class="btn btn-sm <?= $entityPortalSyncEnabled ? 'btn-danger' : 'btn-primary' ?>" type="submit"><?= $entityPortalSyncEnabled ? 'ON — Disable' : 'OFF — Enable' ?></button>
+              </form>
+            </div>
+            <p class="dim small mt-1 mb-0">Configure policy, allowlists, and quarantine recovery in <a href="/dashboard?tab=portals">Portals</a>.</p>
+          </div>
         </div>
       </div>
 
@@ -1692,7 +1766,20 @@ docker compose --profile web --profile db-console up -d</div>
       $pairs = $portalsData['pairs'] ?? [];
       $pEnabled = ($portalsData['portalsEnabled'] ?? true) !== false;
       $activePortalCnt = count(array_filter($allPortals, fn($p)=>!empty($p['active'])));
+      $ep = $entityPolicyData['policy'] ?? [];
+      $epEnabled = !empty($ep['enabled']);
+      $epMode = (string)($ep['mode'] ?? 'companions_only');
+      $epAllowlist = is_array($ep['allowlist'] ?? null) ? $ep['allowlist'] : [];
+      $epDenylist = is_array($ep['denylist'] ?? null) ? $ep['denylist'] : ['minecraft:villager_v2'];
+      $epPairOverrides = is_array($ep['pairOverrides'] ?? null) ? $ep['pairOverrides'] : [];
+      $tier0Count = is_array($entityPolicyData['tier0HardBlocked'] ?? null) ? count($entityPolicyData['tier0HardBlocked']) : 0;
     ?>
+      <?php if (!$entityPortalSyncEnabled): ?>
+        <div class="flash flash-warn" role="status">
+          <strong>Experimental Feature Disabled:</strong> Entity Portal Sync is currently <strong>OFF</strong> under <a href="/dashboard?tab=spi#experimental-features">Experimental Features</a>. New transfers are blocked (fail-closed <code>403</code>), while policy editing and quarantine recovery remain available below.
+        </div>
+      <?php endif; ?>
+
       <div class="kpi-strip">
         <div class="kpi-card"><div class="kpi-icon"><?= ico('portals','ico ico-lg') ?></div><div><div class="kpi-label">Registered Portals</div><div class="kpi-value"><?= count($allPortals) ?></div></div></div>
         <div class="kpi-card"><div class="kpi-icon"><?= ico('spi','ico ico-lg') ?></div><div><div class="kpi-label">Connection Pairs</div><div class="kpi-value"><?= count($pairs) ?></div></div></div>
@@ -1769,6 +1856,138 @@ docker compose --profile web --profile db-console up -d</div>
             </table></div>
             <?php endif; ?>
           </div>
+          <div class="card">
+            <div class="card-header">
+              <div><h2 class="card-title">Entity Portal Transfers Policy</h2><p class="card-desc">Control cross-server mob &amp; companion transfers (<code>FB122526-1226</code>). Also gated by <a href="/dashboard?tab=spi#experimental-features">Experimental Features</a>.</p></div>
+              <span class="badge <?= $epEnabled ? 'badge-green' : 'badge-gray' ?>"><?= $epEnabled ? 'POLICY ON' : 'POLICY OFF' ?></span>
+            </div>
+            <div class="policy-row">
+              <div><div class="strong">Entity Transfers Enabled</div><div class="dim small">Master policy gate for entity staging, commit, and claim.</div></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="portals">
+                <input type="hidden" name="action" value="entity_policy_update">
+                <input type="hidden" name="enabled" value="<?= $epEnabled ? '0' : '1' ?>">
+                <button class="btn btn-sm <?= $epEnabled ? 'btn-danger' : 'btn-primary' ?>" type="submit"><?= $epEnabled ? 'ON — Disable' : 'OFF — Enable' ?></button>
+              </form>
+            </div>
+            <div class="policy-row">
+              <div><div class="strong">Transfer Mode</div><div class="dim small"><code>companions_only</code> is recommended for Mode A Open Beta.</div></div>
+              <form method="post" action="/dashboard" class="flex gap-1 items-center">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="portals">
+                <input type="hidden" name="action" value="entity_policy_update">
+                <select name="mode" aria-label="Entity transfer mode">
+                  <option value="companions_only"<?= $epMode === 'companions_only' ? ' selected' : '' ?>>companions_only (Recommended)</option>
+                  <option value="all_allowed"<?= $epMode === 'all_allowed' ? ' selected' : '' ?>>all_allowed (Phase 2 — Unattended)</option>
+                </select>
+                <button class="btn btn-sm" type="submit">Save Mode</button>
+              </form>
+            </div>
+            <?php if (!empty($pairs)): ?>
+            <div class="policy-row">
+              <div><div class="strong">Per-Pair Override</div><div class="dim small">Override entity transfer policy for a specific portal pair.</div></div>
+              <form method="post" action="/dashboard" class="flex gap-1 items-center">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="portals">
+                <input type="hidden" name="action" value="entity_policy_update">
+                <select name="pair_key" aria-label="Portal pair">
+                  <?php foreach ($pairs as $pair):
+                    $pk = (string)($pair['pairKey'] ?? $pair['patternKey'] ?? '');
+                    if ($pk === '') continue;
+                  ?>
+                    <option value="<?= h($pk) ?>"><?= h($pk) ?></option>
+                  <?php endforeach; ?>
+                </select>
+                <select name="pair_override" aria-label="Pair override policy">
+                  <option value="inherit">Inherit global</option>
+                  <option value="disabled">Disabled</option>
+                  <option value="companions_only">companions_only</option>
+                  <option value="all_allowed">all_allowed (Phase 2)</option>
+                </select>
+                <button class="btn btn-sm" type="submit">Apply</button>
+              </form>
+            </div>
+            <?php endif; ?>
+            <?php if (!empty($epPairOverrides)): ?>
+              <div class="card-recessed mt-1">
+                <div class="dim small strong mb-1">Active Pair Overrides</div>
+                <?php foreach ($epPairOverrides as $pk => $ov):
+                  $ovLabel = is_array($ov) ? ((empty($ov['enabled']) && array_key_exists('enabled', $ov)) ? 'disabled' : (string)($ov['mode'] ?? 'enabled')) : (string)$ov;
+                ?>
+                  <div class="flex justify-between items-center small"><span class="mono"><?= h($pk) ?></span><span class="badge badge-gray"><?= h($ovLabel) ?></span></div>
+                <?php endforeach; ?>
+              </div>
+            <?php endif; ?>
+            <details class="mt-2">
+              <summary class="strong small">Entity Allowlist &amp; Denylist Editor (Tier-0 hard-block protected)</summary>
+              <p class="dim small mt-1">Tier-0 hard-blocked entities (<?= (int)$tier0Count ?> boss/explosive/internal/projectile types) are permanently blocked and cannot be allowlisted. <code>minecraft:villager_v2</code> is blocked by default to protect trading economies.</p>
+              <form method="post" action="/dashboard" class="stack">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="portals">
+                <input type="hidden" name="action" value="entity_policy_update">
+                <div class="field">
+                  <label class="small strong" for="fb-entity-allowlist">Allowlist (one <code>namespace:entity_id</code> per line)</label>
+                  <textarea id="fb-entity-allowlist" name="allowlist_text" rows="3" placeholder="minecraft:wolf&#10;minecraft:cat"><?= h(implode("\n", $epAllowlist)) ?></textarea>
+                </div>
+                <div class="field">
+                  <label class="small strong" for="fb-entity-denylist">Denylist (one <code>namespace:entity_id</code> per line)</label>
+                  <textarea id="fb-entity-denylist" name="denylist_text" rows="3" placeholder="minecraft:villager_v2"><?= h(implode("\n", $epDenylist)) ?></textarea>
+                </div>
+                <button class="btn btn-sm btn-primary" type="submit">Save Entity Lists</button>
+              </form>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><div><h2 class="card-title">Quarantined &amp; In-Transit Entities (<?= count($entityTransfers) ?>)</h2><p class="card-desc">Recover stuck or quarantined transfers safely. Players can also self-rollback pets via <code>/pen</code>. Zero raw XUIDs or usernames shown.</p></div></div>
+            <?php if ($entityTransfersError !== null): ?>
+              <div class="state-panel state-panel--error" role="alert">
+                <span class="mentha-gem mentha-gem--red" aria-hidden="true"></span>
+                <div class="state-panel__title">Could Not Load Entity Transfers</div>
+                <p class="state-panel__desc"><?= h($entityTransfersError) ?></p>
+              </div>
+            <?php elseif (empty($entityTransfers)): ?>
+              <div class="state-panel state-panel--compact">
+                <span class="mentha-gem mentha-gem--silver" aria-hidden="true"></span>
+                <div class="state-panel__title">No Quarantined or In-Transit Entities</div>
+                <p class="state-panel__desc">Active entity portal transfers and any quarantined records requiring operator recovery will appear here.</p>
+              </div>
+            <?php else: ?>
+              <div class="table-wrap"><table class="fb-table">
+                <thead><tr><th>Entity Type</th><th>Route</th><th>Status</th><th>Owner / Reason</th><th>Actions</th></tr></thead>
+                <tbody>
+                <?php foreach ($entityTransfers as $tr):
+                  $tStatus = (string)($tr['status'] ?? '');
+                  $tBadge = $tStatus === 'quarantined' ? 'badge-yellow' : ($tStatus === 'pending' ? 'badge-green' : 'badge-gray');
+                ?>
+                  <tr>
+                    <td><div class="mono small strong"><?= h($tr['entityTypeId'] ?? 'unknown') ?></div><div class="dim small mono"><?= h(substr((string)($tr['transferId'] ?? ''), 0, 8)) ?></div></td>
+                    <td class="small"><strong><?= h($tr['sourceServerId'] ?? '?') ?></strong> → <strong><?= h($tr['targetServerId'] ?? '?') ?></strong><div class="dim small"><?= h($tr['transferMode'] ?? 'accompanied') ?> · retries: <?= (int)($tr['retryCount'] ?? 0) ?></div></td>
+                    <td><span class="badge <?= $tBadge ?>"><?= h($tStatus) ?></span></td>
+                    <td class="small">
+                      <?php if (!empty($tr['ownerPlayerId'])): ?><div class="mono dim">PPI: <?= h(substr((string)$tr['ownerPlayerId'], 0, 8)) ?>…</div><?php else: ?><div class="dim">Unowned</div><?php endif; ?>
+                      <?php if (!empty($tr['quarantineReason'])): ?><div class="muted"><?= h($tr['quarantineReason']) ?></div><?php endif; ?>
+                    </td>
+                    <td>
+                      <div class="flex gap-1">
+                        <?php if ($tStatus === 'quarantined'): ?>
+                          <form method="post" action="/dashboard"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="entity_transfer_action"><input type="hidden" name="transfer_id" value="<?= h($tr['transferId']) ?>"><input type="hidden" name="entity_op" value="retry"><button class="btn btn-sm" type="submit">Retry</button></form>
+                        <?php endif; ?>
+                        <?php if (in_array($tStatus, ['pending', 'quarantined', 'rollback_claimed'], true)): ?>
+                          <form method="post" action="/dashboard" data-confirm-title="Force Rollback Transfer?" data-confirm="Quarantine this transfer for safe return to its source server?"><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="entity_transfer_action"><input type="hidden" name="transfer_id" value="<?= h($tr['transferId']) ?>"><input type="hidden" name="entity_op" value="force_rollback"><button class="btn btn-sm" type="submit">Force Rollback</button></form>
+                        <?php endif; ?>
+                        <?php if (in_array($tStatus, ['quarantined', 'expired', 'cancelled'], true)): ?>
+                          <form method="post" action="/dashboard" data-confirm-title="Purge Entity Transfer Record?" data-confirm="Permanently delete this transfer record and release ownership lock? This cannot be undone."><input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="return_tab" value="portals"><input type="hidden" name="action" value="entity_transfer_action"><input type="hidden" name="transfer_id" value="<?= h($tr['transferId']) ?>"><input type="hidden" name="entity_op" value="purge"><button class="btn btn-sm btn-danger" type="submit">Purge</button></form>
+                        <?php endif; ?>
+                      </div>
+                    </td>
+                  </tr>
+                <?php endforeach; ?>
+                </tbody>
+              </table></div>
+            <?php endif; ?>
+          </div>
         </div>
 
         <div class="card">
@@ -1778,6 +1997,7 @@ docker compose --profile web --profile db-console up -d</div>
           <div class="policy-row"><span class="muted">Disabled</span><strong><?= count($allPortals) - $activePortalCnt ?></strong></div>
           <div class="policy-row"><span class="muted">Connection Pairs</span><strong><?= count($pairs) ?></strong></div>
           <div class="policy-row"><span class="muted">Network Status</span><strong class="<?= $pEnabled ? 'text-ok' : 'text-danger' ?>">● <?= $pEnabled ? 'Enabled' : 'Paused' ?></strong></div>
+          <div class="policy-row"><span class="muted">Entity Sync (WIP)</span><strong class="<?= $entityPortalSyncEnabled ? 'text-ok' : 'muted' ?>">● <?= $entityPortalSyncEnabled ? 'Enabled' : 'Disabled' ?></strong></div>
           <p class="dim small mt-2 mb-0">Portals are ignited in-game by operators using Flint &amp; Steel on a 4×5 quartz frame.</p>
         </div>
       </div>

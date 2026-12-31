@@ -55,6 +55,7 @@ function createEntityRoutes({
   readJson,
   requireBoundSpiServer,
   checkEntityGlobalCircuitBreakers,
+  checkEntityExperimentalFlag = async () => true,
   getEntityTransferPolicy,
   consumeEntityRateLimit,
   reclaimExpiredEntityLeases,
@@ -599,6 +600,7 @@ function createEntityRoutes({
       if (!sourceServerId) return true;
       if (hasXuidField(b) || hasNestedXuidField(b)) { sendJson(res, 400, { error: 'xuid_not_supported' }); return true; }
       if (!(await checkEntityGlobalCircuitBreakers(res))) return true;
+      if (!(await checkEntityExperimentalFlag(res))) return true;
 
       if (!validId(b.targetServerId, 80)) {
         sendJson(res, 400, { error: 'invalid_target_server', message: 'Valid targetServerId is required.' });
@@ -911,6 +913,7 @@ function createEntityRoutes({
       const sourceServerId = await requireBoundSpiServer(req, res, b.sourceServerId);
       if (!sourceServerId) return true;
       if (!(await checkEntityGlobalCircuitBreakers(res))) return true;
+      if (!(await checkEntityExperimentalFlag(res))) return true;
       if (!Array.isArray(b.transferIds) || b.transferIds.length < 1 || b.transferIds.length > ENTITY_MAX_BATCH_SIZE || !b.transferIds.every(validUuid)) {
         sendJson(res, 400, { error: 'Expected 1..5 valid transferIds' });
         return true;
@@ -1149,6 +1152,7 @@ function createEntityRoutes({
       if (!targetServerId) return true;
       if (!validUuid(b.transferId)) { sendJson(res, 400, { error: 'Expected valid transferId' }); return true; }
       if (!(await checkEntityGlobalCircuitBreakers(res))) return true;
+      if (!(await checkEntityExperimentalFlag(res))) return true;
       if (!(await getPortalsEnabled())) { sendJson(res, 403, { error: 'portals_disabled' }); return true; }
       const policy = await getEntityTransferPolicy();
       if (!policy.enabled) { sendJson(res, 403, { error: 'entity_transfers_disabled' }); return true; }

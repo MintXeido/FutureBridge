@@ -62,6 +62,8 @@ function createAdminOps({
   setPortalFlowBlocked,
   getEntityTransferPolicy = async () => ({}),
   setEntityTransferPolicy = async () => ({ ok: false, error: 'not_configured' }),
+  getExperimentalFeatures = async () => ({ entityPortalSync: false }),
+  setExperimentalFeatures = async () => ({ ok: false, error: 'not_configured' }),
   tier0HardBlockedEntities = [],
   bumpPortalVersion,
   recalculatePortalPair = null,
@@ -547,6 +549,7 @@ function createAdminOps({
       const panicMode = await getPanicMode();
       const lockdownMode = await getLockdownMode();
       const worldSync = typeof getWorldSyncConfig === 'function' ? await getWorldSyncConfig() : { enabled: false, gamerules: {}, weather: 'clear', timeOfDay: 1000 };
+      const experimentalFeatures = typeof getExperimentalFeatures === 'function' ? await getExperimentalFeatures() : { entityPortalSync: false };
       const [pendingOpReqs] = await pool.query("SELECT COUNT(*) AS c FROM fb_operator_requests WHERE status='pending'").catch(() => [[{ c: 0 }]]);
       const [pendingSpiReqs] = await pool.execute("SELECT COUNT(*) AS c FROM fb_spi_requests WHERE status='pending' AND expires_at_ms>?", [Date.now()]).catch(() => [[{ c: 0 }]]);
       const [pendingAToS] = await pool.query("SELECT COUNT(*) AS c FROM fb_sten_servers WHERE status='pending_approval'").catch(() => [[{ c: 0 }]]);
@@ -559,7 +562,7 @@ function createAdminOps({
         apiKeyPrefix: adminRow?.api_key_prefix || null,
         adminProfile: adminRow ? formatAdminProfile(adminRow) : null,
         freezes,
-        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode, worldSync },
+        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode, worldSync, experimentalFeatures },
         lists: { allowlist: serverAllowlist, blocklist: serverBlocklist },
         stats,
         activeSessions: Number(activeSess[0]?.c || 1),
@@ -637,6 +640,25 @@ function createAdminOps({
       await setDifficulty(diff);
       await auditEvent('api_difficulty_set', diff);
       sendJson(res, 200, { status: 'updated', difficulty: diff });
+      return true;
+    }
+
+    // 2c-2d1. Experimental Features Flags (FB122926-0431)
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/settings/experimental') {
+      const features = await getExperimentalFeatures();
+      sendJson(res, 200, { features });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/api-admin/settings/experimental') {
+      const b = await readJson(req);
+      const patch = b && typeof b === 'object' && !Array.isArray(b) && Object.prototype.hasOwnProperty.call(b, 'features') ? b.features : b;
+      const result = await setExperimentalFeatures(patch);
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error, feature: result.feature || null, message: result.message });
+        return true;
+      }
+      await auditEvent('experimental_feature_updated', `entityPortalSync=${result.features.entityPortalSync ? 'true' : 'false'}`);
+      sendJson(res, 200, { status: 'updated', features: result.features });
       return true;
     }
 
