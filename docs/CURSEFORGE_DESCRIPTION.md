@@ -1,35 +1,64 @@
-# FutureBridge
+<p align="center">
+  <img src="https://raw.githubusercontent.com/MintXeido/FutureBridge/main/assets/logos/fb_logo.png" alt="FutureBridge Logo" width="88" />
+</p>
 
-**Cross-server player identity, consent-gated onboarding, Player Cloud Data (PCD), and animated cross-server portals for Minecraft Bedrock Dedicated Servers.**
+<h1 align="center">FutureBridge</h1>
 
-> **Pre-Release Warning — Not Ready for Production**
+<p align="center">
+  <strong>Cross-server player identity, consent-gated onboarding, Player Cloud Data (PCD), and animated cross-server portals for Minecraft Bedrock Dedicated Servers.</strong>
+</p>
+
+<p align="center">
+  <em>Connect your Hub, Survival, and Creative Bedrock worlds into one seamless network—with privacy built in from day one.</em>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Status-Pre--Release_(Not_Production)-d97706?style=flat-square" alt="Status: Pre-Release (Not Production)" />
+  <img src="https://img.shields.io/badge/API-v0.9.19-26a69a?style=flat-square" alt="API v0.9.19" />
+  <img src="https://img.shields.io/badge/Behavior_Pack-1.121926.64-2ec4b6?style=flat-square" alt="Behavior Pack 1.121926.64" />
+  <img src="https://img.shields.io/badge/Resource_Pack-1.121926.48-2ec4b6?style=flat-square" alt="Resource Pack 1.121926.48" />
+  <img src="https://img.shields.io/badge/Minecraft_Bedrock-1.26.0%2B-3c8527?style=flat-square" alt="Minecraft Bedrock 1.26.0+" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22" />
+  <img src="https://img.shields.io/badge/MariaDB-11.4-003545?style=flat-square&logo=mariadb&logoColor=white" alt="MariaDB 11.4" />
+  <img src="https://img.shields.io/badge/PHP-8.3_(Optional_Dashboard)-777bb4?style=flat-square&logo=php&logoColor=white" alt="PHP 8.3 Optional Dashboard" />
+  <img src="https://img.shields.io/badge/Locales-29_Bedrock_Languages-0284c7?style=flat-square" alt="29 Bedrock Locales" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-1f6feb?style=flat-square" alt="License: GPL-3.0" />
+</p>
+
+---
+
+> **⚠️ Pre-Release Warning — Not Ready for Production**
 >
 > FutureBridge is currently under active development and **is not yet ready for production use**. Features, commands, and database schemas may change without notice, and the project **still requires further security hardening, audits, and revisions** before being deployed on live public servers. Use only in isolated testing environments and maintain regular MariaDB and world backups.
+
+---
+
+## Why Choose FutureBridge?
+
+Running multiple **Minecraft Bedrock Dedicated Servers (BDS)** shouldn't mean splitting your community into disconnected islands. **FutureBridge** links your servers together through a self-hosted **Node.js 22 + MariaDB 11.4 Web API** so players can walk through custom-built quartz portals between worlds—bringing their inventory, armor, enchantments, books, shulker boxes, XP, and player state right along with them.
+
+| Highlight | What You Get |
+| :--- | :--- |
+| **Privacy-First Identity** | Opaque UUID **FutureBridge Player IDs (`fb_ppi`)** and domain-separated keyed HMAC-SHA-256 lookup digests—**zero raw Minecraft XUIDs** and **zero raw Minecraft usernames** in MariaDB. |
+| **Player Cloud Data (PCD) & Auto IF-Sync** | Synchronizes inventory, hotbar, armor, offhand, enchantments, custom names/lore, writable & signed books, bundle/shulker contents, health, hunger, saturation, XP, active effects, tags, selected slot, and gamemode (`Survival`, `Creative`, `Adventure`, `Spectator`). |
+| **Personal & Shared Pool Clouds** | Players can keep a personal Cloud or team up in a PIN-protected **Shared Pool Cloud** with Recovery Codes and optional dormant-cloud merging. |
+| **Animated Cross-Server Portals** | Build custom quartz frames from **4×5 up to 23×23** (no item frames required) with color-coded flat animated planes, 5-second countdown protection, and automatic pre-transfer sync. |
+| **Consent-Gated Onboarding** | Mandatory and optional consent documents are tracked and versioned independently. Declining updated mandatory terms keeps players in **Visitor Mode** for protected services while leaving `/pen` (`/futurebridge:pen`) and privacy/deletion controls accessible. Unconfigured servers never block gameplay. |
+| **Built-In Safety & Auto-Wake** | API outage protection, **Panic Mode**, **Lockdown Mode**, and provider-agnostic server auto-wake webhooks (Exaroton, Pterodactyl, AMP, Docker, or VPS). |
 
 ---
 
 ## Current Verified Component Versions
 
 | Component | Version | Notes |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | **Behavior Pack (BP)** | `1.121926.64` | Manifest `1.0.56`, `min_engine_version` `1.26.0`, `@minecraft/server` `2.13.0-beta` |
-| **Resource Pack (RP)** | `1.121926.48` | Manifest `1.0.17`, `min_engine_version` `1.26.0`, flat portals, HUD indicators, 29 locales |
-| **FutureBridge API** | `0.9.19` | Node.js 22 + MariaDB 11.4, Communal & Individual (`PEN` + `STEN`) database modes |
-| **Web Dashboard** *(optional)* | PHP 8.3 | Docker Compose `--profile web`, zero direct database access (English-only in beta) |
-
----
-
-## What Is FutureBridge?
-
-FutureBridge links multiple **Minecraft Bedrock Dedicated Servers (BDS)** together through a self-hosted **Node.js + MariaDB Web API**, allowing players to travel seamlessly between worlds while carrying their inventory, equipment, and player state.
-
-### Core Capabilities
-
-- **Privacy-First Identity (Zero Raw XUIDs, Zero Raw Usernames):** FutureBridge issues persistent, opaque UUID-based **FutureBridge Player IDs (`fb_ppi`)** shared across enrolled servers. Raw Minecraft usernames and raw Minecraft XUIDs are never stored in MariaDB; lookups use domain-separated keyed HMAC-SHA-256 digests (`FB_USERNAME_HASH_KEY`, plus optional server-side `mc-api.io` XUID HMAC digests when enabled).
-- **Consent-Gated Onboarding:** Mandatory and optional consent documents are tracked and versioned independently. Players who decline updated mandatory terms remain in **Visitor Mode** for protected services while retaining access to `/pen` (`/futurebridge:pen`) and privacy/deletion controls. Unconfigured servers never block gameplay.
-- **Player Cloud Data (PCD) & Auto IF-Sync:** Synchronizes inventory and hotbar layout, equipped armor, offhand, enchantments, custom names/lore, writable and signed books, bundle/shulker box contents, health, hunger, saturation, XP, active effects, tags, selected hotbar slot, and gamemode (`Survival`, `Creative`, `Adventure`, `Spectator`). Supports personal clouds and shared **Pool** clouds with PIN protection and recovery codes.
-- **Cross-Server Portals:** Build custom-sized quartz portals (from 4×5 minimum up to 23×23 maximum, like Nether portals) to pair two enrolled Bedrock servers with color-coded flat animated portal planes, countdown transfer protection, and automatic pre-transfer state sync.
-- **Operational & Security Controls:** Built-in API outage protection, **Panic Mode**, **Lockdown Mode**, and provider-agnostic server auto-wake webhooks.
+| **Resource Pack (RP)** | `1.121926.48` | Manifest `1.0.17`, `min_engine_version` `1.26.0`, flat portals, HUD indicators, **29 locales** |
+| **FutureBridge API** | `0.9.19` | Node.js 22 + MariaDB 11.4, **Communal** & **Individual (`PEN` + `STEN`)** database modes |
+| **Web Dashboard** *(optional)* | `PHP 8.3` | Docker Compose `--profile web`, Mentha UX redesign, zero direct database access (English-only in beta) |
 
 ---
 
@@ -37,10 +66,9 @@ FutureBridge links multiple **Minecraft Bedrock Dedicated Servers (BDS)** togeth
 
 ### 1. Server Requirements
 
-FutureBridge requires a **Minecraft Bedrock Dedicated Server (BDS)** running `1.26.0` or newer with Script API Beta modules enabled.
+FutureBridge requires a **Minecraft Bedrock Dedicated Server (BDS)** running **`1.26.0` or newer** with Script API Beta modules enabled.
 
 The Behavior Pack (`FutureBridge-Addon-1.121926.64`) depends on the following Bedrock Script API modules:
-
 - `@minecraft/server` (`2.13.0-beta`)
 - `@minecraft/server-net` (`1.0.0-beta`) — required for HTTP communication with the FutureBridge API
 - `@minecraft/server-ui` (`2.0.0`) — required for in-game forms and dashboards
@@ -69,7 +97,7 @@ Make sure `@minecraft/server-net` and `@minecraft/server-admin` are explicitly p
    - The Behavior Pack explicitly depends on the Resource Pack (`f8a7c1d2-4e9b-4a3f-9d12-8b7c6e5f4a01`, version `1.0.17`), so both packs must be installed together.
 4. Start your Bedrock Dedicated Server and verify in the console that FutureBridge loaded cleanly, or run `/futurebridge:version` in-game.
 
-> **Pack Swap Safety Warning**
+> **🛑 Pack Swap Safety Warning**
 >
 > **Always stop your Bedrock Dedicated Server(s) completely** before swapping, upgrading, or removing FutureBridge Behavior or Resource Packs. Never hot-swap pack folders on a running server. If you are also upgrading the FutureBridge API, always back up MariaDB before applying schema migrations.
 
@@ -78,12 +106,12 @@ Make sure `@minecraft/server-net` and `@minecraft/server-admin` are explicitly p
 All commands are registered under the `futurebridge:` namespace. In-game, players and operators use **`/pen`** (`/futurebridge:pen`), **`/sten`** (`/futurebridge:sten`), and **`/ctp`** (`/futurebridge:ctp`) directly:
 
 | Command | Permission | Description |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | `/futurebridge:setup` | Operator | Opens the 2-mode **SPI Setup** wizard (**S-to-A Setup** or **A-to-S Setup**) to enroll this Bedrock server with your FutureBridge API. |
 | `/pen` (`/futurebridge:pen`) | All Players | Opens the player identity, privacy, and Cloud dashboard (**My Profile**, **My Cloud**, **Join Cloud**, **Recover**). |
 | `/sten` (`/futurebridge:sten`) | Operator | Opens the operator SPI/STEN dashboard (enrolled servers, transfer host/port setup, enrollment verification, and **My API**). |
-| `/futurebridge:store` | All Players* | Manually uploads inventory and equipment to Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
-| `/futurebridge:restore` | All Players* | Manually restores available entries from Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
+| `/futurebridge:store` | All Players\* | Manually uploads inventory and equipment to Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
+| `/futurebridge:restore` | All Players\* | Manually restores available entries from Player Cloud Data. *(Disabled for non-operators while **Force Auto IF-Sync** is enabled; operators retain access.)* |
 | `/futurebridge:consent` | All Players | Reviews or accepts the active mandatory FutureBridge consent notice. |
 | `/ctp` (`/futurebridge:ctp`) | Operator | Cross-server teleport (`/ctp <victim> <dest\|x y z> [server\|@h\|@d]`). Run without arguments to open a form. |
 | `/futurebridge:version` | All Players | Displays the installed FutureBridge add-on and manifest version. |
@@ -100,7 +128,7 @@ In player-facing forms, FutureBridge uses approachable names for underlying syst
 
 ### 5. Building & Pairing Cross-Server Portals
 
-1. Build a vertical rectangular frame from **4×5 minimum up to 23×23 maximum** using any quartz block variant (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow interior from **2×3** up to **21×21** (like Nether portals). No item frames are required.
+1. Build a vertical rectangular frame from **4×5 minimum up to 23×23 maximum** using any quartz block variant (`quartz_block`, `smooth_quartz`, `chiseled_quartz_block`, `quartz_bricks`, or `quartz_pillar`) with a hollow interior from **2×3** up to **21×21** (like Nether portals). **No item frames are required.**
 2. As an **operator**, right-click the quartz frame with **Flint & Steel** to open the **Link FutureBridge Portal** form and select a registered target server.
 3. The portal enters `pending_pair` state until an operator on the partner server builds a reciprocal quartz portal (`4×5` to `23×23`) targeting your server back.
 4. Once paired, both portals ignite automatically with flat 2px-thick animated portal planes in a shared deterministic color (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). Breaking either portal extinguishes its partner automatically.
@@ -129,16 +157,16 @@ FutureBridge runs on **Node.js 22** (`futurebridge-api`, port `3000`) and **Mari
    docker compose --profile web up -d
    ```
 
-> **Security Note:** The PHP Web Dashboard has **zero direct database access** — it communicates exclusively with `futurebridge-api` over the internal Docker network using strict CSRF protection, `HttpOnly`/`SameSite=Lax` sessions, and `default-src 'self'` CSP headers.
+> **🔒 Security Note:** The PHP Web Dashboard has **zero direct database access**—it communicates exclusively with `futurebridge-api` over the internal Docker network using strict CSRF protection, `HttpOnly`/`SameSite=Lax` sessions, and `default-src 'self'` CSP headers.
 
 ### 2. First-Time API Setup (`/setup`): Communal vs. Individual Architecture
 
 Open `<your-api-url>/setup` in your browser to choose your MariaDB architecture before enrolling servers. This choice is **permanently locked** after setup (it can only be unlocked via Factory Reset with architecture unlock or `node api/src/reset-admin-cli.js --unlock-architecture`):
 
 | Architecture Mode | Layout | Best For |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | **Communal** *(default)* | Single MariaDB database containing both **PEN** and **STEN** tables. | Simplest setup and lowest RAM footprint. |
-| **Individual** *(dual-DB)* | Two separate MariaDB databases with **zero cross-database foreign keys**: **PEN** (`futurebridge_pen`, 19 player/cloud/consent tables) and **STEN** (`futurebridge_sten`, 13 server/portal/admin/audit tables). | Strict logical isolation between player data (PEN) and server/operator infrastructure (STEN). |
+| **Individual** *(dual-DB)* | Two separate MariaDB databases with **zero cross-database foreign keys**: **PEN** (`futurebridge_pen`, 19 player/cloud/consent tables) and **STEN** (`futurebridge_sten`, 13 server/portal/admin/audit tables). | Strict logical isolation between player data (`PEN`) and server/operator infrastructure (`STEN`). |
 
 For direct database inspection, keep MariaDB bound to `127.0.0.1:3306` and connect with **DBeaver over an SSH tunnel** (`ssh -L 3307:127.0.0.1:3306 <user>@<vps-host>`). An optional web console (`<your-api-url>/db` via Adminer) is disabled by default and can be enabled behind HTTPS/basic auth with `FB_DB_ADMINER_ENABLED=true docker compose --profile web --profile db-console up -d`.
 
@@ -159,7 +187,7 @@ Once the API is running, join your Bedrock server as an operator and run `/futur
 
 After enrollment, configure each server's public **transfer hostname and port** in `/sten` (`/futurebridge:sten`) or the Web Dashboard so cross-server portals can transfer players cleanly.
 
-### 4. Using the Optional Web Dashboard
+### 4. Using the Optional Web Dashboard (Mentha UX)
 
 When running with `--profile web`, navigate to:
 
@@ -193,4 +221,8 @@ When running with `--profile web`, navigate to:
 
 ---
 
-*Copyright © DynaMint Crafts*
+<p align="center">
+  <img src="https://raw.githubusercontent.com/MintXeido/FutureBridge/main/assets/logos/dm_crafts_logo.png" alt="DynaMint Crafts Logo" width="44" />
+  <br />
+  <sub>Copyright © DynaMint Crafts</sub>
+</p>
