@@ -4,6 +4,15 @@ import { http, HttpRequest, HttpRequestMethod, HttpHeader } from "@minecraft/ser
 import { transferPlayer } from "@minecraft/server-admin";
 import { openMyApiMenu } from "./api-admin-ui.js";
 import { parseCtpArgs, resolveCoordToken, resolveLocalPlayers } from "./ctp.js";
+import { findSafeEntityExit, isPointInPortalAabb } from "./entity-spawn.js";
+import {
+  ENTITY_MAX_BATCH_SIZE,
+  SPAWNED_TRANSFERS_MAX_IDS,
+  isEntityTransferFeatureEnabled,
+  isHorseMountType,
+  serializeEntityForTransfer,
+  pruneSpawnedTransferJournal
+} from "./entity-serialize.js";
 
 const CONFIG_KEYS = {
   apiUrl: "futurebridge:api_url",
@@ -50,6 +59,20 @@ let portalsEnabledCached = true;
 let homeServerCached = null;
 let panicModeCached = false;
 let lockdownModeCached = false;
+const PENDING_COMMITS_KEY = "fb_pending_commits";
+const SPAWNED_TRANSFERS_KEY = "fb_spawned_transfers";
+const PORTAL_MUST_EXIT_KEY = "fb_portal_must_exit";
+let experimentalFeaturesCached = { entityPortalSync: false };
+let entityTransferPolicyCached = {
+  enabled: false,
+  mode: "companions_only",
+  maxBatchSize: ENTITY_MAX_BATCH_SIZE,
+  allowlist: [],
+  denylist: ["minecraft:villager_v2"]
+};
+let entitySpawnPollInFlight = false;
+const entityPendingCommits = new Map();
+let entitySpawnedTransfers = [];
 const pendingDeathTransfers = new Set();
 let lastKnownPortalVersion = 0;
 let lastChatActivityMs = 0;
@@ -959,6 +982,8 @@ async function verifyEnrollment(options = {}) {
     enrollmentVerified = false;
     enrollmentCheckAttempted = false;
     enrollmentAuthRejected = false;
+    experimentalFeaturesCached = { entityPortalSync: false };
+    entityTransferPolicyCached = { ...entityTransferPolicyCached, enabled: false };
     clearAllKnownPortals();
     return false;
   }
@@ -1042,6 +1067,21 @@ async function verifyEnrollment(options = {}) {
     }
     panicModeCached = profileBody.panicMode === true;
     lockdownModeCached = profileBody.lockdownMode === true;
+    experimentalFeaturesCached = {
+      entityPortalSync: profileBody.experimentalFeatures?.entityPortalSync === true
+    };
+    if (profileBody.entityTransferPolicy && typeof profileBody.entityTransferPolicy === "object") {
+      entityTransferPolicyCached = {
+        ...entityTransferPolicyCached,
+        ...profileBody.entityTransferPolicy,
+        enabled: profileBody.entityTransferPolicy.enabled === true
+      };
+    } else if (!experimentalFeaturesCached.entityPortalSync) {
+      entityTransferPolicyCached = { ...entityTransferPolicyCached, enabled: false };
+    }
+    if (experimentalFeaturesCached.entityPortalSync && entityPendingCommits.size > 0) {
+      void replayPendingEntityCommits();
+    }
     if (typeof profileBody.portalVersion === "number" && profileBody.portalVersion !== lastKnownPortalVersion) {
       if (world.getAllPlayers().length > 0) {
         void syncPortalStates(profileBody.portalVersion);
@@ -2105,7 +2145,7 @@ world.afterEvents.playerLeave.subscribe(event=>{
 });
 
 // =========================================================================
-// /futurebridge:pendashboard UI & PCD Quick Setup
+// /pen UI & PCD Quick Setup
 // =========================================================================
 async function fetchDashboardSummary(session) {
   const response = await apiRequest(`/v1/pendashboard/summary?sessionId=${encodeURIComponent(session.sessionId)}&serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
@@ -2735,9 +2775,10 @@ async function openPenDashboard(player) {
         .button(rawTrans("fb.menu.join_cloud"))
         .button(rawTrans("fb.menu.recover"))
         .button(rawTrans("fb.menu.consent"))
+        .button(rawTrans("fb.entity.companions_btn"))
         .button(rawTrans("fb.menu.close"));
       const res = await form.show(player);
-      if (res.canceled || res.selection === 5) return;
+      if (res.canceled || res.selection === 6) return;
       if (res.selection === 0) await openMyPpiMenu(player, session);
       else if (res.selection === 1) {
         if (!summary.mandatoryConsent || !summary.playerId) { tellRaw(player, "fb.pen.need_consent_cloud"); continue; }
@@ -2750,6 +2791,9 @@ async function openPenDashboard(player) {
       } else if (res.selection === 4) {
         onboarding.delete(player.id);
         await refreshOnboarding(player, true);
+      } else if (res.selection === 5) {
+        if (!summary.mandatoryConsent || !summary.playerId) { tellRaw(player, "fb.consent.required"); continue; }
+        await openMyCompanionsMenu(player, { ...session, playerId: summary.playerId });
       }
     }
   } catch (error) {
@@ -2758,10 +2802,122 @@ async function openPenDashboard(player) {
   }
 }
 
+async function openMyCompanionsMenu(player, session) {
+  // Reachable even when experimentalFeatures.entityPortalSync is OFF so quarantined pets are never trapped.
+  if (!isPlayerValid(player) || !session?.playerId) return;
+  while (isPlayerValid(player)) {
+    const resp = await apiRequest('/v1/entities/rollback', HttpRequestMethod.Post, {
+      sourceServerId: currentServerId(),
+      ownerPlayerId: session.playerId,
+      action: "list",
+      initiatedBy: "player_pen"
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      tellRaw(player, "fb.entity.rollback_failed");
+      return;
+    }
+    const body = parseBody(resp, "Companion Rollback List");
+    const transfers = Array.isArray(body?.transfers) ? body.transfers : [];
+    const bodyLines = [
+      rawTrans("fb.entity.companions_body"),
+      ...(transfers.length === 0
+        ? [rawTrans("fb.entity.companions_empty")]
+        : transfers.map(t => {
+            const note = isHorseMountType(t.entityTypeId) ? " [horse stats caveat]" : "";
+            return `• ${t.entityTypeId} (${t.status}) -> ${t.targetServerId}${note}`;
+          }))
+    ];
+    const form = new ActionFormData()
+      .title(rawTrans("fb.entity.companions_title"))
+      .body(rawLines(bodyLines));
+    for (const t of transfers) {
+      const label = `${t.entityTypeId} [${t.status}]`;
+      form.button(rawTrans("fb.entity.rollback_btn", [label]));
+    }
+    form.button(rawTrans("fb.menu.back"));
+    const sel = await form.show(player);
+    if (sel.canceled || sel.selection >= transfers.length) return;
+    const chosen = transfers[sel.selection];
+    if (!chosen?.transferId) continue;
+
+    if (isHorseMountType(chosen.entityTypeId)) {
+      tellRaw(player, "fb.entity.horse_caveat");
+    }
+    const claimResp = await apiRequest('/v1/entities/rollback', HttpRequestMethod.Post, {
+      sourceServerId: currentServerId(),
+      ownerPlayerId: session.playerId,
+      transferId: chosen.transferId,
+      action: "claim",
+      initiatedBy: "player_pen"
+    });
+    if (claimResp.status < 200 || claimResp.status >= 300) {
+      tellRaw(player, "fb.entity.rollback_failed");
+      continue;
+    }
+    const claimBody = parseBody(claimResp, "Companion Rollback Claim");
+    const payload = claimBody?.transfer?.payload || claimBody?.payload;
+    if (!payload?.typeId) {
+      tellRaw(player, "fb.entity.rollback_failed");
+      continue;
+    }
+    try {
+      const dim = player.dimension;
+      const nearbyPortal = findPortalAt(dim.id, player.location) || cachedPortals.find(p => p.active && p.dimensionId === dim.id);
+      const safePos = nearbyPortal
+        ? findSafeEntityExit(dim, nearbyPortal, { typeId: payload.typeId })
+        : { x: player.location.x + 1, y: player.location.y, z: player.location.z + 1, safe: true };
+      applyEntityCompanion(player, dim, { x: safePos.x - 1, y: safePos.y, z: safePos.z - 1 }, payload, 0);
+      await apiRequest('/v1/entities/rollback', HttpRequestMethod.Post, {
+        sourceServerId: currentServerId(),
+        ownerPlayerId: session.playerId,
+        transferId: chosen.transferId,
+        action: "complete",
+        initiatedBy: "player_pen"
+      });
+      tellRaw(player, "fb.entity.rollback_ok", [payload.typeId]);
+    } catch (rbErr) {
+      console.warn(`[FutureBridge Entities] Self-rollback spawn error: ${rbErr}`);
+      tellRaw(player, "fb.entity.rollback_failed");
+    }
+  }
+}
+
 
 // =========================================================================
-// /futurebridge:stendashboard (operator-only SPI summary & endpoint setup)
+// /sten (operator-only SPI summary & endpoint setup)
 // =========================================================================
+async function openStenExperimentalFeaturesMenu(player, summaryData) {
+  let entityPortalSync = summaryData?.features?.experimentalFeatures?.entityPortalSync === true
+    || experimentalFeaturesCached.entityPortalSync === true;
+  while (isPlayerValid(player)) {
+    const stateLabel = entityPortalSync ? "ON" : "OFF";
+    const form = new ActionFormData()
+      .title(rawTrans("fb.sten.exp_title"))
+      .body(rawLines([
+        rawTrans("fb.sten.exp_warning"),
+        rawTrans("fb.sten.exp_entity_status", [stateLabel])
+      ]))
+      .button(rawTrans(entityPortalSync ? "fb.sten.exp_entity_disable" : "fb.sten.exp_entity_enable"))
+      .button(rawTrans("fb.menu.back"));
+    const res = await form.show(player);
+    if (res.canceled || res.selection === 1) return;
+    if (res.selection === 0) {
+      const nextEnabled = !entityPortalSync;
+      const up = await apiRequest('/v1/sten/settings/experimental', HttpRequestMethod.Post, {
+        serverId: currentServerId(),
+        features: { entityPortalSync: nextEnabled }
+      });
+      if (up.status < 300) {
+        const body = parseBody(up, "Experimental Features");
+        entityPortalSync = body?.experimentalFeatures?.entityPortalSync === true;
+        experimentalFeaturesCached = { entityPortalSync };
+        tellRaw(player, entityPortalSync ? "fb.sten.exp_entity_on" : "fb.sten.exp_entity_off");
+      } else {
+        tellRaw(player, "fb.sten.exp_update_failed");
+      }
+    }
+  }
+}
 async function openStenDashboard(player) {
   try {
     if (!bridgeConfig?.apiUrl || !bridgeConfig?.serverId || !bridgeConfig?.serverToken) {
@@ -2799,12 +2955,13 @@ async function openStenDashboard(player) {
         .button(data.features?.forceNewcomersHome !== false ? "Disable Force Newcomers Home" : "Enable Force Newcomers Home")
         .button("Set Synced Difficulty")
         .button("World Sync (Rules/Weather/Time)")
+        .button(rawTrans("fb.sten.exp_btn"))
         .button("Verify & Send Heartbeat")
         .button("Request PCD Management")
         .button("My API")
         .button("Close");
       const res = await form.show(player);
-      if (res.canceled || res.selection === 12) return;
+      if (res.canceled || res.selection === 13) return;
       if (res.selection === 0) continue;
       if (res.selection === 1) {
         const f = await new ModalFormData()
@@ -2936,9 +3093,11 @@ async function openStenDashboard(player) {
           }
         }
       } else if (res.selection === 9) {
+        await openStenExperimentalFeaturesMenu(player, data);
+      } else if (res.selection === 10) {
         const ok = await verifyEnrollment();
         tell(player, ok ? "SPI enrollment verified and heartbeat sent." : "SPI verification failed; check API logs.");
-      } else if (res.selection === 10) {
+      } else if (res.selection === 11) {
         tell(player, "Open My API -> Manage PCD -> Request Management to ask a Cloud owner for access.");
         await openMyApiMenu(player, {
           apiRequest, tell, isPlayerValid, kickPlayerById,
@@ -2946,11 +3105,13 @@ async function openStenDashboard(player) {
           onSharedPcdChanged: (val) => { sharedPcdEnabledCached = val !== false; },
           onResetServerConfig: () => {
             bridgeConfig = undefined; enrollmentVerified = false; enrollmentCheckAttempted = false; enrollmentAuthRejected = false; onboarding.clear();
+            experimentalFeaturesCached = { entityPortalSync: false };
+            entityTransferPolicyCached = { ...entityTransferPolicyCached, enabled: false };
             for (const key of Object.values(CONFIG_KEYS)) { try { world.setDynamicProperty(key, undefined); } catch {} }
             clearAllKnownPortals();
           }
         });
-      } else if (res.selection === 11) {
+      } else if (res.selection === 12) {
         await openMyApiMenu(player, {
           apiRequest, tell, isPlayerValid, kickPlayerById,
           onForceAutoIfSyncChanged: (val) => { forceAutoIfSyncCached = val !== false; },
@@ -4252,6 +4413,321 @@ if (world.afterEvents?.playerBreakBlock) {
   });
 }
 
+function loadEntityJournals() {
+  try {
+    const rawPending = world.getDynamicProperty(PENDING_COMMITS_KEY);
+    if (typeof rawPending === "string" && rawPending.length > 0) {
+      const parsed = JSON.parse(rawPending);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        entityPendingCommits.clear();
+        for (const [k, v] of Object.entries(parsed)) {
+          if (Array.isArray(v) && v.length > 0) entityPendingCommits.set(k, v);
+        }
+      }
+    }
+  } catch {}
+  try {
+    const rawSpawned = world.getDynamicProperty(SPAWNED_TRANSFERS_KEY);
+    if (typeof rawSpawned === "string" && rawSpawned.length > 0) {
+      const parsed = JSON.parse(rawSpawned);
+      entitySpawnedTransfers = pruneSpawnedTransferJournal(parsed, SPAWNED_TRANSFERS_MAX_IDS);
+    }
+  } catch {}
+}
+
+function savePendingCommits() {
+  try {
+    if (entityPendingCommits.size === 0) {
+      world.setDynamicProperty(PENDING_COMMITS_KEY, undefined);
+      return;
+    }
+    const obj = {};
+    for (const [k, v] of entityPendingCommits.entries()) obj[k] = v;
+    world.setDynamicProperty(PENDING_COMMITS_KEY, JSON.stringify(obj));
+  } catch {}
+}
+
+function hasSpawnedTransfer(transferId) {
+  return typeof transferId === "string" && entitySpawnedTransfers.includes(transferId);
+}
+
+function recordSpawnedTransfer(transferId) {
+  if (typeof transferId !== "string" || !transferId) return;
+  entitySpawnedTransfers = pruneSpawnedTransferJournal([...entitySpawnedTransfers, transferId], SPAWNED_TRANSFERS_MAX_IDS);
+  try {
+    world.setDynamicProperty(SPAWNED_TRANSFERS_KEY, JSON.stringify(entitySpawnedTransfers));
+  } catch {}
+}
+
+function entityDistanceSq(a, b) {
+  const dx = (a.x || 0) - (b.x || 0);
+  const dy = (a.y || 0) - (b.y || 0);
+  const dz = (a.z || 0) - (b.z || 0);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function collectAccompaniedEntities(player, portal) {
+  // Default-off fail-closed short-circuit (FB122926-0431)
+  if (!isEntityTransferFeatureEnabled(experimentalFeaturesCached, entityTransferPolicyCached)) return [];
+  const maxBatch = Math.min(ENTITY_MAX_BATCH_SIZE, Number(entityTransferPolicyCached.maxBatchSize) || ENTITY_MAX_BATCH_SIZE);
+  const picked = [];
+  const seen = new Set();
+  const tryAdd = (ent, role) => {
+    if (!ent || ent.isValid === false || picked.length >= maxBatch) return;
+    if (seen.has(ent.id)) return;
+    if (ent.typeId === "minecraft:player") return;
+    // Never yank sitting pets!
+    const isSitting = (() => { try { return !!ent.getComponent("minecraft:is_sitting"); } catch { return false; } })();
+    if (role === "pet" && isSitting) return;
+    seen.add(ent.id);
+    picked.push({ entity: ent, role });
+  };
+
+  // 1. Ridden mount
+  try {
+    const riding = player.getComponent("minecraft:riding")?.entityRidingOn;
+    if (riding) tryAdd(riding, "mount");
+  } catch {}
+
+  // 2. Nearby leashed mobs (<= 10 blocks) & non-sitting owned pets (<= 4 blocks or inside portal AABB)
+  try {
+    const dim = player.dimension;
+    const pl = player.location;
+    const candidates = dim.getEntities({ location: pl, maxDistance: 10.5 });
+    for (const ent of candidates) {
+      if (picked.length >= maxBatch) break;
+      if (!ent || ent.isValid === false || ent.id === player.id || seen.has(ent.id)) continue;
+      const distSq = entityDistanceSq(pl, ent.location);
+      let isLeashedToPlayer = false;
+      try {
+        const leash = ent.getComponent("minecraft:leashable");
+        if (leash && leash.isLeashed && leash.leashHolderEntityId === player.id && distSq <= 100) {
+          isLeashedToPlayer = true;
+        }
+      } catch {}
+      if (isLeashedToPlayer) {
+        tryAdd(ent, "leashed");
+        continue;
+      }
+      let isOwnedPet = false;
+      try {
+        const tameable = ent.getComponent("minecraft:tameable");
+        if (tameable && tameable.isTamed && tameable.tamedToPlayerId === player.id) {
+          isOwnedPet = true;
+        }
+      } catch {}
+      if (isOwnedPet && (distSq <= 16 || isPointInPortalAabb(ent.location, portal, 0.5))) {
+        tryAdd(ent, "pet");
+      }
+    }
+  } catch (scanErr) {
+    console.warn(`[FutureBridge Entities] Mode A scan error: ${scanErr}`);
+  }
+  return picked;
+}
+
+async function replayPendingEntityCommits() {
+  if (experimentalFeaturesCached.entityPortalSync !== true || !isEnrolled()) return;
+  for (const [opKey, transferIds] of Array.from(entityPendingCommits.entries())) {
+    if (!Array.isArray(transferIds) || !transferIds.length) {
+      entityPendingCommits.delete(opKey);
+      continue;
+    }
+    try {
+      const resp = await apiRequest('/v1/entities/commit', HttpRequestMethod.Post, {
+        sourceServerId: currentServerId(),
+        transferIds
+      });
+      if (resp.status >= 200 && resp.status < 300) {
+        entityPendingCommits.delete(opKey);
+        savePendingCommits();
+      }
+    } catch {}
+  }
+}
+
+async function stageAndCommitAccompaniedEntities(player, session, portal, targetServerId) {
+  // Default-off fail-closed short-circuit (FB122926-0431)
+  if (!isEntityTransferFeatureEnabled(experimentalFeaturesCached, entityTransferPolicyCached)) {
+    return { count: 0, skipped: true };
+  }
+  if (!session?.playerId || !targetServerId) return { count: 0, skipped: true };
+  const collected = collectAccompaniedEntities(player, portal);
+  if (!collected.length) return { count: 0, skipped: false };
+
+  const stagedItems = [];
+  const validEntities = [];
+  const opId = `modeA:${session.playerId.slice(0, 8)}:${Date.now()}`;
+  let hasHorseCaveat = false;
+  for (let i = 0; i < collected.length; i++) {
+    const { entity, role } = collected[i];
+    const isTamed = role === "pet" || (() => { try { return !!entity.getComponent("minecraft:tameable")?.isTamed; } catch { return false; } })();
+    const rawMeta = serializeEntityCompanion(entity, isTamed);
+    const ser = serializeEntityForTransfer(rawMeta, { policy: entityTransferPolicyCached });
+    if (!ser.ok) {
+      tellRaw(player, "fb.entity.type_blocked", [rawMeta.typeId]);
+      continue;
+    }
+    if (ser.caveats?.horseSpeedJumpCaveat) hasHorseCaveat = true;
+    stagedItems.push({ operationId: `${opId}:${i}`, entity: ser.entity });
+    validEntities.push(entity);
+  }
+  if (!stagedItems.length) return { count: 0, skipped: false };
+
+  // Phase 1: Stage with API before touching world entities
+  const stageResp = await apiRequest('/v1/entities/stage', HttpRequestMethod.Post, {
+    sourceServerId: currentServerId(),
+    targetServerId,
+    sourcePortalId: portal?.portalId || null,
+    transferMode: "accompanied",
+    ownerPlayerId: session.playerId,
+    operationId: opId,
+    entities: stagedItems
+  });
+  if (stageResp.status < 200 || stageResp.status >= 300) {
+    tellRaw(player, "fb.entity.stage_failed");
+    return { count: 0, error: "stage_failed" };
+  }
+  const stageBody = parseBody(stageResp, "Entity Stage");
+  const transferIds = Array.isArray(stageBody?.transfers)
+    ? stageBody.transfers.map(t => t.transferId).filter(Boolean)
+    : (Array.isArray(stageBody?.transferIds) ? stageBody.transferIds.filter(Boolean) : []);
+  if (!transferIds.length) {
+    tellRaw(player, "fb.entity.stage_failed");
+    return { count: 0, error: "stage_empty" };
+  }
+
+  // Record pending commit journal BEFORE removing entities so crashes can replay commit safely
+  entityPendingCommits.set(opId, transferIds);
+  savePendingCommits();
+
+  // Phase 2: Remove entities via entity.remove() (NEVER .kill())
+  const removed = [];
+  try {
+    for (const ent of validEntities) {
+      if (ent && ent.isValid !== false) {
+        ent.remove();
+        removed.push(ent);
+      }
+    }
+  } catch (rmErr) {
+    console.warn(`[FutureBridge Entities] Pre-commit remove error: ${rmErr}`);
+    if (removed.length === 0) {
+      entityPendingCommits.delete(opId);
+      savePendingCommits();
+      await apiRequest('/v1/entities/cancel', HttpRequestMethod.Post, {
+        sourceServerId: currentServerId(),
+        transferIds,
+        reason: "remove_failed_before_commit"
+      }).catch(() => {});
+      tellRaw(player, "fb.entity.stage_cancelled");
+      return { count: 0, error: "remove_failed" };
+    }
+  }
+
+  // Phase 3: Commit transfer
+  const commitResp = await apiRequest('/v1/entities/commit', HttpRequestMethod.Post, {
+    sourceServerId: currentServerId(),
+    transferIds
+  });
+  if (commitResp.status >= 200 && commitResp.status < 300) {
+    entityPendingCommits.delete(opId);
+    savePendingCommits();
+    tellRaw(player, "fb.entity.staged_ok", [String(removed.length)]);
+    if (hasHorseCaveat) tellRaw(player, "fb.entity.horse_caveat");
+    return { count: removed.length, transferIds };
+  }
+  tellRaw(player, "fb.entity.commit_pending");
+  return { count: removed.length, transferIds, pendingCommit: true };
+}
+
+async function pollAndSpawnIncomingEntities() {
+  // Strictly short-circuit when experimental feature or policy is OFF (zero API calls, zero tick overhead)
+  if (experimentalFeaturesCached.entityPortalSync !== true) return;
+  if (entityTransferPolicyCached.enabled !== true) return;
+  if (!isEnrolled() || entitySpawnPollInFlight) return;
+  if (world.getAllPlayers().length === 0) return;
+
+  entitySpawnPollInFlight = true;
+  try {
+    const resp = await apiRequest(`/v1/entities/pending?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
+    if (resp.status < 200 || resp.status >= 300) return;
+    const body = parseBody(resp, "Entities Pending");
+    const pending = Array.isArray(body?.transfers) ? body.transfers : [];
+    for (const item of pending) {
+      const tid = item?.transferId;
+      if (!tid) continue;
+      if (hasSpawnedTransfer(tid)) {
+        await apiRequest('/v1/entities/complete', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid,
+          deduplicated: true
+        }).catch(() => {});
+        continue;
+      }
+      const claimResp = await apiRequest('/v1/entities/claim', HttpRequestMethod.Post, {
+        targetServerId: currentServerId(),
+        transferId: tid
+      });
+      if (claimResp.status < 200 || claimResp.status >= 300) continue;
+      const claimBody = parseBody(claimResp, "Entity Claim");
+      const payload = claimBody?.transfer?.payload || claimBody?.payload || item?.payload;
+      if (!payload?.typeId) {
+        await apiRequest('/v1/entities/quarantine', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid,
+          reason: "invalid_payload"
+        }).catch(() => {});
+        continue;
+      }
+      const owner = world.getAllPlayers().find(p => onboarding.get(p.id)?.playerId === item.ownerPlayerId) || world.getAllPlayers()[0];
+      if (!owner) {
+        await apiRequest('/v1/entities/release', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid
+        }).catch(() => {});
+        continue;
+      }
+      const dim = owner.dimension;
+      const portal = cachedPortals.find(p => p.active && p.dimensionId === dim.id);
+      const exitPos = portal
+        ? findSafeEntityExit(dim, portal, { typeId: payload.typeId })
+        : { x: owner.location.x + 1, y: owner.location.y, z: owner.location.z + 1, safe: true };
+      if (!exitPos.safe) {
+        await apiRequest('/v1/entities/quarantine', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid,
+          reason: "no_safe_exit"
+        }).catch(() => {});
+        tellRaw(owner, "fb.entity.quarantined", [payload.typeId]);
+        continue;
+      }
+      try {
+        applyEntityCompanion(owner, dim, { x: exitPos.x - 1, y: exitPos.y, z: exitPos.z - 1 }, payload, 0);
+        recordSpawnedTransfer(tid);
+        await apiRequest('/v1/entities/complete', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid
+        }).catch(() => {});
+        tellRaw(owner, "fb.entity.spawned_ok", [payload.typeId]);
+        if (isHorseMountType(payload.typeId)) tellRaw(owner, "fb.entity.horse_caveat");
+      } catch (spawnErr) {
+        console.warn(`[FutureBridge Entities] Spawn failed (${tid}): ${spawnErr}`);
+        await apiRequest('/v1/entities/quarantine', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid,
+          reason: "spawn_error"
+        }).catch(() => {});
+        tellRaw(owner, "fb.entity.quarantined", [payload.typeId]);
+      }
+    }
+  } catch (err) {
+    console.warn(`[FutureBridge Entities] Pending poll error: ${err}`);
+  } finally {
+    entitySpawnPollInFlight = false;
+  }
+}
+
 function findPortalAt(dimId, loc) {
   return cachedPortals.find(p => {
     if (!p.active || p.dimensionId !== dimId) return false;
@@ -4294,10 +4770,12 @@ system.runInterval(() => {
         try { player.removeEffect?.("minecraft:nausea"); } catch {}
       }
       portalMustExit.delete(player.id);
+      try { if (player.getDynamicProperty(PORTAL_MUST_EXIT_KEY) === true) player.setDynamicProperty(PORTAL_MUST_EXIT_KEY, false); } catch {}
       continue;
     }
     // Never bounce a player immediately upon arrival or until they exit the portal once.
-    if (portalMustExit.has(player.id) || now < (portalArrivalGrace.get(player.id) || 0)) continue;
+    const persistedMustExit = (() => { try { return player.getDynamicProperty(PORTAL_MUST_EXIT_KEY) === true; } catch { return false; } })();
+    if (portalMustExit.has(player.id) || persistedMustExit || now < (portalArrivalGrace.get(player.id) || 0)) continue;
     if (now < (portalCooldowns.get(player.id) || 0)) continue;
 
     const matched = findPortalAt(player.dimension.id, player.location);
@@ -4391,7 +4869,16 @@ system.runInterval(() => {
           tellRaw(player, "fb.ui.visitor_mode");
           return;
         }
-        // Open Beta policy: players only — entities/companions stay safely on the origin server.
+        // Mode A accompanied entity portal transfer (strictly gated by experimentalFeatures.entityPortalSync + policy.enabled)
+        if (isEntityTransferFeatureEnabled(experimentalFeaturesCached, entityTransferPolicyCached) && session?.consented && session?.playerId) {
+          try {
+            await stageAndCommitAccompaniedEntities(player, session, matched, target.serverId);
+          } catch (entErr) {
+            console.warn(`[FutureBridge Entities] Mode A transfer error: ${entErr}`);
+          }
+        }
+        portalMustExit.add(player.id);
+        try { player.setDynamicProperty(PORTAL_MUST_EXIT_KEY, true); } catch {}
         unmountPlayerSafely(player);
         broadcastRaw("fb.portal.teleported_to", [player.nameTag || player.name, target.serverName || target.serverId]);
         transferPlayer(player, { hostname: target.transferHost, port: Number(target.transferPort) });
@@ -4862,6 +5349,7 @@ system.beforeEvents.startup.subscribe(event => {
 system.runTimeout(() => {
   bridgeConfig = loadBridgeConfig();
   loadKnownPortals();
+  loadEntityJournals();
   if (!bridgeConfig) clearAllKnownPortals({ clearCache: true });
   console.warn(`[FutureBridge SPI] Startup config loaded: ${bridgeConfig ? `serverId=${bridgeConfig.serverId}` : "unconfigured"}.`);
 }, 1);
@@ -4885,6 +5373,12 @@ system.runInterval(() => {
   if (isBridgeUnconfiguredOrRevoked() || isEnrolled()) void syncPortalStates();
 }, 1200);
 system.runInterval(() => { if (bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken) { void verifyEnrollment(); } }, 100);
+// Experimental Mode A incoming entity spawn polling — strictly short-circuited when feature flag is OFF (FB122926-0431).
+system.runInterval(() => {
+  if (experimentalFeaturesCached.entityPortalSync !== true) return;
+  if (entityTransferPolicyCached.enabled !== true) return;
+  void pollAndSpawnIncomingEntities();
+}, 100);
 // Single batched presence heartbeat per server (replaces per-player presence + summary polling!).
 system.runInterval(() => {
   if (!isEnrolled()) return;
