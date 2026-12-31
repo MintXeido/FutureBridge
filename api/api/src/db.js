@@ -14,6 +14,7 @@ const PEN_TABLES = new Set([
   'fb_pcds',
   'fb_pcd_members',
   'fb_pcd_chest',
+  'fb_pcd_custom_entries',
   'fb_pcd_ops',
   'fb_pcd_cooldowns',
   'fb_pcd_mgmt_requests',
