@@ -47,7 +47,7 @@ Status legend:
 | **Location** | Personal `spawnPoint` (bed/anchor) | Yes | Yes | No | No | **Server-specific** | Different terrain | Stored in `player_server_state` only |
 | **Location** | `gameMode`, `isRiding` / mount | Yes (`getGameMode`, `riding`) | Partial | Yes | No | **Server-specific** | Entity IDs invalid across worlds | Metadata only; do not teleport mounts across servers |
 | **Recipes** | Unlocked vanilla / custom recipes | **No** | **No** | Yes | Yes | Server/Global | Pack mismatch | Unsupported directly; requires custom tracker + BP integration |
-| **Pets** | Tamed animal ownership / stats / inventory | Partial (when loaded) | Partial | Yes | Yes | Server-specific | Duplicate cloning risk | Metadata registry only; never blindly clone entities |
+| **Pets** | Tamed animal ownership / stats / inventory | Partial (when loaded) | Partial | Yes | Yes | Server-specific (optional Mode A) | Duplicate cloning risk; horse speed/jump read-only | Registry (`fb_pcd_ownership`, `fb_entity_transfers`) + experimental **Mode A Entity Portal Sync** (default OFF; see [`ENTITY_PORTAL_SYNC.md`](ENTITY_PORTAL_SYNC.md)) |
 | **Death / Recovery** | Death state / location / gravestone ID | Partial (`entityDie`) | Event-driven | Yes | Yes | Server-specific | Duplicating pre-death drops | Event hook required before restoring pre-death snapshots |
 | **Timers** | Cooldowns, ranks, buffs, passes | API | API | Yes | No | Global / Server | Clock skew / reset bugs | Always store authoritative Unix epoch expiration (`expiresAtMs`) |
 
@@ -99,6 +99,6 @@ Status legend:
 | **Potion Effect Contents (item metadata)** | `minecraft:potion` properties vary/are incomplete in stable Script API | Maintain an allowlist / `typeId` + aux mapping when exposed; defer cleanly if unreadable |
 | **Freeze Progress** | Not exposed on stable `Player` | Track custom temperature/freeze state if needed by gameplay |
 | **Unlocked Recipes / Recipe Book** | No Script API getter/setter | Track custom progression unlocks in a server/global API table |
-| **Cross-world Entities / Pets** | Entities are world-local; cloning risks duplication | Record ownership & metadata registry; let destination server spawn on explicit claim |
+| **Cross-world Entities / Pets** | Entities are world-local; cloning risks duplication; horse speed/jump attrs are read-only in Script API | Experimental **Mode A Entity Portal Sync** (default OFF under `entityPortalSync`): two-phase transfer with `fb_pcd_ownership` / `fb_entity_transfers` & **`/pen`** → **My Companions** recovery (see [`ENTITY_PORTAL_SYNC.md`](ENTITY_PORTAL_SYNC.md)) |
 | **Direct Cross-World Teleport** | Coordinates differ across linked servers (e.g., Server A and Server B) | Keep `player_server_state` strictly per server; route arrivals to safe arrival points |
 | **Direct `/v1/privacy/export/:token` HTTPS** | Local dev uses HTTP `localhost:3000` | Terminate TLS in reverse proxy before public/Exaroton deployment |
