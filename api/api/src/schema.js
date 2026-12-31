@@ -104,6 +104,33 @@ const schema = [
   CONSTRAINT fk_chest_player FOREIGN KEY(player_id) REFERENCES fb_ppi(player_id),
   CONSTRAINT fk_chest_pcd FOREIGN KEY(pcd_id) REFERENCES fb_pcds(pcd_id)
 ) ENGINE=InnoDB`,
+`CREATE TABLE IF NOT EXISTS fb_pcd_custom_entries (
+  entry_id CHAR(36) PRIMARY KEY,
+  pcd_id CHAR(36) NOT NULL,
+  player_id CHAR(36) NULL,
+  namespace VARCHAR(64) NOT NULL,
+  entry_key VARCHAR(64) NOT NULL,
+  schema_version INT UNSIGNED NOT NULL DEFAULT 1,
+  delivery_mode ENUM('persistent','consume_once') NOT NULL DEFAULT 'persistent',
+  payload_json JSON NOT NULL,
+  payload_bytes INT UNSIGNED NOT NULL,
+  payload_sha256 CHAR(64) NOT NULL,
+  source_server VARCHAR(80) NOT NULL DEFAULT 'unknown',
+  sync_origin ENUM('manual','fsync','script') NOT NULL DEFAULT 'script',
+  claim_token CHAR(36) NULL,
+  claim_owner VARCHAR(100) NULL,
+  claim_expires_ms BIGINT NULL,
+  frozen TINYINT(1) NOT NULL DEFAULT 0,
+  revision BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_custom_pcd_ns_key (pcd_id, namespace, entry_key),
+  KEY idx_custom_player (player_id),
+  KEY idx_custom_pcd_ns (pcd_id, namespace),
+  KEY idx_custom_claim (pcd_id, claim_expires_ms),
+  CONSTRAINT fk_custom_pcd FOREIGN KEY (pcd_id) REFERENCES fb_pcds(pcd_id),
+  CONSTRAINT fk_custom_player FOREIGN KEY (player_id) REFERENCES fb_ppi(player_id)
+) ENGINE=InnoDB`,
 `CREATE TABLE IF NOT EXISTS fb_pcd_ops (
   player_id CHAR(36) NOT NULL, operation_id VARCHAR(120) NOT NULL, result JSON NOT NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), PRIMARY KEY(player_id, operation_id),
@@ -686,6 +713,9 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
     );
   }
   await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('v0917-pcd-ownership-and-entity-transfers-v1')");
+
+  // FB122426-1131 (#7 Stage 1): Additive, idempotent schema migration marker for fb_pcd_custom_entries.
+  await pool.execute("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('custom-pcd-entries-v1')");
 
   // Extend fb_api_admin with profile/preference metadata columns & scrypt-sized api_key_hash.
   const [admCols097] = await pool.query('SHOW COLUMNS FROM fb_api_admin');

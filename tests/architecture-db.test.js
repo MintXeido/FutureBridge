@@ -13,7 +13,7 @@ const {
 
 test('every schema table maps strictly to either PEN or STEN with zero overlap or cross-DB FKs', () => {
   assert.equal(PEN_SCHEMA.length + STEN_SCHEMA.length, schema.length);
-  assert.equal(PEN_SCHEMA.length, 20);
+  assert.equal(PEN_SCHEMA.length, 21);
   assert.equal(STEN_SCHEMA.length, 13);
 
   for (const stmt of schema) {
@@ -39,6 +39,7 @@ test('detectTargetEnv routes confirmed PEN and STEN tables accurately', () => {
   assert.equal(detectTargetEnv('SELECT * FROM fb_ppi WHERE player_id=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_pcds LIMIT 1'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_pcd_chest WHERE pcd_id=?'), 'pen');
+  assert.equal(detectTargetEnv('SELECT * FROM fb_pcd_custom_entries WHERE pcd_id=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_pcd_ownership WHERE owner_player_id=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_ppi_blocks WHERE server_id=?'), 'pen');
   assert.equal(detectTargetEnv('SELECT * FROM fb_entity_transfers WHERE status=?'), 'pen');
@@ -605,4 +606,207 @@ test('initDb upgrades legacy 8-column fb_entity_transfers once and is idempotent
   const etBackfillRun2 = executedSql.filter(s => s.startsWith('UPDATE fb_entity_transfers'));
   assert.equal(etAltersRun2.length, 0);
   assert.equal(etBackfillRun2.length, 0);
+});
+
+test('FB122426-1131 (DB-01/02/03): fb_pcd_custom_entries DDL sits after fb_pcd_chest in PEN_SCHEMA with inherited collation, exact indexes/FKs, and zero raw PII columns', () => {
+  const chestIdx = schema.findIndex(s => /CREATE TABLE IF NOT EXISTS\s+fb_pcd_chest\b/i.test(s));
+  const customIdx = schema.findIndex(s => /CREATE TABLE IF NOT EXISTS\s+fb_pcd_custom_entries\b/i.test(s));
+  assert.ok(chestIdx >= 0, 'fb_pcd_chest must be in schema[]');
+  assert.equal(customIdx, chestIdx + 1, 'fb_pcd_custom_entries must sit right after fb_pcd_chest in schema[]');
+
+  const customStmt = PEN_SCHEMA.find(s => /CREATE TABLE IF NOT EXISTS\s+fb_pcd_custom_entries\b/i.test(s));
+  assert.ok(customStmt, 'fb_pcd_custom_entries must be in PEN_SCHEMA');
+  assert.equal(STEN_SCHEMA.some(s => /CREATE TABLE IF NOT EXISTS\s+fb_pcd_custom_entries\b/i.test(s)), false, 'fb_pcd_custom_entries must not be in STEN_SCHEMA');
+  assert.equal(PEN_TABLES.has('fb_pcd_custom_entries'), true);
+  assert.equal(STEN_TABLES.has('fb_pcd_custom_entries'), false);
+
+  // Required columns & types
+  assert.match(customStmt, /entry_id\s+CHAR\(36\)\s+PRIMARY KEY/i);
+  assert.match(customStmt, /pcd_id\s+CHAR\(36\)\s+NOT NULL/i);
+  assert.match(customStmt, /player_id\s+CHAR\(36\)\s+NULL/i);
+  assert.match(customStmt, /namespace\s+VARCHAR\(64\)\s+NOT NULL/i);
+  assert.match(customStmt, /entry_key\s+VARCHAR\(64\)\s+NOT NULL/i);
+  assert.match(customStmt, /schema_version\s+INT UNSIGNED\s+NOT NULL\s+DEFAULT\s+1/i);
+  assert.match(customStmt, /delivery_mode\s+ENUM\('persistent','consume_once'\)\s+NOT NULL\s+DEFAULT\s+'persistent'/i);
+  assert.match(customStmt, /payload_json\s+JSON\s+NOT NULL/i);
+  assert.match(customStmt, /payload_bytes\s+INT UNSIGNED\s+NOT NULL/i);
+  assert.match(customStmt, /payload_sha256\s+CHAR\(64\)\s+NOT NULL/i);
+  assert.match(customStmt, /source_server\s+VARCHAR\(80\)\s+NOT NULL\s+DEFAULT\s+'unknown'/i);
+  assert.match(customStmt, /sync_origin\s+ENUM\('manual','fsync','script'\)\s+NOT NULL\s+DEFAULT\s+'script'/i);
+  assert.match(customStmt, /claim_token\s+CHAR\(36\)\s+NULL/i);
+  assert.match(customStmt, /claim_owner\s+VARCHAR\(100\)\s+NULL/i);
+  assert.match(customStmt, /claim_expires_ms\s+BIGINT\s+NULL/i);
+  assert.match(customStmt, /frozen\s+TINYINT\(1\)\s+NOT NULL\s+DEFAULT\s+0/i);
+  assert.match(customStmt, /revision\s+BIGINT UNSIGNED\s+NOT NULL\s+DEFAULT\s+1/i);
+
+  // Collation inheritance: omit table-level COLLATE so FK columns match Communal & Individual DB collations
+  assert.doesNotMatch(customStmt, /\bCOLLATE\b/i, 'fb_pcd_custom_entries must omit table-level COLLATE to avoid errno 150 across DB modes');
+
+  // Required indexes & PEN-only foreign keys
+  assert.match(customStmt, /UNIQUE KEY\s+uq_custom_pcd_ns_key\s*\(pcd_id,\s*namespace,\s*entry_key\)/i);
+  assert.match(customStmt, /KEY\s+idx_custom_player\s*\(player_id\)/i);
+  assert.match(customStmt, /KEY\s+idx_custom_pcd_ns\s*\(pcd_id,\s*namespace\)/i);
+  assert.match(customStmt, /KEY\s+idx_custom_claim\s*\(pcd_id,\s*claim_expires_ms\)/i);
+  assert.match(customStmt, /CONSTRAINT\s+fk_custom_pcd\s+FOREIGN KEY\s*\(pcd_id\)\s+REFERENCES\s+fb_pcds\(pcd_id\)/i);
+  assert.match(customStmt, /CONSTRAINT\s+fk_custom_player\s+FOREIGN KEY\s*\(player_id\)\s+REFERENCES\s+fb_ppi\(player_id\)/i);
+
+  const fkRefs = [...customStmt.matchAll(/REFERENCES\s+([a-z_]+)/gi)].map(m => m[1].toLowerCase());
+  assert.deepEqual(fkRefs, ['fb_pcds', 'fb_ppi']);
+  for (const ref of fkRefs) {
+    assert.equal(PEN_TABLES.has(ref), true, `FK target ${ref} must belong to PEN_TABLES`);
+  }
+
+  // Zero raw PII columns
+  assert.doesNotMatch(customStmt, /\b(?:xuid|username|gamertag|display_name)\b/i, 'fb_pcd_custom_entries must never have raw identity/PII columns');
+});
+
+test('FB122426-1131 (DB-04): detectTargetEnv routes fb_pcd_custom_entries DDL/DML to PEN and migration marker strictly to STEN', () => {
+  const customCreate = PEN_SCHEMA.find(s => /CREATE TABLE IF NOT EXISTS\s+fb_pcd_custom_entries\b/i.test(s));
+  assert.equal(detectTargetEnv(customCreate), 'pen');
+  assert.equal(detectTargetEnv('SELECT * FROM fb_pcd_custom_entries WHERE pcd_id=?'), 'pen');
+  assert.equal(detectTargetEnv('INSERT INTO fb_pcd_custom_entries(entry_id, pcd_id) VALUES (?, ?)'), 'pen');
+  assert.equal(detectTargetEnv('UPDATE fb_pcd_custom_entries SET revision=revision+1 WHERE entry_id=?'), 'pen');
+  assert.equal(detectTargetEnv('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=?'), 'pen');
+  assert.equal(detectTargetEnv('SHOW COLUMNS FROM fb_pcd_custom_entries'), 'pen');
+  assert.equal(detectTargetEnv('SHOW INDEX FROM fb_pcd_custom_entries'), 'pen');
+  assert.equal(detectTargetEnv("INSERT IGNORE INTO fb_migrations(migration_key) VALUES ('custom-pcd-entries-v1')"), 'sten');
+});
+
+test('FB122426-1131 (DB-06): initDb creates fb_pcd_custom_entries on PEN and records custom-pcd-entries-v1 on STEN idempotently', async () => {
+  const state = {
+    tables: new Set(),
+    migrations: new Set()
+  };
+  let routedQueries = [];
+
+  const mockPool = {
+    isIndividual: true,
+    penPool: {
+      async query(sql) {
+        const s = String(sql).trim();
+        routedQueries.push({ target: 'pen', sql: s });
+        if (s === 'SHOW TABLES') return [[]];
+        if (s.startsWith('SELECT COUNT(*) AS c FROM fb_sten_servers')) return [[{ c: 1 }]];
+        return [[]];
+      },
+      async execute(sql) {
+        const s = String(sql).trim();
+        routedQueries.push({ target: 'pen', sql: s });
+        if (s.startsWith('SELECT document_key')) return [[{ document_key: 'mandatory-core', body: '' }]];
+        return [[]];
+      }
+    },
+    stenPool: {
+      async query(sql) {
+        const s = String(sql).trim();
+        routedQueries.push({ target: 'sten', sql: s });
+        if (s === 'SHOW TABLES') return [[]];
+        return [[]];
+      },
+      async execute(sql) {
+        const s = String(sql).trim();
+        routedQueries.push({ target: 'sten', sql: s });
+        const migMatch = /INSERT IGNORE INTO fb_migrations\(migration_key\) VALUES \('([^']+)'\)/.exec(s);
+        if (migMatch) state.migrations.add(migMatch[1]);
+        return [[]];
+      }
+    },
+    async query(sql) {
+      const s = String(sql).trim();
+      const target = detectTargetEnv(s);
+      routedQueries.push({ target, sql: s });
+      if (/^CREATE TABLE IF NOT EXISTS\s+fb_pcd_custom_entries\b/i.test(s)) {
+        state.tables.add('fb_pcd_custom_entries');
+      }
+      if (s === 'SHOW COLUMNS FROM fb_ppi') return [[
+        { Field: 'player_id' }, { Field: 'display_name' }, { Field: 'fb_username' },
+        { Field: 'auto_if_sync' }, { Field: 'cross_messaging' }, { Field: 'sync_messages' },
+        { Field: 'allow_op_management' }, { Field: 'frozen' }
+      ]];
+      if (s === 'SHOW INDEX FROM fb_ppi') return [[{ Key_name: 'uq_fb_username' }]];
+      if (s === 'SHOW COLUMNS FROM fb_presence') return [[{ Field: 'last_server_id' }, { Field: 'last_position_json' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcds') return [[{ Field: 'player_id', Null: 'YES' }, { Field: 'allow_op_management' }, { Field: 'frozen' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcd_chest') return [[{ Field: 'player_id', Null: 'YES' }, { Field: 'frozen' }, { Field: 'sync_origin' }]];
+      if (s === 'SHOW COLUMNS FROM fb_pcd_members') return [[{ Field: 'join_mode', Type: "enum('dormant','merge')" }, { Field: 'prev_sharing_enabled' }]];
+      if (s === 'SHOW COLUMNS FROM fb_sten_servers') return [[
+        { Field: 'status', Type: "enum('registered','pending_approval','online','starting','stopping','offline','suspended')" },
+        { Field: 'server_provider' }, { Field: 'mc_version' }, { Field: 'approval_token_hash' },
+        { Field: 'auth_token_hash' }, { Field: 'transfer_host' }, { Field: 'transfer_port' }, { Field: 'is_home_server' }
+      ]];
+      if (s === 'SHOW COLUMNS FROM fb_export_tokens') return [[{ Field: 'token_enc' }]];
+      if (s === 'SHOW COLUMNS FROM fb_portals') return [[{ Field: 'axis' }, { Field: 'width' }, { Field: 'height' }]];
+      if (s === 'SHOW COLUMNS FROM fb_portal_arrivals') return [[{ Field: 'axis' }, { Field: 'width' }, { Field: 'height' }, { Field: 'is_home_respawn' }, { Field: 'arrival_mode' }, { Field: 'target_player_name' }]];
+      if (s === 'SHOW COLUMNS FROM fb_super_ender_chest') return [[{ Field: 'lock_server_id' }, { Field: 'lock_token' }, { Field: 'lock_expires_ms' }]];
+      if (s === 'SHOW COLUMNS FROM fb_api_admin') return [[
+        { Field: 'api_key_hash', Type: 'varchar(255)' }, { Field: 'display_name' }, { Field: 'email' },
+        { Field: 'role' }, { Field: 'prefs_json' }, { Field: 'last_login_at' }, { Field: 'last_login_ip' }
+      ]];
+      if (s === 'SHOW COLUMNS FROM fb_identities') return [[{ Field: 'provider' }, { Field: 'subject' }, { Field: 'player_id' }, { Field: 'xuid_owner_player_id' }]];
+      if (s === 'SHOW INDEX FROM fb_identities') return [[{ Key_name: 'PRIMARY' }, { Key_name: 'idx_identity_player_provider' }, { Key_name: 'uq_identity_one_xuid_per_player' }]];
+      if (s === 'SHOW COLUMNS FROM fb_onboarding') return [[{ Field: 'session_id' }, { Field: 'username_hash' }, { Field: 'xuid_hash' }]];
+      if (s === 'SHOW INDEX FROM fb_onboarding') return [[{ Key_name: 'PRIMARY' }, { Key_name: 'idx_onboarding_xuid' }]];
+      if (s === 'SHOW COLUMNS FROM fb_entity_transfers') return [[
+        { Field: 'transfer_id' }, { Field: 'operation_id' }, { Field: 'ownership_id' }, { Field: 'entity_uid' },
+        { Field: 'owner_player_id', Null: 'YES' }, { Field: 'pcd_id' }, { Field: 'source_server_id' },
+        { Field: 'target_server_id' }, { Field: 'source_portal_id' }, { Field: 'target_portal_id' },
+        { Field: 'transfer_mode' }, { Field: 'schema_version' }, { Field: 'entity_type_id' },
+        { Field: 'entity_json' }, { Field: 'payload_bytes' }, { Field: 'payload_sha256' },
+        { Field: 'status', Type: "enum('staging','pending','claimed','spawned','quarantined','rollback_claimed','rolled_back','cancelled','expired')" },
+        { Field: 'claim_token' }, { Field: 'claim_expires_ms' }, { Field: 'claimed_by_server_id' },
+        { Field: 'retry_count' }, { Field: 'quarantine_reason' }, { Field: 'expires_at_ms' },
+        { Field: 'created_at' }, { Field: 'updated_at' }, { Field: 'completed_at' }
+      ]];
+      if (s === 'SHOW INDEX FROM fb_entity_transfers') return [[
+        { Key_name: 'PRIMARY' }, { Key_name: 'uq_entity_op' }, { Key_name: 'idx_entity_target' },
+        { Key_name: 'idx_entity_target_poll' }, { Key_name: 'idx_entity_portal_poll' },
+        { Key_name: 'idx_entity_owner_status' }, { Key_name: 'idx_entity_pcd_status' },
+        { Key_name: 'idx_entity_source_rollback' }, { Key_name: 'idx_entity_ownership' },
+        { Key_name: 'idx_entity_claim_exp' }, { Key_name: 'idx_entity_exp' }
+      ]];
+      if (s.includes('information_schema.TABLE_CONSTRAINTS')) return [[{ CONSTRAINT_NAME: 'fk_transfer_ownership' }]];
+      if (s.startsWith('SELECT COUNT(*) AS c FROM fb_sten_servers')) return [[{ c: 1 }]];
+      return [[]];
+    },
+    async execute(sql) {
+      const s = String(sql).trim();
+      const target = detectTargetEnv(s);
+      routedQueries.push({ target, sql: s });
+      const migMatch = /INSERT IGNORE INTO fb_migrations\(migration_key\) VALUES \('([^']+)'\)/.exec(s);
+      if (migMatch) state.migrations.add(migMatch[1]);
+      if (s.includes("WHERE migration_key='ppi-op-mgmt-default-on-v1'")) return [[{ 1: 1 }]];
+      if (s.startsWith('SELECT document_key')) return [[{ document_key: 'mandatory-core', body: '' }]];
+      return [[]];
+    }
+  };
+
+  const deps = {
+    pool: mockPool,
+    config: { allowList: false },
+    ensureAssignedFbUsername: async () => {},
+    refreshOfflineServers: async () => {},
+    runTempDataCleanup: async () => {},
+    runDeletionSweeper: async () => {}
+  };
+
+  // Run 1: Creates fb_pcd_custom_entries on PEN and records custom-pcd-entries-v1 on STEN.
+  await initDb(deps);
+  assert.equal(state.tables.has('fb_pcd_custom_entries'), true);
+  assert.equal(state.migrations.has('custom-pcd-entries-v1'), true);
+  assert.equal(
+    routedQueries.some(q => q.target === 'pen' && /^CREATE TABLE IF NOT EXISTS\s+fb_pcd_custom_entries\b/i.test(q.sql)),
+    true,
+    'CREATE TABLE fb_pcd_custom_entries must route to PEN'
+  );
+  assert.equal(
+    routedQueries.some(q => q.target === 'sten' && q.sql.includes("'custom-pcd-entries-v1'")),
+    true,
+    'custom-pcd-entries-v1 migration marker must route to STEN'
+  );
+
+  // Run 2: Already-migrated DB — zero ALTER TABLE statements on fb_pcd_custom_entries.
+  routedQueries = [];
+  await initDb(deps);
+  const customAlters = routedQueries.filter(q => /^ALTER TABLE\s+fb_pcd_custom_entries\b/i.test(q.sql));
+  assert.equal(customAlters.length, 0);
+  assert.equal(state.migrations.has('custom-pcd-entries-v1'), true);
 });
