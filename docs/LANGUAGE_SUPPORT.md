@@ -2,6 +2,10 @@
 
 FutureBridge add-on packs (`FutureBridge-RP-1.121926.48`, introduced in `1.121926.34`) include **all 29 official Minecraft Bedrock Edition locales** extracted directly from Mojang's `bedrock-samples-v1/resource_pack/texts/languages.json`.
 
+In [PR #50](https://github.com/MintXeido/FutureBridge/pull/50) (`FB122526-1226` / `FB122926-0431`), **29 new localization keys** were added across all 29 locale `.lang` files covering:
+- **Mode A Entity Portal Sync (`fb.entity.*`):** `/pen` → **My Companions** self-rollback UI, transfer status/quarantine notices, batch limit, sitting-pet skip, blocked-type notice, and horse/mount speed & jump caveat.
+- **Experimental Features (`fb.sten.exp_*`):** `/sten` → **Experimental Features (WIP)** menu, default-OFF warning, and `entityPortalSync` toggle feedback.
+
 > The optional PHP Web Dashboard remains **English-only** for beta.
 
 ## Included Native Minecraft Bedrock Locales (`29`)

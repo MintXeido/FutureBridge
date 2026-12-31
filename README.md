@@ -100,7 +100,7 @@ FutureBridge supports two database layouts chosen during **API `/setup`** (locke
 <details>
 <summary><strong>View PEN (19 tables) &amp; STEN (13 tables) Breakdown + Direct Database Access</strong></summary>
 
-- **PEN (`futurebridge_pen`, 19 tables):** `fb_ppi`, `fb_identities`, `fb_pcds`, `fb_pcd_members`, `fb_pcd_chest`, `fb_pcd_ops`, `fb_pcd_cooldowns`, `fb_pcd_mgmt_requests`, `fb_presence`, `fb_consent_docs`, `fb_consents`, `fb_onboarding`, `fb_deletion_requests`, `fb_export_tokens`, `fb_state_snapshots`, `fb_server_state`, `fb_ppi_blocks`, `fb_super_ender_chest`, `fb_entity_transfers`.
+- **PEN (`futurebridge_pen`):** `fb_ppi`, `fb_identities`, `fb_pcds`, `fb_pcd_members`, `fb_pcd_chest`, `fb_pcd_ops`, `fb_pcd_cooldowns`, `fb_pcd_mgmt_requests`, `fb_pcd_ownership`, `fb_presence`, `fb_consent_docs`, `fb_consents`, `fb_onboarding`, `fb_deletion_requests`, `fb_export_tokens`, `fb_state_snapshots`, `fb_server_state`, `fb_ppi_blocks`, `fb_super_ender_chest`, `fb_entity_transfers`.
 - **STEN (`futurebridge_sten`, 13 tables):** `fb_sten_servers`, `fb_spi_requests`, `fb_portals`, `fb_portal_arrivals`, `fb_api_admin`, `fb_api_sessions`, `fb_operator_requests`, `fb_audit_log`, `fb_settings`, `fb_freeze_state`, `fb_rate_limits`, `fb_migrations`.
 
 **Database Access (DBeaver & Optional `/db` Console):**
@@ -151,6 +151,7 @@ All commands live under the `futurebridge:` namespace, with short aliases **`/pe
 - **Join Cloud (Join PCD):** Prompts for host username, PCD name, and 4-digit PIN, then previews the target via `POST /v1/pcd/join/preview` and displays a **Confirm Join Shared PCD** dialog explaining Pool PCD rules (plus a warning if the player is already in another shared PCD that they will leave first). Offers two options:
   1. **Join & Keep Own PCD Dormant** — freezes own PCD and disables sharing until leaving (restored on leave; merging remains available later in **My Cloud** via `POST /v1/pcd/merge-own`).
   2. **Join & Merge Own PCD** — extra warning confirmation that merged entries permanently join the shared pool and cannot be separated on leave.
+- **My Companions (Mode A Entity Recovery):** Recover pending or quarantined companions via **`/pen`** → **My Companions** *(reachable even when Experimental Entity Portal Sync is OFF)*. See [`docs/ENTITY_PORTAL_SYNC.md`](docs/ENTITY_PORTAL_SYNC.md).
 - **Recover:** Accepts `Recovery Code`, `FB Username`, and `PCD Name` (no PIN required). Restores ownership to the recoverer, kicks any previous owner, clears the old PIN, and prompts to set a new 4-digit PIN.
 - **Display NameTag:** Players appear as their PCD host's FutureBridge username (`displayHostUsername`), or their Minecraft username if not in/owning a configured PCD.
 
@@ -161,6 +162,7 @@ All commands live under the `futurebridge:` namespace, with short aliases **`/pe
 
 - **SPI Summary:** Lists enrolled servers (`online`/`offline` via 90s heartbeat timeout), transfer host/port setup, enrollment verification/heartbeat, and **My API**.
 - **My API (`fb_api_admin`):** On first access, displays a **First-Time Register** form with a server-generated editable password and privately sends the permanent Username, API Key (`fbk_...`), and Password in chat. Subsequent logins accept API Username or API Key + Password. Includes:
+  - **Experimental Features (WIP):** Toggle work-in-progress flags such as **`entityPortalSync`** (`FB122926-0431` / `#39`, fail-closed **OFF** by default). Also controllable in the Web Dashboard at `?tab=spi#experimental-features`.
   - **Force Auto IF-Sync** (default **Enabled**): Blocks manual `/futurebridge:store` and `/futurebridge:restore` for non-operators (operators keep access) and forces Auto IF-Sync ON across enrolled servers.
   - **Manage DB:** Reset (`Factory Reset DB`, wipe `PDS`/`PCD`/`PPI`/`SPI` — re-verifies API password every call), Refactor IDs (`PDS`/`PCD`/`PPI`/`SPI`), and Global Freeze toggles (`PDS`/`PCD`/`PPI`/`SPI`; blocks reset/refactor when frozen).
   - **Manage PPI / Manage PCD:** Requires opt-in `allow_op_management = 1` on the target record plus identifying verification. Supports deletion, ID refactor, freeze/unfreeze (whole PPI/PCD or single entry), entry removal, blocklist, and memberlist (hidden when sharing is disabled, including ownership transfer and member management).
@@ -176,6 +178,7 @@ All commands live under the `futurebridge:` namespace, with short aliases **`/pe
 - **Deterministic Ignition & Sync:** Once a target server is selected, the portal waits in `pending_pair` state until the partner server builds a reciprocal quartz portal (`4×5` to `23×23`) targeting this server back. Both portals then fill with flat 2px-thick animated portal planes (`geometry.fb_portal_plane`, rotated via `futurebridge:axis`) in a shared deterministic color (`cyan`, `emerald`, `amber`, `rose`, `violet`, or `azure`). A 10-second `syncPortalStates()` loop lights waiting portals automatically and extinguishes them if the partner breaks its portal.
 - **Safe Transfer Flow:** Standing inside an active portal shows a **5-second hotbar countdown** with Nether-portal wobble (`nausea`, cleared on exit/arrival) and swirling particles (step out to cancel). Nearby active portals emit ambient particles. Newly spawned players have a **10-second arrival grace** and must exit the portal once before re-arming to prevent teleport loops.
 - **Verified Pre-Transfer Sync:** Before transferring via `@minecraft/server-admin` `transferPlayer(player, { hostname, port })`, FutureBridge performs a locked, verified `syncOrigin: "fsync"` upload (canceling the transfer on failure and skipping duplicate leave F-Sync) and queues `POST /v1/portals/arrival` so the receiving server teleports the player dynamically centered inside its destination portal (`POST /v1/portals/arrival/consume`).
+- **Experimental Mode A Entity Portal Sync (`FB122526-1226`, Default OFF):** When enabled under **Experimental Features** (Web Dashboard `?tab=spi#experimental-features` or **`/sten`** → **Experimental Features (WIP)**), accompanied owned pets, mounts, and leashed mobs can travel through portals (`companions_only`, max 5 per transfer, `minecraft:villager_v2` blocked by default, sitting pets left safely behind). Horse/mount speed and jump stats cannot be written by the Bedrock Script API after transfer. Quarantined companions are recoverable in **`/pen`** → **My Companions** even while disabled. Full guide: [`docs/ENTITY_PORTAL_SYNC.md`](docs/ENTITY_PORTAL_SYNC.md).
 - **Cross-Server Messaging:** Players with **Cross-Messaging** enabled in **My Profile** (**My PPI**) have messages relayed automatically across all servers connected via active portals via Bedrock chat events (`beforeEvents.chatSend` / `afterEvents.chatSend`). Messages are ephemeral (purged after 2 minutes) and stored with the player's FB username or `"Player"`.
 
 ---
@@ -234,7 +237,7 @@ Required variables *(never commit actual values)*:
 
 ```bash
 # Offline unit & static checks (no Docker required)
-node --test tests/identity.test.js tests/addon-static.test.js tests/architecture-db.test.js tests/ctp.test.js tests/updater.test.js tests/v097.test.js tests/web-mentha-csp.test.js
+node --test tests/identity.test.js tests/addon-static.test.js tests/architecture-db.test.js tests/ctp.test.js tests/updater.test.js tests/v097.test.js tests/web-mentha-csp.test.js tests/entity-portal.test.js tests/entity-routes.test.js
 
 # Live API + MariaDB integration suite (requires running futurebridge-api & futurebridge-mariadb)
 FB_INTEGRATION_TEST=1 node --test tests/api-integration.test.js
@@ -312,6 +315,7 @@ For the exhaustive player-state field registry, Bedrock Script API capability ma
 | [CurseForge Description](docs/CURSEFORGE_DESCRIPTION.md) | Player- and server-owner-oriented CurseForge listing & setup guide |
 | [Web Dashboard Guide](web/README.md) | Mentha UX PHP 8.3 dashboard setup, theming, and CSP security architecture |
 | [Player State Sync Architecture](docs/Player-State-Sync-Architecture.md) | Exhaustive player-state field registry, Script API capability matrix, and sync protocol |
+| [Entity Portal Sync & Experimental Features](docs/ENTITY_PORTAL_SYNC.md) | Experimental Features flag (`#39`), Mode A companion portal sync (`#12`), limits, caveats, and recovery |
 | [Panic & Lockdown Policies](docs/PANIC_AND_LOCKDOWN_POLICIES.md) | Incident response procedures and `panic-cli.js` operational controls |
 | [Server Providers Guide](docs/SERVER_PROVIDERS.md) | Exaroton, Pterodactyl, AMP, Docker, and VPS auto-wake webhook integration |
 | [Language Support](docs/LANGUAGE_SUPPORT.md) | 29 official Minecraft Bedrock Edition locale coverage details |

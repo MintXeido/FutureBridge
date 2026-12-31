@@ -22,8 +22,8 @@ When enabled, Node proxies `/setup`, `/login`, `/register`, `/logout`, `/dashboa
 - **`/dashboard`** — 8-tab operator console with a responsive mobile drawer (`#fb-mobile-menu`, `<= 860px`):
   1. **Overview** — API health, server summary, and quick controls.
   2. **Database** — Architecture status, **Force Auto IF-Sync**, global freezes (`PDS`/`PCD`/`PPI`/`SPI`), **Panic** & **Lockdown** controls, and DBeaver / optional `/db` guidance.
-  3. **SPI** — Enrolled server metadata, allowlist/blocklist controls, pending S-to-A requests, A-to-S enrollment token pre-creation, and access revocation.
-  4. **Portals** — Cross-server portal link inventory and status controls.
+  3. **SPI** — Enrolled server metadata, allowlist/blocklist controls, pending S-to-A requests, A-to-S enrollment token pre-creation, access revocation, and **Experimental Features (WIP)** (`#experimental-features`, default-off fail-closed `entityPortalSync` toggle for `FB122926-0431`).
+  4. **Portals** — Cross-server portal link inventory, status controls, **Entity Portal Transfers Policy** (`companions_only`, allowlist/denylist with `minecraft:villager_v2` blocked by default, pair overrides), and quarantine recovery (**Retry**, **Force Rollback**, **Purge**) for `FB122526-1226` (see [`docs/ENTITY_PORTAL_SYNC.md`](../docs/ENTITY_PORTAL_SYNC.md)).
   5. **Messages** — Broadcast message board with character counter and quick-fill templates.
   6. **PPI** — Searchable list of opted-in player profiles (opaque `fb_ppi` IDs and FutureBridge aliases only).
   7. **PCD** — Searchable list of opted-in Player Cloud Data containers, empty creation, and JSON import/editing.
