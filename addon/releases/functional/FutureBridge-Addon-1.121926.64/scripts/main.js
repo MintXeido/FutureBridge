@@ -2887,8 +2887,10 @@ async function openMyCompanionsMenu(player, session) {
 // /sten (operator-only SPI summary & endpoint setup)
 // =========================================================================
 async function openStenExperimentalFeaturesMenu(player, summaryData) {
-  let entityPortalSync = summaryData?.features?.experimentalFeatures?.entityPortalSync === true
-    || experimentalFeaturesCached.entityPortalSync === true;
+  const summaryEntityPortalSync = summaryData?.features?.experimentalFeatures?.entityPortalSync;
+  let entityPortalSync = typeof summaryEntityPortalSync === "boolean"
+    ? summaryEntityPortalSync
+    : experimentalFeaturesCached.entityPortalSync === true;
   while (isPlayerValid(player)) {
     const stateLabel = entityPortalSync ? "ON" : "OFF";
     const form = new ActionFormData()
@@ -4680,7 +4682,7 @@ async function pollAndSpawnIncomingEntities() {
         }).catch(() => {});
         continue;
       }
-      const owner = world.getAllPlayers().find(p => onboarding.get(p.id)?.playerId === item.ownerPlayerId) || world.getAllPlayers()[0];
+      const owner = world.getAllPlayers().find(p => onboarding.get(p.id)?.playerId === item.ownerPlayerId);
       if (!owner) {
         await apiRequest('/v1/entities/release', HttpRequestMethod.Post, {
           targetServerId: currentServerId(),
