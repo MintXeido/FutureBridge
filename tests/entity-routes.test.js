@@ -309,6 +309,18 @@ function createHarness(overrides = {}) {
       if (state.scopeFrozen) { res.writeHead(423); res.end(JSON.stringify({ error: 'scope_frozen' })); return false; }
       return true;
     },
+    checkEntityExperimentalFlag: async (res) => {
+      if (state.experimentalFeatures && state.experimentalFeatures.entityPortalSync !== true) {
+        res.writeHead(403);
+        res.end(JSON.stringify({
+          error: 'experimental_feature_disabled',
+          feature: 'entityPortalSync',
+          message: 'Entity Portal Sync is disabled under Experimental Features.'
+        }));
+        return false;
+      }
+      return true;
+    },
     getEntityTransferPolicy: async () => state.policy,
     consumeEntityRateLimit: async (scopeKey, count, maxCount) => {
       const cur = state.rateCounts.get(scopeKey) || 0;
@@ -787,4 +799,143 @@ test('FB122526-1226 AppSec Fix #4: POST /v1/api-admin/entities/action force_roll
     if (c.error) assert.equal(res.body.error, c.error);
     if (c.expect === 200) assert.equal(transfers.get(tid).status, 'quarantined');
   }
+});
+
+test('FB122926-0431: experimentalFeatures.entityPortalSync=false fails closed on stage/commit/claim while keeping quarantine & rollback reachable', async () => {
+  const playerId = randomUUID();
+  const h = createHarness({
+    consentedPlayers: new Set([playerId]),
+    experimentalFeatures: { entityPortalSync: false }
+  });
+
+  // Seed a claimed transfer and a quarantined transfer before disabling the feature flag
+  const claimedTid = randomUUID();
+  const claimToken = randomUUID();
+  h.state.transfers.set(claimedTid, {
+    transfer_id: claimedTid,
+    ownership_id: null,
+    owner_player_id: playerId,
+    source_server_id: 'sA',
+    target_server_id: 'sB',
+    status: 'claimed',
+    claim_token: claimToken,
+    claim_expires_ms: Date.now() + 30000,
+    expires_at_ms: Date.now() + 120000
+  });
+  const quarantinedTid = randomUUID();
+  h.state.transfers.set(quarantinedTid, {
+    transfer_id: quarantinedTid,
+    ownership_id: null,
+    owner_player_id: playerId,
+    source_server_id: 'sA',
+    target_server_id: 'sB',
+    status: 'quarantined',
+    quarantine_reason: 'spawn_failed',
+    entity_type_id: 'minecraft:wolf',
+    expires_at_ms: Date.now() + 86400000
+  });
+
+  // 1. stage, commit, claim must all return 403 experimental_feature_disabled even with policy.enabled=true
+  const stageRes = await h.call('POST', '/v1/entities/stage', {
+    sourceServerId: 'sA', targetServerId: 'sB', ownerPlayerId: playerId,
+    entities: [{ operationId: 'op-exp-1', entityUid: 'e-1', typeId: 'minecraft:wolf', serializedState: { typeId: 'minecraft:wolf' } }]
+  }, 'tokA');
+  assert.equal(stageRes.status, 403);
+  assert.equal(stageRes.body.error, 'experimental_feature_disabled');
+  assert.equal(stageRes.body.feature, 'entityPortalSync');
+
+  const commitRes = await h.call('POST', '/v1/entities/commit', {
+    sourceServerId: 'sA', transferIds: [claimedTid]
+  }, 'tokA');
+  assert.equal(commitRes.status, 403);
+  assert.equal(commitRes.body.error, 'experimental_feature_disabled');
+
+  const claimRes = await h.call('POST', '/v1/entities/claim', {
+    serverId: 'sB', transferId: quarantinedTid
+  }, 'tokB');
+  assert.equal(claimRes.status, 403);
+  assert.equal(claimRes.body.error, 'experimental_feature_disabled');
+
+  // 2. quarantine and player self-rollback (/pen) MUST stay reachable while disabled
+  const qRes = await h.call('POST', '/v1/entities/quarantine', {
+    serverId: 'sB', transferId: claimedTid, claimToken, reason: 'chunk_unloaded'
+  }, 'tokB');
+  assert.equal(qRes.status, 200);
+  assert.equal(qRes.body.status, 'quarantined');
+
+  const rbListRes = await h.call('POST', '/v1/entities/rollback', {
+    sourceServerId: 'sA', action: 'list', initiatedBy: 'player_pen', ownerPlayerId: playerId
+  }, 'tokA');
+  assert.equal(rbListRes.status, 200);
+  assert.ok(Array.isArray(rbListRes.body.transfers));
+});
+
+test('FB122926-0431: admin experimental settings enforce strict boolean allowlist and audit; server.js exposes flag in summary/heartbeat/sten route', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createAdminOps } = require('../api/api/src/admin-ops');
+
+  const audits = [];
+  let features = { entityPortalSync: false };
+  const setExperimentalFeatures = async (patch) => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, error: 'invalid_features_payload' };
+    const keys = Object.keys(patch);
+    if (!keys.length) return { ok: false, error: 'empty_features_patch' };
+    for (const k of keys) {
+      if (k !== 'entityPortalSync') return { ok: false, error: 'unknown_experimental_feature', feature: k };
+      if (typeof patch[k] !== 'boolean') return { ok: false, error: 'invalid_experimental_feature_value', feature: k };
+    }
+    features = { ...features, ...patch };
+    return { ok: true, features: { ...features } };
+  };
+  const pool = {
+    execute: async (sql) => {
+      if (sql.includes('fb_api_sessions')) return [[{ username: 'admin', expires_at_ms: Date.now() + 60000 }]];
+      return [[]];
+    },
+    query: async () => [[]]
+  };
+  const adminOps = createAdminOps({
+    pool,
+    sendJson: (res, status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); },
+    readJson,
+    bearerToken: (req) => (req.headers.authorization || '').replace(/^Bearer\s+/i, ''),
+    auditEvent: async (ev, outcome) => { audits.push({ ev, outcome }); },
+    getExperimentalFeatures: async () => ({ ...features }),
+    setExperimentalFeatures
+  });
+
+  async function callAdmin(method, pathname, body) {
+    const req = makeReq(method, pathname, body, { authorization: 'Bearer admintok' });
+    const { res, out } = makeRes();
+    const handled = await adminOps.handleAdminRoute(req, res, new URL(`http://localhost${pathname}`));
+    assert.equal(handled, true);
+    return out;
+  }
+
+  const getInitial = await callAdmin('GET', '/v1/api-admin/settings/experimental');
+  assert.equal(getInitial.status, 200);
+  assert.deepEqual(getInitial.body.features, { entityPortalSync: false });
+
+  const badUnknown = await callAdmin('POST', '/v1/api-admin/settings/experimental', { features: { unknownFlag: true } });
+  assert.equal(badUnknown.status, 400);
+  assert.equal(badUnknown.body.error, 'unknown_experimental_feature');
+
+  const badType = await callAdmin('POST', '/v1/api-admin/settings/experimental', { features: { entityPortalSync: 'yes' } });
+  assert.equal(badType.status, 400);
+  assert.equal(badType.body.error, 'invalid_experimental_feature_value');
+
+  const okEnable = await callAdmin('POST', '/v1/api-admin/settings/experimental', { features: { entityPortalSync: true } });
+  assert.equal(okEnable.status, 200);
+  assert.deepEqual(okEnable.body.features, { entityPortalSync: true });
+  assert.equal(audits.at(-1).ev, 'experimental_feature_updated');
+  assert.equal(audits.at(-1).outcome, 'entityPortalSync=true');
+
+  // Verify server.js exposes experimentalFeatures in summary, heartbeat, and POST /v1/sten/settings/experimental
+  const serverSrc = fs.readFileSync(path.resolve(__dirname, '../api/api/src/server.js'), 'utf8');
+  assert.match(serverSrc, /DEFAULT_EXPERIMENTAL_FEATURES\s*=\s*Object\.freeze\(\{\s*entityPortalSync:\s*false\s*\}\)/);
+  assert.match(serverSrc, /url\.pathname === '\/v1\/sten\/settings\/experimental'/);
+  assert.match(serverSrc, /authorizeSpiServer\(req, serverId\)/);
+  assert.match(serverSrc, /experimentalFeatures:\s*await getExperimentalFeatures\(\)/);
+  assert.match(serverSrc, /checkEntityExperimentalFlag/);
 });

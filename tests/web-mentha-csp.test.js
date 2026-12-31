@@ -130,3 +130,24 @@ test('web/public/assets/app.js implements CSP-safe theme persistence, cursor tog
   assert.match(appJs, /aria-pressed/);
   assert.doesNotMatch(appJs, /\beval\s*\(|new\s+Function\s*\(/);
 });
+
+test('web/public/index.php renders Experimental Features card and ?tab=portals entity controls safely', () => {
+  const indexPhp = read(path.join(WEB_DIR, 'index.php'));
+  // Experimental Features card (FB122926-0431)
+  assert.match(indexPhp, /id="experimental-features"/);
+  assert.match(indexPhp, /Experimental Features \(WIP\)/);
+  assert.match(indexPhp, /value="toggle_experimental_feature"/);
+  assert.match(indexPhp, /value="entityPortalSync"/);
+  // Portals tab banner, policy card, collapsible allowlist/denylist, and quarantine table (DYN-113)
+  assert.match(indexPhp, /tab=spi#experimental-features/);
+  assert.match(indexPhp, /Entity Portal Transfers Policy/);
+  assert.match(indexPhp, /value="companions_only"/);
+  assert.match(indexPhp, /value="all_allowed"/);
+  assert.match(indexPhp, /<details class="mt-2">/);
+  assert.match(indexPhp, /minecraft:villager_v2/);
+  assert.match(indexPhp, /Tier-0 hard-blocked entities/);
+  assert.match(indexPhp, /Quarantined &amp; In-Transit Entities/);
+  assert.match(indexPhp, /value="force_rollback"/);
+  assert.match(indexPhp, /value="purge"/);
+  assert.match(indexPhp, /data-confirm-title="Purge Entity Transfer Record\?"/);
+});
