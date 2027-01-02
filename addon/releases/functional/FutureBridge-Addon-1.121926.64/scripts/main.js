@@ -14,6 +14,18 @@ import {
   serializeEntityForTransfer,
   pruneSpawnedTransferJournal
 } from "./entity-serialize.js";
+import {
+  MODE_B_DWELL_MS,
+  MODE_B_MAX_QUEUE_SIZE,
+  MODE_B_QUEUE_TTL_MS,
+  isModeBEntityTransferEnabled,
+  isCompositeVehicleType,
+  evaluateOwnerPresence,
+  createModeBDwellTracker,
+  isChunkLoadedAt,
+  createChunkLoadSpawnQueue,
+  buildCompositeVehicleGroup
+} from "./entity-mode-b.js";
 
 const CONFIG_KEYS = {
   apiUrl: "futurebridge:api_url",
@@ -43,7 +55,7 @@ let unreconciledPortalSync = false;
 const playerInitialSpawnAt = new Map();
 const pendingJoinActions = new Map();
 const PORTAL_COUNTDOWN_MS = 5000;
-const PORTAL_ARRIVAL_GRACE_MS = 10000;
+const PORTAL_ARRIVAL_GRACE_MS = 15000;
 const autoIfSyncState = new Map();
 let forceAutoIfSyncCached = true;
 let sharedPcdEnabledCached = true;
@@ -72,6 +84,9 @@ let entityTransferPolicyCached = {
   denylist: ["minecraft:villager_v2"]
 };
 let entitySpawnPollInFlight = false;
+const modeBDwellTracker = createModeBDwellTracker({ dwellMs: MODE_B_DWELL_MS });
+const modeBSpawnQueue = createChunkLoadSpawnQueue({ maxSize: MODE_B_MAX_QUEUE_SIZE, ttlMs: MODE_B_QUEUE_TTL_MS });
+let modeBScanInFlight = false;
 const entityPendingCommits = new Map();
 let entitySpawnedTransfers = [];
 const pendingDeathTransfers = new Set();
@@ -4260,7 +4275,7 @@ async function rollbackPendingCompanions(player, ownerPlayerId) {
 }
 
 async function spawnPendingCompanions(player, ownerPlayerId, dim, loc) {
-  if (!ownerPlayerId || !dim || !loc) return 0;
+  if (!ownerPlayerId || !dim || !loc || !isPlayerValid(player)) return 0;
   try {
     const res = await apiRequest(`/v1/entities/pending?ownerPlayerId=${encodeURIComponent(ownerPlayerId)}&serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
     if (res.status < 200 || res.status >= 300) return 0;
@@ -4269,6 +4284,8 @@ async function spawnPendingCompanions(player, ownerPlayerId, dim, loc) {
     if (!list.length) return 0;
     let spawned = 0;
     for (const row of list) {
+      // Offline-owner hold policy: verify owner is still present before claiming to avoid claim -> release churn.
+      if (!isPlayerValid(player)) break;
       const claim = await apiRequest('/v1/entities/claim', HttpRequestMethod.Post, { transferId: row.transferId });
       if (claim.status < 200 || claim.status >= 300) continue;
       const meta = row.entity || {};
@@ -4720,15 +4737,297 @@ async function stageAndCommitAccompaniedEntities(player, session, portal, target
   return { count: removed.length, transferIds, pendingCommit: true };
 }
 
+async function drainModeBSpawnQueue() {
+  if (modeBSpawnQueue.size() === 0) return;
+  const result = await modeBSpawnQueue.drainLoaded({
+    nowMs: Date.now(),
+    resolveDimension: (entry) => {
+      try {
+        const dimId = entry?.portal?.dimensionId || entry?.dimensionId || "minecraft:overworld";
+        return world.getDimension(dimId);
+      } catch {
+        return null;
+      }
+    },
+    resolveLocation: (entry, dim) => {
+      if (!dim) return null;
+      const portal = entry?.portal;
+      if (portal) {
+        return {
+          x: Math.floor(Number(portal.originX || 0)),
+          y: Math.floor(Number(portal.originY || 0)) + 1,
+          z: Math.floor(Number(portal.originZ || 0))
+        };
+      }
+      return entry?.fallbackLocation || null;
+    },
+    onSpawn: async (entry, dim, loc) => {
+      const tid = entry.transferId;
+      const payload = entry.payload;
+      if (hasSpawnedTransfer(tid)) {
+        await apiRequest('/v1/entities/complete', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid,
+          deduplicated: true
+        }).catch(() => {});
+        return { ok: true, deduplicated: true };
+      }
+      const owner = entry.ownerPlayerId
+        ? world.getAllPlayers().find(p => onboarding.get(p.id)?.playerId === entry.ownerPlayerId)
+        : null;
+      if (entry.ownerPlayerId && !owner) {
+        // Owner went offline while queued — hold until owner returns (zero orphan/drop).
+        return { ok: false, hold: true };
+      }
+      const exitPos = entry.portal
+        ? findSafeEntityExit(dim, entry.portal, { typeId: payload.typeId })
+        : { x: loc.x + 1, y: loc.y, z: loc.z + 1, safe: true };
+      if (!exitPos.safe) {
+        await apiRequest('/v1/entities/quarantine', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid,
+          reason: "no_safe_exit"
+        }).catch(() => {});
+        if (owner) tellRaw(owner, "fb.entity.quarantined", [payload.typeId]);
+        return { ok: false, error: "no_safe_exit" };
+      }
+      applyEntityCompanion(owner || null, dim, { x: exitPos.x - 1, y: exitPos.y, z: exitPos.z - 1 }, payload, 0);
+      recordSpawnedTransfer(tid);
+      await apiRequest('/v1/entities/complete', HttpRequestMethod.Post, {
+        targetServerId: currentServerId(),
+        transferId: tid
+      }).catch(() => {});
+      if (owner) {
+        tellRaw(owner, "fb.entity.spawned_ok", [payload.typeId]);
+        if (isHorseMountType(payload.typeId)) tellRaw(owner, "fb.entity.horse_caveat");
+      }
+      return { ok: true };
+    }
+  });
+  for (const expiredEntry of result.expired) {
+    await apiRequest('/v1/entities/release', HttpRequestMethod.Post, {
+      targetServerId: currentServerId(),
+      transferId: expiredEntry.transferId,
+      reason: "chunk_queue_ttl_expired"
+    }).catch(() => {});
+  }
+  for (const failedItem of result.failed) {
+    if (failedItem.error !== "no_safe_exit") {
+      await apiRequest('/v1/entities/quarantine', HttpRequestMethod.Post, {
+        targetServerId: currentServerId(),
+        transferId: failedItem.entry.transferId,
+        reason: "spawn_error"
+      }).catch(() => {});
+    }
+  }
+}
+
+async function scanAndStageModeBEntities() {
+  // Strictly fail-closed behind experimentalFeatures.entityPortalSync === true AND policy.mode === "all_allowed".
+  if (!isModeBEntityTransferEnabled(experimentalFeaturesCached, entityTransferPolicyCached)) {
+    modeBDwellTracker.clearAll();
+    return;
+  }
+  if (!isEnrolled() || modeBScanInFlight) return;
+  const activePortals = cachedPortals.filter(p => p && p.active && p.targetServerId);
+  if (!activePortals.length) return;
+
+  modeBScanInFlight = true;
+  try {
+    const nowMs = Date.now();
+    const allPlayers = world.getAllPlayers();
+    const onlinePlayerIds = new Set();
+    const playerById = new Map();
+    for (const p of allPlayers) {
+      const sess = onboarding.get(p.id);
+      if (sess?.playerId) {
+        onlinePlayerIds.add(sess.playerId);
+        playerById.set(p.id, sess.playerId);
+      }
+    }
+
+    for (const portal of activePortals) {
+      let dim;
+      try { dim = world.getDimension(portal.dimensionId || "minecraft:overworld"); } catch { continue; }
+      const originLoc = {
+        x: Math.floor(Number(portal.originX || 0)),
+        y: Math.floor(Number(portal.originY || 0)) + 1,
+        z: Math.floor(Number(portal.originZ || 0))
+      };
+      if (!isChunkLoadedAt(dim, originLoc)) continue;
+
+      const scanRadius = Math.max(Number(portal.width || 4), Number(portal.height || 5)) + 2;
+      let nearby = [];
+      try { nearby = dim.getEntities({ location: originLoc, maxDistance: scanRadius }); } catch { continue; }
+
+      const descriptors = [];
+      const entById = new Map();
+      for (const ent of nearby) {
+        if (!ent || ent.isValid === false || !ent.id) continue;
+        entById.set(ent.id, ent);
+        let isTamed = false;
+        let ownerPlayerId = null;
+        try {
+          const tameable = ent.getComponent("minecraft:tameable");
+          if (tameable?.isTamed) {
+            isTamed = true;
+            if (tameable.tamedToPlayerId) {
+              ownerPlayerId = playerById.get(tameable.tamedToPlayerId) || "__offline_owner__";
+            }
+          }
+        } catch {}
+        descriptors.push({
+          id: ent.id,
+          typeId: ent.typeId,
+          location: ent.location,
+          dimensionId: portal.dimensionId || "minecraft:overworld",
+          isTamed,
+          isOwned: isTamed,
+          ownerPlayerId
+        });
+      }
+
+      const ready = modeBDwellTracker.updateAndGetReady(descriptors, portal, {
+        nowMs,
+        experimentalFeatures: experimentalFeaturesCached,
+        policy: entityTransferPolicyCached,
+        onlinePlayerIds
+      });
+      if (!ready.length) continue;
+
+      const portalKey = portal.portalId || `${portal.dimensionId || "dim"}:${portal.originX},${portal.originY},${portal.originZ}`;
+      const maxBatch = Math.min(ENTITY_MAX_BATCH_SIZE, Number(entityTransferPolicyCached.maxBatchSize) || ENTITY_MAX_BATCH_SIZE);
+      const stagedItems = [];
+      const validEntities = [];
+      const seenEntityIds = new Set();
+      const opId = `modeB:${portalKey.slice(0, 12)}:${nowMs}`;
+
+      for (const desc of ready) {
+        if (stagedItems.length >= maxBatch) break;
+        if (seenEntityIds.has(desc.id)) continue;
+        const ent = entById.get(desc.id);
+        if (!ent || ent.isValid === false) continue;
+
+        let passengers = [];
+        try {
+          const rideable = ent.getComponent("minecraft:rideable");
+          if (rideable && typeof rideable.getRiders === "function") {
+            const riders = rideable.getRiders();
+            if (Array.isArray(riders)) passengers = riders.filter(r => r && r.isValid !== false);
+          }
+        } catch {}
+
+        if (isCompositeVehicleType(ent.typeId) || passengers.length > 0) {
+          const vehicleRaw = { id: ent.id, ...serializeEntityCompanion(ent, desc.isTamed) };
+          const passengersRaw = passengers.map(r => ({ id: r.id, ...serializeEntityCompanion(r, false) }));
+          const group = buildCompositeVehicleGroup(vehicleRaw, passengersRaw, {
+            policy: entityTransferPolicyCached,
+            maxBatch: maxBatch - stagedItems.length,
+            groupId: `${opId}:${stagedItems.length}`
+          });
+          if (!group.ok) {
+            modeBDwellTracker.forgetEntity(portalKey, desc.id);
+            continue;
+          }
+          for (const member of group.members) {
+            const mEnt = member.role === "vehicle" ? ent : entById.get(member.sourceId) || passengers.find(r => r.id === member.sourceId);
+            if (mEnt && mEnt.id) seenEntityIds.add(mEnt.id);
+            stagedItems.push({ operationId: `${opId}:${stagedItems.length}`, entity: member.entity });
+            if (mEnt) validEntities.push(mEnt);
+          }
+          continue;
+        }
+
+        const rawMeta = serializeEntityCompanion(ent, desc.isTamed);
+        const ser = serializeEntityForTransfer(rawMeta, { policy: entityTransferPolicyCached });
+        if (!ser.ok) {
+          modeBDwellTracker.forgetEntity(portalKey, desc.id);
+          continue;
+        }
+        seenEntityIds.add(desc.id);
+        stagedItems.push({ operationId: `${opId}:${stagedItems.length}`, entity: ser.entity });
+        validEntities.push(ent);
+      }
+
+      if (!stagedItems.length) continue;
+
+      const stageResp = await apiRequest('/v1/entities/stage', HttpRequestMethod.Post, {
+        sourceServerId: currentServerId(),
+        targetServerId: portal.targetServerId,
+        sourcePortalId: portal.portalId || null,
+        transferMode: "unattended",
+        ownerPlayerId: null,
+        operationId: opId,
+        entities: stagedItems
+      });
+      if (stageResp.status < 200 || stageResp.status >= 300) continue;
+      const stageBody = parseBody(stageResp, "Mode B Entity Stage");
+      const transferIds = Array.isArray(stageBody?.transfers)
+        ? stageBody.transfers.map(t => t.transferId).filter(Boolean)
+        : (Array.isArray(stageBody?.transferIds) ? stageBody.transferIds.filter(Boolean) : []);
+      if (!transferIds.length) continue;
+
+      entityPendingCommits.set(opId, transferIds);
+      savePendingCommits();
+
+      const removed = [];
+      try {
+        for (const ent of validEntities) {
+          if (ent && ent.isValid !== false) {
+            ent.remove();
+            removed.push(ent);
+            modeBDwellTracker.forgetEntity(portalKey, ent.id);
+          }
+        }
+      } catch (rmErr) {
+        console.warn(`[FutureBridge Entities] Mode B pre-commit remove error: ${rmErr}`);
+        if (removed.length === 0) {
+          entityPendingCommits.delete(opId);
+          savePendingCommits();
+          await apiRequest('/v1/entities/cancel', HttpRequestMethod.Post, {
+            sourceServerId: currentServerId(),
+            transferIds,
+            reason: "remove_failed_before_commit"
+          }).catch(() => {});
+          continue;
+        }
+      }
+
+      const commitResp = await apiRequest('/v1/entities/commit', HttpRequestMethod.Post, {
+        sourceServerId: currentServerId(),
+        transferIds
+      });
+      if (commitResp.status >= 200 && commitResp.status < 300) {
+        entityPendingCommits.delete(opId);
+        savePendingCommits();
+      }
+    }
+  } catch (err) {
+    console.warn(`[FutureBridge Entities] Mode B scan error: ${err}`);
+  } finally {
+    modeBScanInFlight = false;
+  }
+}
+
 async function pollAndSpawnIncomingEntities() {
   // Strictly short-circuit when experimental feature or policy is OFF (zero API calls, zero tick overhead)
   if (experimentalFeaturesCached.entityPortalSync !== true) return;
   if (entityTransferPolicyCached.enabled !== true) return;
   if (!isEnrolled() || entitySpawnPollInFlight) return;
-  if (world.getAllPlayers().length === 0) return;
 
   entitySpawnPollInFlight = true;
   try {
+    await drainModeBSpawnQueue();
+    const allPlayers = world.getAllPlayers();
+    const modeBEnabled = isModeBEntityTransferEnabled(experimentalFeaturesCached, entityTransferPolicyCached);
+    if (allPlayers.length === 0 && !modeBEnabled) return;
+
+    const onlinePlayerIds = new Set();
+    for (const p of allPlayers) {
+      const pid = onboarding.get(p.id)?.playerId;
+      if (pid) onlinePlayerIds.add(pid);
+    }
+
     const resp = await apiRequest(`/v1/entities/pending?serverId=${encodeURIComponent(currentServerId())}`, HttpRequestMethod.Get);
     if (resp.status < 200 || resp.status >= 300) return;
     const body = parseBody(resp, "Entities Pending");
@@ -4736,6 +5035,7 @@ async function pollAndSpawnIncomingEntities() {
     for (const item of pending) {
       const tid = item?.transferId;
       if (!tid) continue;
+      if (modeBSpawnQueue.has(tid)) continue;
       if (hasSpawnedTransfer(tid)) {
         await apiRequest('/v1/entities/complete', HttpRequestMethod.Post, {
           targetServerId: currentServerId(),
@@ -4744,6 +5044,17 @@ async function pollAndSpawnIncomingEntities() {
         }).catch(() => {});
         continue;
       }
+
+      // Stage 3 polish & Stage 5 offline-owner pet hold policy:
+      // Check owner presence AHEAD of POST /v1/entities/claim to prevent unnecessary claim -> release churn.
+      const presence = evaluateOwnerPresence(item, onlinePlayerIds);
+      if (presence.action === "hold_offline_owner") {
+        continue;
+      }
+      if (presence.action === "allow_unattended" && !modeBEnabled) {
+        continue;
+      }
+
       const claimResp = await apiRequest('/v1/entities/claim', HttpRequestMethod.Post, {
         targetServerId: currentServerId(),
         transferId: tid
@@ -4759,16 +5070,55 @@ async function pollAndSpawnIncomingEntities() {
         }).catch(() => {});
         continue;
       }
-      const owner = world.getAllPlayers().find(p => onboarding.get(p.id)?.playerId === item.ownerPlayerId);
-      if (!owner) {
+
+      const owner = presence.hasOwner
+        ? world.getAllPlayers().find(p => onboarding.get(p.id)?.playerId === item.ownerPlayerId)
+        : null;
+      if (presence.hasOwner && !owner) {
         await apiRequest('/v1/entities/release', HttpRequestMethod.Post, {
           targetServerId: currentServerId(),
           transferId: tid
         }).catch(() => {});
         continue;
       }
-      const dim = owner.dimension;
+
+      const dim = owner ? owner.dimension : (() => {
+        const p = cachedPortals.find(cp => cp.active);
+        try { return world.getDimension(p?.dimensionId || "minecraft:overworld"); } catch { return null; }
+      })();
+      if (!dim) {
+        await apiRequest('/v1/entities/release', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid
+        }).catch(() => {});
+        continue;
+      }
       const portal = cachedPortals.find(p => p.active && p.dimensionId === dim.id);
+      const checkLoc = portal
+        ? { x: Math.floor(Number(portal.originX || 0)), y: Math.floor(Number(portal.originY || 0)) + 1, z: Math.floor(Number(portal.originZ || 0)) }
+        : (owner ? owner.location : null);
+
+      // Stage 5 Hybrid Queue-Until-Loaded (zero permanent tickingareas):
+      // Hold claimed entities in the bounded local queue until destination chunk is loaded.
+      if (!checkLoc || !isChunkLoadedAt(dim, checkLoc)) {
+        const queued = modeBSpawnQueue.enqueue({
+          transferId: tid,
+          payload,
+          ownerPlayerId: item.ownerPlayerId || null,
+          portal: portal || null,
+          dimensionId: dim.id,
+          fallbackLocation: owner ? { x: owner.location.x, y: owner.location.y, z: owner.location.z } : null
+        }, Date.now());
+        if (queued.evicted?.transferId) {
+          await apiRequest('/v1/entities/release', HttpRequestMethod.Post, {
+            targetServerId: currentServerId(),
+            transferId: queued.evicted.transferId,
+            reason: "chunk_queue_full_evicted"
+          }).catch(() => {});
+        }
+        continue;
+      }
+
       const exitPos = portal
         ? findSafeEntityExit(dim, portal, { typeId: payload.typeId })
         : { x: owner.location.x + 1, y: owner.location.y, z: owner.location.z + 1, safe: true };
@@ -4778,18 +5128,20 @@ async function pollAndSpawnIncomingEntities() {
           transferId: tid,
           reason: "no_safe_exit"
         }).catch(() => {});
-        tellRaw(owner, "fb.entity.quarantined", [payload.typeId]);
+        if (owner) tellRaw(owner, "fb.entity.quarantined", [payload.typeId]);
         continue;
       }
       try {
-        applyEntityCompanion(owner, dim, { x: exitPos.x - 1, y: exitPos.y, z: exitPos.z - 1 }, payload, 0);
+        applyEntityCompanion(owner || null, dim, { x: exitPos.x - 1, y: exitPos.y, z: exitPos.z - 1 }, payload, 0);
         recordSpawnedTransfer(tid);
         await apiRequest('/v1/entities/complete', HttpRequestMethod.Post, {
           targetServerId: currentServerId(),
           transferId: tid
         }).catch(() => {});
-        tellRaw(owner, "fb.entity.spawned_ok", [payload.typeId]);
-        if (isHorseMountType(payload.typeId)) tellRaw(owner, "fb.entity.horse_caveat");
+        if (owner) {
+          tellRaw(owner, "fb.entity.spawned_ok", [payload.typeId]);
+          if (isHorseMountType(payload.typeId)) tellRaw(owner, "fb.entity.horse_caveat");
+        }
       } catch (spawnErr) {
         console.warn(`[FutureBridge Entities] Spawn failed (${tid}): ${spawnErr}`);
         await apiRequest('/v1/entities/quarantine', HttpRequestMethod.Post, {
@@ -4797,7 +5149,7 @@ async function pollAndSpawnIncomingEntities() {
           transferId: tid,
           reason: "spawn_error"
         }).catch(() => {});
-        tellRaw(owner, "fb.entity.quarantined", [payload.typeId]);
+        if (owner) tellRaw(owner, "fb.entity.quarantined", [payload.typeId]);
       }
     }
   } catch (err) {
@@ -5466,12 +5818,17 @@ system.runInterval(() => {
   if (isBridgeUnconfiguredOrRevoked() || isEnrolled()) void syncPortalStates();
 }, 1200);
 system.runInterval(() => { if (bridgeConfig?.apiUrl && bridgeConfig?.serverId && bridgeConfig?.serverToken) { void verifyEnrollment(); } }, 100);
-// Experimental Mode A incoming entity spawn polling — strictly short-circuited when feature flag is OFF (FB122926-0431).
+// Experimental Mode A/B incoming entity spawn polling — strictly short-circuited when feature flag is OFF (FB122926-0431).
 system.runInterval(() => {
   if (experimentalFeaturesCached.entityPortalSync !== true) return;
   if (entityTransferPolicyCached.enabled !== true) return;
   void pollAndSpawnIncomingEntities();
 }, 100);
+// Experimental Stage 5 Mode B unattended/wild mob 3.0s dwell scanner — strictly short-circuited unless entityPortalSync && mode === "all_allowed".
+system.runInterval(() => {
+  if (!isModeBEntityTransferEnabled(experimentalFeaturesCached, entityTransferPolicyCached)) return;
+  void scanAndStageModeBEntities();
+}, 20);
 // Single batched presence heartbeat per server (replaces per-player presence + summary polling!).
 system.runInterval(() => {
   if (!isEnrolled()) return;

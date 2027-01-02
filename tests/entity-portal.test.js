@@ -11,13 +11,18 @@ const ADDON_SCRIPTS = path.resolve(__dirname, '../addon/releases/functional/Futu
 const RP_TEXTS = path.resolve(__dirname, '../addon/releases/functional/FutureBridge-RP-1.121926.48/texts');
 
 async function loadEsmScript(filename) {
-  const src = path.join(ADDON_SCRIPTS, filename);
-  const tmpMjs = path.join(os.tmpdir(), `fb-test-${path.basename(filename, '.js')}-${process.pid}-${Date.now()}.mjs`);
-  fs.copyFileSync(src, tmpMjs);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `fb-test-${process.pid}-`));
   try {
-    return await import(pathToFileURL(tmpMjs).href);
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    for (const file of ['entity-serialize.js', 'entity-spawn.js', 'entity-mode-b.js']) {
+      const src = path.join(ADDON_SCRIPTS, file);
+      if (fs.existsSync(src)) {
+        fs.copyFileSync(src, path.join(tmpDir, file));
+      }
+    }
+    return await import(pathToFileURL(path.join(tmpDir, filename)).href);
   } finally {
-    fs.unlinkSync(tmpMjs);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
@@ -202,4 +207,241 @@ test('all 29 Bedrock RP .lang files have identical line counts and new entity/ex
     assert.ok(content.includes('fb.entity.horse_caveat='));
   }
   assert.equal(lineCounts.size, 1, `Expected identical line counts across 29 locales, got ${[...lineCounts]}`);
+});
+
+test('Stage 3 polish: PORTAL_ARRIVAL_GRACE_MS === 15000, equipment routed through sanitizeContainerItems, owner check before claim', async () => {
+  const serMod = await loadEsmScript('entity-serialize.js');
+
+  // Equipment routed through sanitizeContainerItems: nested depth > 2 rejected
+  const badEquipDepth = serMod.serializeEntityForTransfer({
+    typeId: 'minecraft:horse',
+    equipment: [{
+      typeId: 'minecraft:shulker_box',
+      items: [{
+        typeId: 'minecraft:bundle',
+        items: [{ typeId: 'minecraft:diamond', amount: 1 }]
+      }]
+    }]
+  });
+  assert.equal(badEquipDepth.ok, false);
+  assert.equal(badEquipDepth.error, 'payload_depth_exceeded');
+
+  // Equipment invalid stack size rejected
+  const badEquipAmount = serMod.serializeEntityForTransfer({
+    typeId: 'minecraft:wolf',
+    equipment: [{ typeId: 'minecraft:leather_horse_armor', amount: 99 }]
+  });
+  assert.equal(badEquipAmount.ok, false);
+  assert.equal(badEquipAmount.error, 'container_limit_exceeded');
+
+  // Equipment raw identifiers stripped and amount normalized
+  const goodEquip = serMod.serializeEntityForTransfer({
+    typeId: 'minecraft:wolf',
+    equipment: [{ typeId: 'minecraft:iron_horse_armor', count: 1, xuid: '123456', username: 'HiddenName' }]
+  });
+  assert.equal(goodEquip.ok, true);
+  assert.equal(goodEquip.entity.equipment[0].amount, 1);
+  assert.equal(JSON.stringify(goodEquip.entity).toLowerCase().includes('hiddenname'), false);
+  assert.equal(JSON.stringify(goodEquip.entity).toLowerCase().includes('xuid'), false);
+
+  // main.js Stage 3 polish assertions
+  const mainJs = fs.readFileSync(path.join(ADDON_SCRIPTS, 'main.js'), 'utf8');
+  assert.ok(mainJs.includes('const PORTAL_ARRIVAL_GRACE_MS = 15000;'), 'PORTAL_ARRIVAL_GRACE_MS must be 15000');
+
+  // Owner presence check must appear ahead of POST /v1/entities/claim in pollAndSpawnIncomingEntities
+  const pollIdx = mainJs.indexOf('async function pollAndSpawnIncomingEntities()');
+  assert.ok(pollIdx > 0);
+  const pollSlice = mainJs.slice(pollIdx);
+  const presenceCheckIdx = pollSlice.indexOf('evaluateOwnerPresence(item, onlinePlayerIds)');
+  const claimIdx = pollSlice.indexOf("'/v1/entities/claim'");
+  assert.ok(presenceCheckIdx > 0 && claimIdx > 0 && presenceCheckIdx < claimIdx, 'Owner presence check must precede POST /v1/entities/claim');
+
+  // Zero tickingarea usage in executable code
+  const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const modeBJs = fs.readFileSync(path.join(ADDON_SCRIPTS, 'entity-mode-b.js'), 'utf8');
+  assert.ok(!stripComments(mainJs).includes('tickingarea'), 'Must not create permanent tickingareas in main.js');
+  assert.ok(!stripComments(modeBJs).includes('tickingarea'), 'Must not create permanent tickingareas in entity-mode-b.js');
+
+  // /pen quarantined self-rollback stays reachable regardless of feature flag
+  const companionsIdx = mainJs.indexOf('async function openMyCompanionsMenu(player, session)');
+  assert.ok(companionsIdx > 0);
+  const companionsSlice = mainJs.slice(companionsIdx, companionsIdx + 400);
+  assert.ok(!companionsSlice.includes('if (!isEntityTransferFeatureEnabled'), 'openMyCompanionsMenu must remain reachable when feature gate is OFF');
+});
+
+test('Stage 5 Mode B: fail-closed gate, 3.0s dwell scanner, Tier-0/denylist, and maxBatch 5', async () => {
+  const mod = await loadEsmScript('entity-mode-b.js');
+
+  assert.equal(mod.MODE_B_DWELL_MS, 3000);
+  assert.equal(mod.MODE_B_MAX_BATCH_SIZE, 5);
+
+  // Fail-closed gate checks
+  assert.equal(mod.isModeBEntityTransferEnabled({ entityPortalSync: false }, { enabled: true, mode: 'all_allowed' }), false);
+  assert.equal(mod.isModeBEntityTransferEnabled({ entityPortalSync: true }, { enabled: true, mode: 'companions_only' }), false);
+  assert.equal(mod.isModeBEntityTransferEnabled({ entityPortalSync: true }, { enabled: false, mode: 'all_allowed' }), false);
+  assert.equal(mod.isModeBEntityTransferEnabled(undefined, { enabled: true, mode: 'all_allowed' }), false);
+  assert.equal(mod.isModeBEntityTransferEnabled({ entityPortalSync: true }, { enabled: true, mode: 'all_allowed' }), true);
+
+  const portal = { portalId: 'p1', active: true, dimensionId: 'minecraft:overworld', originX: 0, originY: 63, originZ: 0, width: 4, height: 5, axis: 'x' };
+  const inside = { x: 1.5, y: 64, z: 0.5 };
+  const outside = { x: 20, y: 64, z: 20 };
+
+  const tracker = mod.createModeBDwellTracker({ dwellMs: 3000 });
+  const mobs = [
+    { id: 'c1', typeId: 'minecraft:cow', location: inside },
+    { id: 'c2', typeId: 'minecraft:sheep', location: inside },
+    { id: 'c3', typeId: 'minecraft:pig', location: inside },
+    { id: 'c4', typeId: 'minecraft:chicken', location: inside },
+    { id: 'c5', typeId: 'minecraft:rabbit', location: inside },
+    { id: 'c6', typeId: 'minecraft:goat', location: inside },
+    { id: 't0', typeId: 'minecraft:wither', location: inside },
+    { id: 'v1', typeId: 'minecraft:villager_v2', location: inside },
+    { id: 'out1', typeId: 'minecraft:cow', location: outside },
+    { id: 'pet-off', typeId: 'minecraft:wolf', location: inside, isTamed: true, ownerPlayerId: 'owner-offline' }
+  ];
+
+  // Gate OFF: entityPortalSync false
+  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, {
+    nowMs: 1000,
+    experimentalFeatures: { entityPortalSync: false },
+    policy: { enabled: true, mode: 'all_allowed' }
+  }), []);
+
+  // Gate OFF: mode companions_only
+  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, {
+    nowMs: 1000,
+    experimentalFeatures: { entityPortalSync: true },
+    policy: { enabled: true, mode: 'companions_only' }
+  }), []);
+
+  // Gate ON at t=1000: starts dwell tracking, returns empty (under-dwell)
+  const expOn = { entityPortalSync: true };
+  const polOn = { enabled: true, mode: 'all_allowed', maxBatchSize: 5 };
+  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, { nowMs: 1000, experimentalFeatures: expOn, policy: polOn }), []);
+
+  // At t=3999 (2999ms): still under dwell
+  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, { nowMs: 3999, experimentalFeatures: expOn, policy: polOn }), []);
+
+  // At t=4000 (3000ms): eligible, Tier-0/villager/offline-pet excluded, capped at maxBatch=5
+  const ready = tracker.updateAndGetReady(mobs, portal, { nowMs: 4000, experimentalFeatures: expOn, policy: polOn });
+  assert.equal(ready.length, 5);
+  const readyIds = ready.map(r => r.id);
+  assert.ok(!readyIds.includes('t0'));
+  assert.ok(!readyIds.includes('v1'));
+  assert.ok(!readyIds.includes('out1'));
+  assert.ok(!readyIds.includes('pet-off'));
+});
+
+test('Stage 5 Mode B: hybrid queue-until-loaded holds unloaded chunks, spawns loaded, bounds FIFO and TTL', async () => {
+  const mod = await loadEsmScript('entity-mode-b.js');
+
+  const q = mod.createChunkLoadSpawnQueue({ maxSize: 3, ttlMs: 10000 });
+  const loadedDim = makeFakeDim();
+  const unloadedDim = {
+    getBlock() {
+      throw new Error('Chunk not loaded');
+    }
+  };
+
+  assert.equal(mod.isChunkLoadedAt(loadedDim, { x: 0, y: 64, z: 0 }), true);
+  assert.equal(mod.isChunkLoadedAt(unloadedDim, { x: 0, y: 64, z: 0 }), false);
+
+  // Enqueue 4 entries into maxSize=3 queue -> oldest evicted cleanly
+  const e1 = q.enqueue({ transferId: 't1', payload: { typeId: 'minecraft:cow' }, isLoaded: false }, 1000);
+  const e2 = q.enqueue({ transferId: 't2', payload: { typeId: 'minecraft:pig' }, isLoaded: true }, 1100);
+  const e3 = q.enqueue({ transferId: 't3', payload: { typeId: 'minecraft:sheep' }, isLoaded: false }, 1200);
+  assert.equal(e1.evicted, null);
+  assert.equal(e2.evicted, null);
+  assert.equal(e3.evicted, null);
+  const e4 = q.enqueue({ transferId: 't4', payload: { typeId: 'minecraft:goat' }, isLoaded: true }, 1300);
+  assert.equal(e4.evicted?.transferId, 't1');
+  assert.equal(q.size(), 3);
+
+  // Drain: t2 and t4 spawn & dequeue; t3 held because unloaded
+  const spawnedIds = [];
+  const res1 = await q.drainLoaded({
+    nowMs: 2000,
+    resolveDimension: (entry) => entry.isLoaded ? loadedDim : unloadedDim,
+    resolveLocation: () => ({ x: 0, y: 64, z: 0 }),
+    onSpawn: async (entry) => {
+      spawnedIds.push(entry.transferId);
+      return { ok: true };
+    }
+  });
+  assert.deepEqual(spawnedIds.sort(), ['t2', 't4']);
+  assert.equal(res1.held, 1);
+  assert.equal(res1.remaining, 1);
+  assert.equal(q.has('t3'), true);
+
+  // TTL expiry evicts t3 cleanly
+  const res2 = await q.drainLoaded({
+    nowMs: 20000,
+    resolveDimension: () => unloadedDim,
+    resolveLocation: () => ({ x: 0, y: 64, z: 0 }),
+    onSpawn: async () => ({ ok: true })
+  });
+  assert.equal(res2.expired.length, 1);
+  assert.equal(res2.expired[0].transferId, 't3');
+  assert.equal(res2.remaining, 0);
+});
+
+test('Stage 5 Mode B: composite vehicle passenger handling and offline-owner pet hold policy', async () => {
+  const mod = await loadEsmScript('entity-mode-b.js');
+
+  // Boat with 2 passengers succeeds and deduplicates repeated passenger
+  const boatGroup = mod.buildCompositeVehicleGroup(
+    { id: 'boat-1', typeId: 'minecraft:boat' },
+    [
+      { id: 'p-1', typeId: 'minecraft:cow', nameTag: 'Bessie' },
+      { id: 'p-1', typeId: 'minecraft:cow', nameTag: 'Bessie' },
+      { id: 'p-2', typeId: 'minecraft:sheep', nameTag: 'Woolly' }
+    ],
+    { policy: { mode: 'all_allowed' }, groupId: 'g-boat' }
+  );
+  assert.equal(boatGroup.ok, true);
+  assert.equal(boatGroup.count, 3);
+  assert.equal(boatGroup.members[0].entity.compositeGroup.role, 'vehicle');
+  assert.equal(boatGroup.members[0].entity.compositeGroup.passengerCount, 2);
+  assert.equal(boatGroup.members[1].entity.compositeGroup.role, 'passenger');
+  assert.equal(boatGroup.members[1].entity.compositeGroup.seatIndex, 0);
+  assert.equal(boatGroup.members[2].entity.compositeGroup.seatIndex, 1);
+
+  // Minecart with camel/mobs exceeding maxBatch 5 fails atomically (never drops passengers)
+  const tooMany = mod.buildCompositeVehicleGroup(
+    { id: 'cart-1', typeId: 'minecraft:minecart' },
+    [
+      { id: 'r1', typeId: 'minecraft:cow' },
+      { id: 'r2', typeId: 'minecraft:cow' },
+      { id: 'r3', typeId: 'minecraft:cow' },
+      { id: 'r4', typeId: 'minecraft:cow' },
+      { id: 'r5', typeId: 'minecraft:cow' }
+    ],
+    { policy: { mode: 'all_allowed' }, maxBatch: 5 }
+  );
+  assert.equal(tooMany.ok, false);
+  assert.equal(tooMany.error, 'composite_batch_limit_exceeded');
+
+  // Camel with player passenger rejected in unattended mode
+  const playerRider = mod.buildCompositeVehicleGroup(
+    { id: 'camel-1', typeId: 'minecraft:camel' },
+    [{ id: 'pl-1', typeId: 'minecraft:player' }],
+    { policy: { mode: 'all_allowed' } }
+  );
+  assert.equal(playerRider.ok, false);
+  assert.equal(playerRider.error, 'player_passenger_present');
+
+  // Oversized passenger fails 32 KiB cap atomically
+  const bigRider = mod.buildCompositeVehicleGroup(
+    { id: 'boat-2', typeId: 'minecraft:chest_boat' },
+    [{ id: 'r-big', typeId: 'minecraft:llama', equipment: [{ typeId: 'minecraft:written_book', lore: ['y'.repeat(40000)] }] }],
+    { policy: { mode: 'all_allowed' } }
+  );
+  assert.equal(bigRider.ok, false);
+  assert.equal(bigRider.error, 'entity_payload_too_large');
+
+  // Offline-owner pet hold policy
+  const online = new Set(['player-a']);
+  assert.equal(mod.evaluateOwnerPresence({ ownerPlayerId: 'player-a' }, online).action, 'allow_owned');
+  assert.equal(mod.evaluateOwnerPresence({ ownerPlayerId: 'player-b' }, online).action, 'hold_offline_owner');
+  assert.equal(mod.evaluateOwnerPresence({ ownerPlayerId: null }, online).action, 'allow_unattended');
 });
