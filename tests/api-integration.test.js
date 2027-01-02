@@ -78,7 +78,7 @@ test('live API + MariaDB 0.9.3 auto FB username, single-player rejoin, PCD immed
     assert.equal(sql("SHOW COLUMNS FROM fb_pcd_members LIKE 'join_mode'").includes('contributor'), false);
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='force_auto_if_sync'"), 'true');
     assert.equal(sql("SELECT value_json FROM fb_settings WHERE setting_key='shared_pcd_enabled'"), 'true');
-    assert.equal(sql("SELECT version FROM fb_consent_docs WHERE document_key='mandatory-core' AND is_active=1"), '2026-12-28-beta-2');
+    assert.equal(sql("SELECT version FROM fb_consent_docs WHERE document_key='mandatory-core' AND is_active=1"), '2027-01-02-beta-3');
 
     // 2. DB cleanup & fb_ prefix verification.
     const tables = sql('SHOW TABLES').split('\n').filter(Boolean);
@@ -635,7 +635,7 @@ test('FB122526-1226 Stage 2: Ownership PCD, 2-phase entity transfers, AppSec T-0
       const obs = await req('/v1/onboarding/observe', 'POST', { serverId, playerName: rawName }, tok);
       assert.equal(obs.status, 200);
       const acc = await req('/v1/consent/accept', 'POST', {
-        sessionId: obs.json.sessionId, serverId, documentKey: 'mandatory-core', version: '2026-12-28-beta-2'
+        sessionId: obs.json.sessionId, serverId, documentKey: 'mandatory-core', version: '2027-01-02-beta-3'
       }, tok);
       assert.equal(acc.status, 200);
       createdPlayerIds.push(acc.json.playerId);

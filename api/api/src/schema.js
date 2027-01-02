@@ -773,7 +773,7 @@ async function initDb({ pool, config, ensureAssignedFbUsername, refreshOfflineSe
 
 async function seedMandatoryConsent(pool) {
   const target = pool.penPool || pool;
-  const version = '2026-12-28-beta-2';
+  const version = '2027-01-02-beta-3';
   const [rows] = await target.execute('SELECT document_key, body FROM fb_consent_docs WHERE document_key=? AND version=?', ['mandatory-core', version]);
   if (rows.length) {
     if (String(rows[0].body || '').includes('/futurebridge:pendashboard')) {
@@ -785,18 +785,19 @@ async function seedMandatoryConsent(pool) {
     return;
   }
   const body = [
-    'FutureBridge Mandatory Consent — Privacy Policy & Terms of Service (Beta 2026-12-28)',
+    'FutureBridge Mandatory Consent — Privacy Policy & Terms of Service (Beta 2027-01-02)',
     '',
     'PRIVACY POLICY SUMMARY:',
     '- When XUID lookup is enabled, FutureBridge performs a server-side Bedrock XUID lookup via third-party processor mc-api.io using your Xbox gamertag to recognize your account across username changes.',
     '- Raw Minecraft XUIDs and raw Minecraft usernames are NEVER stored in MariaDB, logs, caches, or exports; only a domain-separated keyed HMAC-SHA-256 digest of your XUID (minecraft-xuid-hmac) and a keyed HMAC-SHA-256 username digest are saved for lookup.',
     '- Stored data: opaque FutureBridge Player ID (fb_ppi) referencing all PCDs, chests, snapshots, and presence; custom FB username, consent version/timestamp, Cloud data (inventory, hotbar, armor, offhand, books, bundles, shulkers), extended player state, presence, portal links, and ephemeral cross-chat (purged after 2 minutes).',
+    '- Persistent companion/pet ownership (fb_pcd_ownership): stores only your opaque fb_ppi owner ID, pcd_id, entity type/custom name, transfer status, and last server/dimension (zero raw XUIDs or usernames). Associated fb_pcd_ownership and fb_entity_transfers records are removed on player deletion.',
     '- Cloud PINs and recovery codes are stored only as salted scrypt hashes. Operator Management is opt-in per Profile and Cloud.',
     '- Data export links expire after 12 hours. Deletion requests have a 24-hour grace period (48 hours for unowned shared Clouds).',
     '',
     'TERMS OF SERVICE SUMMARY:',
     '- Do NOT exploit bugs, duplicate items, bypass Force Auto IF-Sync, cheat, brute-force credentials, harass/spam in cross-chat, or interfere with FutureBridge servers/APIs.',
-    '- Shared Pool Clouds have NO per-player ownership tracking; merging your dormant Cloud into a shared Pool Cloud is permanent.',
+    '- Shared Pool Clouds have NO per-player item ownership tracking; merging your dormant Cloud into a shared Pool Cloud is permanent. By contrast, accompanied companions/pets retain explicit fb_pcd_ownership records tied to your fb_ppi and can be recovered when quarantined via /futurebridge:pen → My Companions.',
     '- Keep your PIN, recovery code, and export links private. Operators may temporarily freeze accounts/Clouds or reset PINs upon request for safety.',
     '- Beta disclaimer: provided as-is during beta testing. Full documents: PRIVACY_POLICY.md & TERMS_OF_SERVICE.md.',
     '',
@@ -805,7 +806,7 @@ async function seedMandatoryConsent(pool) {
   await target.execute("UPDATE fb_consent_docs SET is_active=0 WHERE document_key='mandatory-core' AND is_mandatory=1 AND version<>?", [version]);
   await target.execute(
     'INSERT IGNORE INTO fb_consent_docs(document_key,version,title,body,is_mandatory,is_active) VALUES (?,?,?,?,1,1)',
-    ['mandatory-core', version, 'FutureBridge Privacy Policy & Terms of Service (Beta 2026-12-28)', body]
+    ['mandatory-core', version, 'FutureBridge Privacy Policy & Terms of Service (Beta 2027-01-02)', body]
   );
 }
 

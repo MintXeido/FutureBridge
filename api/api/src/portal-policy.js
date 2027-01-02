@@ -205,6 +205,10 @@ function normalizeEntityTransferPolicy(raw = {}, { strict = false } = {}) {
     }
   }
 
+  if (strict && src.allowUnattendedToSleeping !== undefined && typeof src.allowUnattendedToSleeping !== 'boolean') {
+    return { ok: false, error: 'invalid_policy_boolean', message: 'allowUnattendedToSleeping must be a boolean.' };
+  }
+
   const policy = {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_ENTITY_TRANSFER_POLICY.enabled,
     mode,

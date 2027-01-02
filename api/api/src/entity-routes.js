@@ -624,9 +624,17 @@ function createEntityRoutes({
       const batchOpId = typeof b.operationId === 'string' && /^[a-zA-Z0-9_.:-]{1,100}$/.test(b.operationId) ? b.operationId : null;
 
       // Step 1: STEN route validation
-      const { route } = await validateRouteFromSten(sourceServerId, targetServerId);
+      const { route, targetServerRow } = await validateRouteFromSten(sourceServerId, targetServerId);
       if (!route.ok) {
         sendJson(res, route.status, { error: route.error, message: route.message });
+        return true;
+      }
+      const targetStatus = targetServerRow?.status;
+      if (transferMode === 'unattended' && (targetStatus === 'offline' || targetStatus === 'registered') && !policy.allowUnattendedToSleeping) {
+        sendJson(res, 403, {
+          error: 'unattended_target_sleeping',
+          message: 'Unattended entity transfers to sleeping or offline servers are disabled by policy.'
+        });
         return true;
       }
 

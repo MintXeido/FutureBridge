@@ -939,3 +939,31 @@ test('FB122926-0431: admin experimental settings enforce strict boolean allowlis
   assert.match(serverSrc, /experimentalFeatures:\s*await getExperimentalFeatures\(\)/);
   assert.match(serverSrc, /checkEntityExperimentalFlag/);
 });
+
+test('Stage 5: unattended transfer to sleeping/offline server rejected when allowUnattendedToSleeping is false', async () => {
+  const { call, state } = createHarness();
+  state.servers.set('sB', { server_id: 'sB', status: 'offline', auth_token_hash: 'hB' });
+  state.policy = { ...state.policy, enabled: true, mode: 'all_allowed', allowUnattendedToSleeping: false };
+
+  const blocked = await call('POST', '/v1/entities/stage', {
+    sourceServerId: 'sA',
+    targetServerId: 'sB',
+    operationId: 'op-sleep-blocked-1',
+    transferMode: 'unattended',
+    entities: [{ entity: { typeId: 'minecraft:sheep', health: 8, maxHealth: 8 } }]
+  }, 'tokA');
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.error, 'unattended_target_sleeping');
+
+  // When allowUnattendedToSleeping is enabled, staging unattended transfer to offline server is allowed.
+  state.policy = { ...state.policy, allowUnattendedToSleeping: true };
+  const allowed = await call('POST', '/v1/entities/stage', {
+    sourceServerId: 'sA',
+    targetServerId: 'sB',
+    operationId: 'op-sleep-allowed-1',
+    transferMode: 'unattended',
+    entities: [{ entity: { typeId: 'minecraft:sheep', health: 8, maxHealth: 8 } }]
+  }, 'tokA');
+  assert.equal(allowed.status, 201);
+  assert.equal(allowed.body.staged.length, 1);
+});

@@ -603,3 +603,24 @@ test('FB122526-1226: validateEntityPortalRoute enforces active enrollment, block
     portalsEnabled: true, activePortalPairExists: true
   }).ok, true);
 });
+
+test('Stage 5: allowUnattendedToSleeping defaults false and validates strictly as boolean', () => {
+  assert.equal(DEFAULT_ENTITY_TRANSFER_POLICY.allowUnattendedToSleeping, false);
+  assert.equal(normalizeEntityTransferPolicy({}).allowUnattendedToSleeping, false);
+  assert.equal(normalizeEntityTransferPolicy({ allowUnattendedToSleeping: true }).allowUnattendedToSleeping, true);
+  assert.equal(normalizeEntityTransferPolicy({ allowUnattendedToSleeping: 'yes' }, { strict: false }).allowUnattendedToSleeping, false);
+
+  const okTrue = normalizeEntityTransferPolicy({ allowUnattendedToSleeping: true }, { strict: true });
+  assert.equal(okTrue.ok, true);
+  assert.equal(okTrue.policy.allowUnattendedToSleeping, true);
+
+  const okFalse = normalizeEntityTransferPolicy({ allowUnattendedToSleeping: false }, { strict: true });
+  assert.equal(okFalse.ok, true);
+  assert.equal(okFalse.policy.allowUnattendedToSleeping, false);
+
+  for (const bad of ['true', '1', 1, 0, null, {}]) {
+    const res = normalizeEntityTransferPolicy({ allowUnattendedToSleeping: bad }, { strict: true });
+    assert.equal(res.ok, false, `Expected strict rejection for ${JSON.stringify(bad)}`);
+    assert.equal(res.error, 'invalid_policy_boolean');
+  }
+});
