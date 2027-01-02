@@ -173,7 +173,7 @@ test('experimental feature gate defaults OFF fail-closed and main.js obeys safet
   assert.equal(mod.isEntityTransferFeatureEnabled({ entityPortalSync: true }, { enabled: true }), true);
 
   const mainJs = fs.readFileSync(path.join(ADDON_SCRIPTS, 'main.js'), 'utf8');
-  assert.ok(mainJs.includes('let experimentalFeaturesCached = { entityPortalSync: false };'));
+  assert.ok(mainJs.includes('let experimentalFeaturesCached = { entityPortalSync: false, customPcdEntries: false };'));
   assert.ok(mainJs.includes('fb_pending_commits'));
   assert.ok(mainJs.includes('fb_spawned_transfers'));
   assert.ok(mainJs.includes('fb_portal_must_exit'));
