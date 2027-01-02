@@ -198,11 +198,11 @@ function createCloudStore() {
       if (method === HttpRequestMethod.Post && url.endsWith('/custom/batch')) {
         const match = url.match(/\/v1\/chests\/([^/]+)\/custom\/batch/);
         const playerId = decodeURIComponent(match[1]);
-        for (const op of parsed.operations || []) {
+        for (const op of parsed.ops || []) {
           const mapKey = `${playerId}:${op.namespace}:${op.key}`;
-          if (op.type === 'delete') {
+          if (op.op === 'delete') {
             entries.delete(mapKey);
-          } else if (op.type === 'set') {
+          } else if (op.op === 'set') {
             const existing = entries.get(mapKey);
             entries.set(mapKey, {
               entryId: existing ? existing.entryId : `ce-${nextEntryId++}`,
