@@ -929,11 +929,11 @@ test('FB122926-0431: admin experimental settings enforce strict boolean allowlis
   assert.equal(okEnable.status, 200);
   assert.deepEqual(okEnable.body.features, { entityPortalSync: true });
   assert.equal(audits.at(-1).ev, 'experimental_feature_updated');
-  assert.equal(audits.at(-1).outcome, 'entityPortalSync=true');
+  assert.equal(audits.at(-1).outcome, 'eps=1,cpcd=0');
 
   // Verify server.js exposes experimentalFeatures in summary, heartbeat, and POST /v1/sten/settings/experimental
   const serverSrc = fs.readFileSync(path.resolve(__dirname, '../api/api/src/server.js'), 'utf8');
-  assert.match(serverSrc, /DEFAULT_EXPERIMENTAL_FEATURES\s*=\s*Object\.freeze\(\{\s*entityPortalSync:\s*false\s*\}\)/);
+  assert.match(serverSrc, /DEFAULT_EXPERIMENTAL_FEATURES\s*=\s*Object\.freeze\(\{\s*entityPortalSync:\s*false,\s*customPcdEntries:\s*false\s*\}\)/);
   assert.match(serverSrc, /url\.pathname === '\/v1\/sten\/settings\/experimental'/);
   assert.match(serverSrc, /authorizeSpiServer\(req, serverId\)/);
   assert.match(serverSrc, /experimentalFeatures:\s*await getExperimentalFeatures\(\)/);
