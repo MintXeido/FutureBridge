@@ -506,7 +506,7 @@ test('IPC-08 & IPC-09: onFSyncProcess async_window, PII rejection, and leave_col
     ScriptEventSource,
     apiRequest: async (url, method, body) => {
       calls.push({ url, method, body });
-      return { status: 200, body: JSON.stringify({ appliedCount: body?.operations?.length || 0, rejectedCount: 0 }) };
+      return { status: 200, body: JSON.stringify({ appliedCount: body?.ops?.length || 0, rejectedCount: 0 }) };
     },
     HttpRequestMethod,
     isEnrolled: () => true,
@@ -544,8 +544,8 @@ test('IPC-08 & IPC-09: onFSyncProcess async_window, PII rejection, and leave_col
   const fsyncRes = await bridge.runCustomFSync(player, session, { syncOrigin: 'fsync', operationId: 'op-a' });
   assert.equal(fsyncRes.appliedCount, 1);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].body.operations.length, 1);
-  assert.equal(calls[0].body.operations[0].payload.level, 2);
+  assert.equal(calls[0].body.ops.length, 1);
+  assert.equal(calls[0].body.ops[0].payload.level, 2);
 
   // Leave sync_tick preserves token across afterEvents.playerLeave until waitAndFlush completes.
   const leaveHandle = bridge.startLeaveCustomFSync(player, session, { operationId: 'op-leave' });
@@ -572,7 +572,7 @@ test('IPC-11: zero-dependency SDK round-trips with custom-pcd-bridge.js', async 
     apiRequest: async (url, method, body) => {
       if (url.endsWith('/batch')) {
         batches.push(body);
-        return { status: 200, body: JSON.stringify({ appliedCount: body.operations.length, rejectedCount: 0 }) };
+        return { status: 200, body: JSON.stringify({ appliedCount: body.ops.length, rejectedCount: 0 }) };
       }
       return { status: 200, body: '{}' };
     },
@@ -606,8 +606,8 @@ test('IPC-11: zero-dependency SDK round-trips with custom-pcd-bridge.js', async 
   const res = await bridge.runCustomFSync(player, session, { syncOrigin: 'manual', operationId: 'op-sdk' });
   assert.equal(res.appliedCount, 2);
   assert.equal(batches.length, 1);
-  const setOp = batches[0].operations.find(o => o.type === 'set');
-  const delOp = batches[0].operations.find(o => o.type === 'delete');
+  const setOp = batches[0].ops.find(o => o.op === 'set');
+  const delOp = batches[0].ops.find(o => o.op === 'delete');
   assert.deepEqual(setOp.payload, bigPayload);
   assert.equal(delOp.key, 'old_key');
 

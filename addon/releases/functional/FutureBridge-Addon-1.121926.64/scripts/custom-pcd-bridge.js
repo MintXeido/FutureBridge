@@ -541,7 +541,7 @@ export function createCustomPcdBridge({
       return;
     }
     const op = {
-      type: "set",
+      op: "set",
       namespace: ns,
       key,
       schemaVersion,
@@ -668,7 +668,7 @@ export function createCustomPcdBridge({
     const key = normalizeEntryKey(msg.key);
     if (!key) return;
     queueFsyncOp(tokenRec, ns, {
-      type: "delete",
+      op: "delete",
       namespace: ns,
       key
     });
@@ -949,10 +949,10 @@ export function createCustomPcdBridge({
   }
 
   async function flushCollectorBatch(collector, operationId, syncOrigin) {
-    const operations = Array.from(collector.opsByKey.values()).map(x => x.op);
+    const ops = Array.from(collector.opsByKey.values()).map(x => x.op);
     let appliedCount = 0;
     let rejectedCount = 0;
-    if (operations.length === 0) {
+    if (ops.length === 0) {
       return { appliedCount: 0, rejectedCount: 0, skippedBatch: true };
     }
     const resp = await apiRequest(
@@ -961,7 +961,7 @@ export function createCustomPcdBridge({
       {
         operationId: operationId || `fsync-${nowFn()}-${Math.random().toString(36).slice(2, 10)}`,
         syncOrigin,
-        operations
+        ops
       }
     );
     if (resp?.status === 403) {
@@ -969,12 +969,12 @@ export function createCustomPcdBridge({
     }
     if (resp && resp.status >= 200 && resp.status < 300) {
       const body = parseJsonResponse(resp);
-      appliedCount = Number.isInteger(body.appliedCount) ? body.appliedCount : operations.length;
+      appliedCount = Number.isInteger(body.appliedCount) ? body.appliedCount : ops.length;
       rejectedCount = Number.isInteger(body.rejectedCount) ? body.rejectedCount : 0;
       return { appliedCount, rejectedCount };
     }
     warnThrottled("fsync_batch_err", `POST custom/batch HTTP ${resp?.status}`);
-    return { appliedCount: 0, rejectedCount: operations.length, error: "http_error" };
+    return { appliedCount: 0, rejectedCount: ops.length, error: "http_error" };
   }
 
   async function runCustomFSync(player, session, { syncOrigin = "manual", operationId = null, pcdId = null } = {}) {
