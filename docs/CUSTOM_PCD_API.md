@@ -244,9 +244,6 @@ Response (`200 OK`):
 - First application: `status: "applied"`, `operationId`, `appliedCount`, `pcdRevision`, `results[]` (`status`: `"created"`, `"updated"`, `"deleted"`, or `"absent"`).
 - Replayed `operationId`: `status: "already-applied"` with the stored summary from `fb_pcd_ops`.
 
-> [!NOTE]
-> **Implementation note (`custom-pcd-bridge.js` vs `server.js`):** As of `20e4195`, `api/api/src/server.js` reads `b.ops` (with `op: "set" | "delete"`), whereas `addon/releases/functional/FutureBridge-Addon-1.121926.64/scripts/custom-pcd-bridge.js` currently posts `operations` (with `type: "set" | "delete"`). That payload-shape mismatch should be aligned in a follow-up code fix PR.
-
 ### 4.4 Delete Entry — `DELETE /v1/chests/:playerId/custom/:namespace/:key`
 
 Deletes an entry from the player's personal PCD (`200 OK` `{ "status": "deleted", "entryId", "pcdId", "namespace", "key" }`), or returns `404 custom_entry_not_found`, `423 entry_frozen`, or `409 entry_claimed`.
