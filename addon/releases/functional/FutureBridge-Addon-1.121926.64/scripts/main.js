@@ -1,9 +1,10 @@
-import { world, system, ItemStack, EnchantmentTypes, EquipmentSlot, EntityComponentTypes, BlockPermutation, CommandPermissionLevel, CustomCommandStatus, CustomCommandParamType, GameMode } from "@minecraft/server";
+import { world, system, ItemStack, EnchantmentTypes, EquipmentSlot, EntityComponentTypes, BlockPermutation, CommandPermissionLevel, CustomCommandStatus, CustomCommandParamType, GameMode, ScriptEventSource } from "@minecraft/server";
 import { ActionFormData, ModalFormData } from "@minecraft/server-ui";
 import { http, HttpRequest, HttpRequestMethod, HttpHeader } from "@minecraft/server-net";
 import { transferPlayer } from "@minecraft/server-admin";
 import { openMyApiMenu } from "./api-admin-ui.js";
 import { parseCtpArgs, resolveCoordToken, resolveLocalPlayers } from "./ctp.js";
+import { createCustomPcdBridge } from "./custom-pcd-bridge.js";
 import { findSafeEntityExit, isPointInPortalAabb } from "./entity-spawn.js";
 import {
   ENTITY_MAX_BATCH_SIZE,
@@ -62,7 +63,7 @@ let lockdownModeCached = false;
 const PENDING_COMMITS_KEY = "fb_pending_commits";
 const SPAWNED_TRANSFERS_KEY = "fb_spawned_transfers";
 const PORTAL_MUST_EXIT_KEY = "fb_portal_must_exit";
-let experimentalFeaturesCached = { entityPortalSync: false };
+let experimentalFeaturesCached = { entityPortalSync: false, customPcdEntries: false };
 let entityTransferPolicyCached = {
   enabled: false,
   mode: "companions_only",
@@ -982,7 +983,7 @@ async function verifyEnrollment(options = {}) {
     enrollmentVerified = false;
     enrollmentCheckAttempted = false;
     enrollmentAuthRejected = false;
-    experimentalFeaturesCached = { entityPortalSync: false };
+    experimentalFeaturesCached = { entityPortalSync: false, customPcdEntries: false };
     entityTransferPolicyCached = { ...entityTransferPolicyCached, enabled: false };
     clearAllKnownPortals();
     return false;
@@ -1068,8 +1069,12 @@ async function verifyEnrollment(options = {}) {
     panicModeCached = profileBody.panicMode === true;
     lockdownModeCached = profileBody.lockdownMode === true;
     experimentalFeaturesCached = {
-      entityPortalSync: profileBody.experimentalFeatures?.entityPortalSync === true
+      entityPortalSync: profileBody.experimentalFeatures?.entityPortalSync === true,
+      customPcdEntries: profileBody.experimentalFeatures?.customPcdEntries === true
     };
+    if (typeof profileBody.entropySeed === "string" && profileBody.entropySeed.length > 0) {
+      customPcdBridge.reseedEntropy(profileBody.entropySeed);
+    }
     if (profileBody.entityTransferPolicy && typeof profileBody.entityTransferPolicy === "object") {
       entityTransferPolicyCached = {
         ...entityTransferPolicyCached,
@@ -1632,6 +1637,10 @@ async function runRefreshOnboarding(player, showForm=true) {
             sharedPcdEnabledCached = sum.sharedPcdEnabled !== false;
             autoIfSyncState.set(player.id, sum.effectiveAutoIfSync !== false);
             crossMessagingState.set(player.id, sum.crossMessaging !== false);
+            const curOnb = onboarding.get(player.id);
+            if (curOnb && sum?.pcd?.pcdId) {
+              onboarding.set(player.id, { ...curOnb, ownPcdId: sum.pcd.pcdId });
+            }
             syncPlayerNameTag(player, sum);
             if (forceAutoIfSyncCached || sum.autoIfSync !== false) {
               const s = onboarding.get(player.id);
@@ -1750,6 +1759,12 @@ async function storePlayerData(player, session, { syncOrigin = "manual" } = {}) 
     if (response.status === 403) { syncFailed = true; tellRaw(player, "fb.msg.manual_store_disabled"); return false; }
     if (response.status < 200 || response.status >= 300) throw new Error(`Chest merge returned HTTP ${response.status}: ${response.body}`);
     const merged = parseBody(response, "Chest merge");
+    const mergedOwnPcdId = merged.ownPcdId || session.ownPcdId || merged.pcdId || null;
+    if (mergedOwnPcdId) {
+      session.ownPcdId = mergedOwnPcdId;
+      const curOnb = onboarding.get(player.id);
+      if (curOnb) onboarding.set(player.id, { ...curOnb, ownPcdId: mergedOwnPcdId });
+    }
     const chestResponse = await apiRequest(chestPath(session), HttpRequestMethod.Get);
     if (chestResponse.status === 428) { invalidateConsent(player); tellRaw(player, "fb.consent.required"); return false; }
     if (chestResponse.status < 200 || chestResponse.status >= 300) throw new Error(`Chest verification returned HTTP ${chestResponse.status}: ${chestResponse.body}`);
@@ -1769,6 +1784,14 @@ async function storePlayerData(player, session, { syncOrigin = "manual" } = {}) 
       });
     } catch (stateErr) {
       console.warn(`[FutureBridge State] Could not save extended state snapshot for ${logPlayerRef(player, session)}: ${stateErr}`);
+    }
+
+    if (experimentalFeaturesCached.customPcdEntries === true) {
+      await customPcdBridge.runCustomFSync(player, session, {
+        syncOrigin,
+        operationId,
+        pcdId: session.ownPcdId || merged.pcdId || null
+      });
     }
 
     // Only clear local inventory & equipment AFTER merge AND read-back verification succeed.
@@ -1893,6 +1916,12 @@ async function restoreCloudChest(player, session, { isAutoIsync = false } = {}) 
     if (response.status === 428) { invalidateConsent(player); tellRaw(player, "fb.consent.required"); return; }
     if (response.status < 200 || response.status >= 300) throw new Error(`Cloud chest GET returned HTTP ${response.status}: ${response.body}`);
     const chest = parseBody(response, "Cloud chest GET");
+    const chestOwnPcdId = chest.ownPcdId || session.ownPcdId || chest.pcdId || null;
+    if (chestOwnPcdId) {
+      session.ownPcdId = chestOwnPcdId;
+      const curOnb = onboarding.get(player.id);
+      if (curOnb) onboarding.set(player.id, { ...curOnb, ownPcdId: chestOwnPcdId });
+    }
     const allEntries = Array.isArray(chest.entries) ? chest.entries : [];
     const rawEntries = [];
     for (const e of allEntries) {
@@ -1936,6 +1965,12 @@ async function restoreCloudChest(player, session, { isAutoIsync = false } = {}) 
       }
       console.warn(`[FutureBridge Chest] RESTORE found no available entries; ${logPlayerRef(player, session)}; frozen=${skippedFrozen}; revision=${chest.revision}; available=${chest.availableCount}`);
       await restoreExtendedPlayerState(player, session);
+      if (experimentalFeaturesCached.customPcdEntries === true) {
+        await customPcdBridge.runCustomISync(player, session, {
+          isAutoIsync,
+          pcdId: chest.ownPcdId || session.ownPcdId || chest.pcdId || null
+        });
+      }
       return;
     }
     console.warn(`[FutureBridge Chest] RESTORE started; ${logPlayerRef(player, session)}; entries=${entries.length}; frozen=${skippedFrozen}; isAutoIsync=${isAutoIsync}; revision=${chest.revision}`);
@@ -1983,6 +2018,12 @@ async function restoreCloudChest(player, session, { isAutoIsync = false } = {}) 
     }
     if (failures.length > 8) tellRaw(player, "fb.msg.restore_more_err", [failures.length - 8]);
     await restoreExtendedPlayerState(player, session);
+    if (experimentalFeaturesCached.customPcdEntries === true) {
+      await customPcdBridge.runCustomISync(player, session, {
+        isAutoIsync,
+        pcdId: chest.ownPcdId || session.ownPcdId || chest.pcdId || null
+      });
+    }
     if (deferred > 0 || failures.length > 0) syncFailed = true;
     if (syncMessagesState.get(player.id) === true || deferred > 0 || failures.length > 0) {
       tellRaw(player, "fb.msg.restore_summary", [restored, deferred]);
@@ -2091,8 +2132,12 @@ if (world.beforeEvents?.playerLeave) {
       const state = collectPlayerState(player, session);
       const { globalState, serverState } = collectExtendedPlayerState(player);
       const opId = `fsync-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const leaveCustomSync = experimentalFeaturesCached.customPcdEntries === true
+        ? customPcdBridge.startLeaveCustomFSync(player, session, { operationId: opId, pcdId: session.ownPcdId || null })
+        : { active: false };
       system.run(() => {
         void (async () => {
+          const customLeavePromise = leaveCustomSync.active ? leaveCustomSync.waitAndFlush() : null;
           try {
             let mergeOk = false;
             if (state.inventory.length || state.equipment.length) {
@@ -2111,6 +2156,10 @@ if (world.beforeEvents?.playerLeave) {
             console.warn(`[FutureBridge IF-Sync] F-Sync completed on leave for ${logPlayerRef(player, session)}; dirty=${mergeOk && (state.inventory.length + state.equipment.length) > 0}.`);
           } catch (error) {
             console.warn(`[FutureBridge IF-Sync] F-Sync failed on leave for ${logPlayerRef(player, session)}: ${error}`);
+          } finally {
+            if (customLeavePromise) {
+              try { await customLeavePromise; } catch {}
+            }
           }
         })();
       });
@@ -2123,6 +2172,7 @@ world.afterEvents.playerLeave.subscribe(event=>{
   cancelPendingJoinAction(event.playerId);
   playerInitialSpawnAt.delete(event.playerId);
   const departing = onboarding.get(event.playerId);
+  customPcdBridge.handleAfterPlayerLeave(event.playerId, departing?.playerId || null);
   const leavePos = lastLeavePositions.get(event.playerId) || null;
   lastLeavePositions.delete(event.playerId);
   const wasRedirected = lastSessionRedirected.has(event.playerId);
@@ -2891,18 +2941,25 @@ async function openStenExperimentalFeaturesMenu(player, summaryData) {
   let entityPortalSync = typeof summaryEntityPortalSync === "boolean"
     ? summaryEntityPortalSync
     : experimentalFeaturesCached.entityPortalSync === true;
+  const summaryCustomPcdEntries = summaryData?.features?.experimentalFeatures?.customPcdEntries;
+  let customPcdEntries = typeof summaryCustomPcdEntries === "boolean"
+    ? summaryCustomPcdEntries
+    : experimentalFeaturesCached.customPcdEntries === true;
   while (isPlayerValid(player)) {
     const stateLabel = entityPortalSync ? "ON" : "OFF";
+    const customLabel = customPcdEntries ? "ON" : "OFF";
     const form = new ActionFormData()
       .title(rawTrans("fb.sten.exp_title"))
       .body(rawLines([
         rawTrans("fb.sten.exp_warning"),
-        rawTrans("fb.sten.exp_entity_status", [stateLabel])
+        rawTrans("fb.sten.exp_entity_status", [stateLabel]),
+        `Custom PCD Entries (Add-On Bridge): ${customLabel}`
       ]))
       .button(rawTrans(entityPortalSync ? "fb.sten.exp_entity_disable" : "fb.sten.exp_entity_enable"))
+      .button(customPcdEntries ? "Disable Custom PCD Entries" : "Enable Custom PCD Entries")
       .button(rawTrans("fb.menu.back"));
     const res = await form.show(player);
-    if (res.canceled || res.selection === 1) return;
+    if (res.canceled || res.selection === 2) return;
     if (res.selection === 0) {
       const nextEnabled = !entityPortalSync;
       const up = await apiRequest('/v1/sten/settings/experimental', HttpRequestMethod.Post, {
@@ -2912,8 +2969,28 @@ async function openStenExperimentalFeaturesMenu(player, summaryData) {
       if (up.status < 300) {
         const body = parseBody(up, "Experimental Features");
         entityPortalSync = body?.experimentalFeatures?.entityPortalSync === true;
-        experimentalFeaturesCached = { entityPortalSync };
+        customPcdEntries = typeof body?.experimentalFeatures?.customPcdEntries === "boolean"
+          ? body.experimentalFeatures.customPcdEntries
+          : customPcdEntries;
+        experimentalFeaturesCached = { entityPortalSync, customPcdEntries };
         tellRaw(player, entityPortalSync ? "fb.sten.exp_entity_on" : "fb.sten.exp_entity_off");
+      } else {
+        tellRaw(player, "fb.sten.exp_update_failed");
+      }
+    } else if (res.selection === 1) {
+      const nextEnabled = !customPcdEntries;
+      const up = await apiRequest('/v1/sten/settings/experimental', HttpRequestMethod.Post, {
+        serverId: currentServerId(),
+        features: { customPcdEntries: nextEnabled }
+      });
+      if (up.status < 300) {
+        const body = parseBody(up, "Experimental Features");
+        entityPortalSync = typeof body?.experimentalFeatures?.entityPortalSync === "boolean"
+          ? body.experimentalFeatures.entityPortalSync
+          : entityPortalSync;
+        customPcdEntries = body?.experimentalFeatures?.customPcdEntries === true;
+        experimentalFeaturesCached = { entityPortalSync, customPcdEntries };
+        tell(player, customPcdEntries ? "Custom PCD Entries ENABLED (experimental)." : "Custom PCD Entries DISABLED.");
       } else {
         tellRaw(player, "fb.sten.exp_update_failed");
       }
@@ -3107,7 +3184,7 @@ async function openStenDashboard(player) {
           onSharedPcdChanged: (val) => { sharedPcdEnabledCached = val !== false; },
           onResetServerConfig: () => {
             bridgeConfig = undefined; enrollmentVerified = false; enrollmentCheckAttempted = false; enrollmentAuthRejected = false; onboarding.clear();
-            experimentalFeaturesCached = { entityPortalSync: false };
+            experimentalFeaturesCached = { entityPortalSync: false, customPcdEntries: false };
             entityTransferPolicyCached = { ...entityTransferPolicyCached, enabled: false };
             for (const key of Object.values(CONFIG_KEYS)) { try { world.setDynamicProperty(key, undefined); } catch {} }
             clearAllKnownPortals();
@@ -5355,6 +5432,20 @@ system.runTimeout(() => {
   if (!bridgeConfig) clearAllKnownPortals({ clearCache: true });
   console.warn(`[FutureBridge SPI] Startup config loaded: ${bridgeConfig ? `serverId=${bridgeConfig.serverId}` : "unconfigured"}.`);
 }, 1);
+const customPcdBridge = createCustomPcdBridge({
+  system,
+  world,
+  ScriptEventSource,
+  apiRequest,
+  HttpRequestMethod,
+  isEnrolled,
+  currentServerId,
+  logPlayerRef,
+  isFeatureEnabled: () => experimentalFeaturesCached.customPcdEntries === true,
+  isPlayerValid,
+  visitorModeApplies,
+  invalidateConsent
+});
 system.runTimeout(() => { void verifyEnrollment(); }, 40);
 // Fast local chunk-load portal reconciliation (5s interval, zero API calls; turns off deregistered/stale portals as chunks load).
 system.runInterval(() => {
