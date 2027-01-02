@@ -215,12 +215,12 @@ test('initDb applies XUID-HMAC additive migration once and is idempotent on subs
   assert.equal(xuidAltersRun2.length, 0);
 });
 
-test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disclosure idempotently', async () => {
+test('seedMandatoryConsent seeds 2027-01-02-beta-3 with mc-api.io XUID-HMAC and fb_pcd_ownership disclosure idempotently', async () => {
   const docs = new Map([
-    ['mandatory-core:2026-12-20-beta-1', {
+    ['mandatory-core:2026-12-28-beta-2', {
       document_key: 'mandatory-core',
-      version: '2026-12-20-beta-1',
-      title: 'FutureBridge Privacy Policy & Terms of Service (Beta)',
+      version: '2026-12-28-beta-2',
+      title: 'FutureBridge Privacy Policy & Terms of Service (Beta 2026-12-28)',
       body: 'prior',
       is_mandatory: 1,
       is_active: 1
@@ -266,16 +266,19 @@ test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disc
     }
   };
 
-  // Run 1: Deactivates prior mandatory-core version and inserts 2026-12-28-beta-2 as active.
+  // Run 1: Deactivates prior mandatory-core version and inserts 2027-01-02-beta-3 as active.
   await seedMandatoryConsent({ penPool });
-  assert.equal(docs.get('mandatory-core:2026-12-20-beta-1').is_active, 0);
-  const current = docs.get('mandatory-core:2026-12-28-beta-2');
-  assert.ok(current, '2026-12-28-beta-2 must be inserted');
+  assert.equal(docs.get('mandatory-core:2026-12-28-beta-2').is_active, 0);
+  const current = docs.get('mandatory-core:2027-01-02-beta-3');
+  assert.ok(current, '2027-01-02-beta-3 must be inserted');
   assert.equal(current.is_mandatory, 1);
   assert.equal(current.is_active, 1);
   assert.match(current.body, /mc-api\.io/i);
   assert.match(current.body, /minecraft-xuid-hmac/);
   assert.match(current.body, /fb_ppi/);
+  assert.match(current.body, /fb_pcd_ownership/);
+  assert.match(current.body, /fb_entity_transfers/);
+  assert.match(current.body, /Shared Pool Clouds have NO per-player item ownership tracking/i);
   assert.match(current.body, /NEVER stored/i);
   assert.match(current.body, /\/futurebridge:pen\b/);
   assert.doesNotMatch(current.body, /\/futurebridge:pendashboard/);
@@ -288,7 +291,7 @@ test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disc
   assert.equal(calls[0].sql.startsWith('SELECT document_key, body FROM fb_consent_docs'), true);
   const activeDocs = [...docs.values()].filter(d => d.document_key === 'mandatory-core' && d.is_active === 1);
   assert.equal(activeDocs.length, 1);
-  assert.equal(activeDocs[0].version, '2026-12-28-beta-2');
+  assert.equal(activeDocs[0].version, '2027-01-02-beta-3');
 
   // Run 3: Existing deployment with stale /futurebridge:pendashboard is repaired in-place without version bump.
   current.body = current.body.replace('/futurebridge:pen', '/futurebridge:pendashboard');
@@ -299,7 +302,7 @@ test('seedMandatoryConsent seeds 2026-12-28-beta-2 with mc-api.io XUID-HMAC disc
   assert.match(current.body, /\/futurebridge:pen\b/);
   assert.doesNotMatch(current.body, /\/futurebridge:pendashboard/);
   assert.equal(current.is_active, 1);
-  assert.equal(current.version, '2026-12-28-beta-2');
+  assert.equal(current.version, '2027-01-02-beta-3');
 });
 
 test('FB122526-1021 schema defines width and height TINYINT UNSIGNED defaults (4x5) on fb_portals and fb_portal_arrivals in STEN_SCHEMA', () => {

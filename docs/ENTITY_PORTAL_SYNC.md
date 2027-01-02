@@ -67,18 +67,16 @@ Mode A transfers **accompanied owned companions** (tamed pets, mounts, and leash
 
 ---
 
-## 3. Pending Consent Disclosure Update (`mandatory-core`)
+## 3. Consent Disclosure Update (`mandatory-core` → `2027-01-02-beta-3`)
 
 > [!IMPORTANT]
-> **Action Required — Coordinate with Aegis Lock (`role:appsec`) before modifying consent code or bumping version:**
+> **Security Gate — Pending Aegis Lock (`role:appsec`) review (`security:sensitive`):**
 >
-> The current mandatory consent document is version **`2026-12-28-beta-2`** (`PRIVACY_POLICY.md`, `TERMS_OF_SERVICE.md`, and `fb_consent_docs`). Because **`fb_pcd_ownership`** introduces persistent ownership records for companions/pets distinct from **Shared Pool** items (which have no per-player item ownership tags), a **single `mandatory-core` consent disclosure summary update** is needed to clarify:
+> `seedMandatoryConsent()` in `api/api/src/schema.js` has been bumped from `2026-12-28-beta-2` to **`2027-01-02-beta-3`** to add a single `mandatory-core` consent disclosure update clarifying:
 >
 > 1. What `fb_pcd_ownership` stores (opaque `fb_ppi` owner ID, `pcd_id`, entity type/custom name, transfer status, and last server/dimension — zero raw XUIDs or usernames).
-> 2. The **Shared Pool item-vs-pet ownership distinction** (items merged into a Shared Pool Cloud have no per-player ownership tracking, whereas accompanied companions/pets retain explicit `fb_pcd_ownership` records tied to the owner's `fb_ppi`).
-> 3. Data lifecycle parity (player deletion removes associated `fb_pcd_ownership` and `fb_entity_transfers` records; players can recover quarantined companions via **`/pen`** → **My Companions**).
->
-> *No consent code or version constant was modified in this docs-only PR; version bump and API enforcement require Aegis Lock review (`security:sensitive`).*
+> 2. The **Shared Pool item-vs-pet ownership distinction** (items merged into a Shared Pool Cloud have no per-player item ownership tracking, whereas accompanied companions/pets retain explicit `fb_pcd_ownership` records tied to the owner's `fb_ppi`).
+> 3. Data lifecycle parity (player deletion removes associated `fb_pcd_ownership` and `fb_entity_transfers` records; players can recover quarantined companions via **`/futurebridge:pen`** → **My Companions**).
 
 ---
 

@@ -665,6 +665,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (isset($_POST['enabled'])) {
                 $payload['enabled'] = ($_POST['enabled'] ?? '0') === '1';
             }
+            if (isset($_POST['allow_unattended_to_sleeping']) && in_array((string)$_POST['allow_unattended_to_sleeping'], ['0', '1'], true)) {
+                $payload['allowUnattendedToSleeping'] = (string)$_POST['allow_unattended_to_sleeping'] === '1';
+            }
             if (isset($_POST['mode']) && in_array((string)$_POST['mode'], ['companions_only', 'all_allowed'], true)) {
                 $payload['mode'] = (string)$_POST['mode'];
             }
@@ -828,7 +831,7 @@ if ($tab === 'database' && $sub === 'connections') {
     if (($dir['status'] ?? 0) === 200 && is_array($dir['body'])) $dbInfo = $dir['body'];
 }
 $portalsData = ['portals'=>[],'pairs'=>[],'portalsEnabled'=>true];
-$entityPolicyData = ['policy'=>['enabled'=>false,'mode'=>'companions_only','allowlist'=>[],'denylist'=>['minecraft:villager_v2'],'pairOverrides'=>[]],'tier0HardBlocked'=>[]];
+$entityPolicyData = ['policy'=>['enabled'=>false,'mode'=>'companions_only','allowUnattendedToSleeping'=>false,'allowlist'=>[],'denylist'=>['minecraft:villager_v2'],'pairOverrides'=>[]],'tier0HardBlocked'=>[]];
 $entityTransfers = [];
 $entityTransfersError = null;
 if ($tab === 'portals') {
@@ -1784,6 +1787,7 @@ docker compose --profile web --profile db-console up -d</div>
       $ep = $entityPolicyData['policy'] ?? [];
       $epEnabled = !empty($ep['enabled']);
       $epMode = (string)($ep['mode'] ?? 'companions_only');
+      $epAllowUnattendedSleeping = ($ep['allowUnattendedToSleeping'] ?? false) === true;
       $epAllowlist = is_array($ep['allowlist'] ?? null) ? $ep['allowlist'] : [];
       $epDenylist = is_array($ep['denylist'] ?? null) ? $ep['denylist'] : ['minecraft:villager_v2'];
       $epPairOverrides = is_array($ep['pairOverrides'] ?? null) ? $ep['pairOverrides'] : [];
@@ -1899,6 +1903,16 @@ docker compose --profile web --profile db-console up -d</div>
                 <button class="btn btn-sm" type="submit">Save Mode</button>
               </form>
             </div>
+            <div class="policy-row">
+              <div><div class="strong">Allow Unattended Wake of Sleeping Servers</div><div class="dim small">Default <strong>OFF</strong>. When enabled, unattended entity transfers (e.g. Exaroton/sleeping targets) may wake an offline or registered server. Accompanied player transfers wake regardless.</div></div>
+              <form method="post" action="/dashboard">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="portals">
+                <input type="hidden" name="action" value="entity_policy_update">
+                <input type="hidden" name="allow_unattended_to_sleeping" value="<?= $epAllowUnattendedSleeping ? '0' : '1' ?>">
+                <button class="btn btn-sm <?= $epAllowUnattendedSleeping ? 'btn-danger' : 'btn-primary' ?>" type="submit" aria-pressed="<?= $epAllowUnattendedSleeping ? 'true' : 'false' ?>"><?= $epAllowUnattendedSleeping ? 'ON — Disable Wake' : 'OFF — Enable Wake' ?></button>
+              </form>
+            </div>
             <?php if (!empty($pairs)): ?>
             <div class="policy-row">
               <div><div class="strong">Per-Pair Override</div><div class="dim small">Override entity transfer policy for a specific portal pair.</div></div>
@@ -1958,7 +1972,7 @@ docker compose --profile web --profile db-console up -d</div>
             <div class="card-header"><div><h2 class="card-title">Quarantined &amp; In-Transit Entities (<?= count($entityTransfers) ?>)</h2><p class="card-desc">Recover stuck or quarantined transfers safely. Players can also self-rollback pets via <code>/pen</code>. Zero raw XUIDs or usernames shown.</p></div></div>
             <?php if ($entityTransfersError !== null): ?>
               <div class="state-panel state-panel--error" role="alert">
-                <span class="mentha-gem mentha-gem--red" aria-hidden="true"></span>
+                <span class="mentha-gem mentha-gem--crimson" aria-hidden="true"></span>
                 <div class="state-panel__title">Could Not Load Entity Transfers</div>
                 <p class="state-panel__desc"><?= h($entityTransfersError) ?></p>
               </div>
