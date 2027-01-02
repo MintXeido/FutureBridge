@@ -47,8 +47,14 @@ function parseProperties(filePath) {
   };
 }
 
-function sendJson(res, status, body) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+function sendJson(res, status, body, extraHeaders = null) {
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+  if (extraHeaders && typeof extraHeaders === 'object') {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      if (value !== undefined && value !== null) headers[key] = String(value);
+    }
+  }
+  res.writeHead(status, headers);
   res.end(JSON.stringify(body));
 }
 

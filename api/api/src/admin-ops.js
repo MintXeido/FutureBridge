@@ -19,6 +19,13 @@ const {
 const ADMIN_SESSION_TTL_MS = 30 * 60 * 1000;
 const DELETION_GRACE_MS = 24 * 60 * 60 * 1000;
 
+const {
+  DEFAULT_CUSTOM_PCD_POLICY,
+  POLICY_LIMITS,
+  RESERVED_NAMESPACES,
+  normalizeCustomPcdPolicy
+} = require('./custom-pcd');
+
 function createAdminOps({
   pool,
   sendJson,
@@ -62,8 +69,10 @@ function createAdminOps({
   setPortalFlowBlocked,
   getEntityTransferPolicy = async () => ({}),
   setEntityTransferPolicy = async () => ({ ok: false, error: 'not_configured' }),
-  getExperimentalFeatures = async () => ({ entityPortalSync: false }),
+  getExperimentalFeatures = async () => ({ entityPortalSync: false, customPcdEntries: false }),
   setExperimentalFeatures = async () => ({ ok: false, error: 'not_configured' }),
+  getCustomPcdPolicy = async () => normalizeCustomPcdPolicy(DEFAULT_CUSTOM_PCD_POLICY),
+  setCustomPcdPolicy = async () => ({ ok: false, error: 'not_configured' }),
   tier0HardBlockedEntities = [],
   bumpPortalVersion,
   recalculatePortalPair = null,
@@ -177,6 +186,7 @@ function createAdminOps({
       await penConn.execute('UPDATE fb_onboarding SET player_id=? WHERE player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_pcds SET player_id=? WHERE player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_pcd_chest SET player_id=? WHERE player_id=?', [newId, oldId]);
+      await penConn.execute('UPDATE fb_pcd_custom_entries SET player_id=? WHERE player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_pcd_members SET player_id=? WHERE player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_pcd_ops SET player_id=? WHERE player_id=?', [newId, oldId]);
       await penConn.execute('UPDATE fb_pcd_cooldowns SET player_id=? WHERE player_id=?', [newId, oldId]);
@@ -204,6 +214,7 @@ function createAdminOps({
     try {
       await penConn.execute('UPDATE fb_pcds SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_pcd_chest SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
+      await penConn.execute('UPDATE fb_pcd_custom_entries SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_entity_transfers SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
       await penConn.execute('UPDATE fb_pcd_members SET pcd_id=? WHERE pcd_id=?', [newPcdId, oldPcdId]);
@@ -524,6 +535,7 @@ function createAdminOps({
         SELECT 'ppi' AS k, COUNT(*) AS c FROM fb_ppi
         UNION ALL SELECT 'pcd', COUNT(*) FROM fb_pcds
         UNION ALL SELECT 'entries', COUNT(*) FROM fb_pcd_chest
+        UNION ALL SELECT 'customEntries', COUNT(*) FROM fb_pcd_custom_entries
         UNION ALL SELECT 'pds', COUNT(*) FROM fb_state_snapshots
         UNION ALL SELECT 'ownedEntities', COUNT(*) FROM fb_pcd_ownership WHERE status IN ('active','in_transit','quarantined')
         UNION ALL SELECT 'quarantinedEntities', COUNT(*) FROM fb_entity_transfers WHERE status='quarantined'
@@ -549,7 +561,8 @@ function createAdminOps({
       const panicMode = await getPanicMode();
       const lockdownMode = await getLockdownMode();
       const worldSync = typeof getWorldSyncConfig === 'function' ? await getWorldSyncConfig() : { enabled: false, gamerules: {}, weather: 'clear', timeOfDay: 1000 };
-      const experimentalFeatures = typeof getExperimentalFeatures === 'function' ? await getExperimentalFeatures() : { entityPortalSync: false };
+      const experimentalFeatures = typeof getExperimentalFeatures === 'function' ? await getExperimentalFeatures() : { entityPortalSync: false, customPcdEntries: false };
+      const customPcdPolicy = typeof getCustomPcdPolicy === 'function' ? await getCustomPcdPolicy() : normalizeCustomPcdPolicy(DEFAULT_CUSTOM_PCD_POLICY);
       const [pendingOpReqs] = await pool.query("SELECT COUNT(*) AS c FROM fb_operator_requests WHERE status='pending'").catch(() => [[{ c: 0 }]]);
       const [pendingSpiReqs] = await pool.execute("SELECT COUNT(*) AS c FROM fb_spi_requests WHERE status='pending' AND expires_at_ms>?", [Date.now()]).catch(() => [[{ c: 0 }]]);
       const [pendingAToS] = await pool.query("SELECT COUNT(*) AS c FROM fb_sten_servers WHERE status='pending_approval'").catch(() => [[{ c: 0 }]]);
@@ -562,7 +575,7 @@ function createAdminOps({
         apiKeyPrefix: adminRow?.api_key_prefix || null,
         adminProfile: adminRow ? formatAdminProfile(adminRow) : null,
         freezes,
-        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode, worldSync, experimentalFeatures },
+        settings: { forceAutoIfSync, sharedPcdEnabled, crossMessagingEnabled, homeRespawnEnabled, homeJoinOnly, lastSessionJoin, forceNewcomersHome, difficulty, portalsEnabled, allowlistEnabled, panicMode, lockdownMode, worldSync, experimentalFeatures, customPcdPolicy },
         lists: { allowlist: serverAllowlist, blocklist: serverBlocklist },
         stats,
         activeSessions: Number(activeSess[0]?.c || 1),
@@ -657,8 +670,33 @@ function createAdminOps({
         sendJson(res, 400, { error: result.error, feature: result.feature || null, message: result.message });
         return true;
       }
-      await auditEvent('experimental_feature_updated', `entityPortalSync=${result.features.entityPortalSync ? 'true' : 'false'}`);
+      const eps = result.features.entityPortalSync === true ? '1' : '0';
+      const cpcd = result.features.customPcdEntries === true ? '1' : '0';
+      await auditEvent('experimental_feature_updated', `eps=${eps},cpcd=${cpcd}`);
       sendJson(res, 200, { status: 'updated', features: result.features });
+      return true;
+    }
+
+    // 2c-2d1b. Custom PCD Entries Policy (FB122426-1131 / Issue #7)
+    if (req.method === 'GET' && url.pathname === '/v1/api-admin/custom-pcd/policy') {
+      const policy = await getCustomPcdPolicy();
+      sendJson(res, 200, {
+        policy,
+        limits: POLICY_LIMITS,
+        reservedNamespaces: [...RESERVED_NAMESPACES]
+      });
+      return true;
+    }
+    if (req.method === 'PUT' && url.pathname === '/v1/api-admin/custom-pcd/policy') {
+      let b;
+      try { b = await readJson(req); } catch { sendJson(res, 400, { error: 'invalid_json', message: 'Invalid JSON request body.' }); return true; }
+      const result = await setCustomPcdPolicy(b);
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error, message: result.message });
+        return true;
+      }
+      await auditEvent('api_custom_pcd_policy_update', result.policy.enabled ? result.policy.mode : 'disabled');
+      sendJson(res, 200, { status: 'updated', policy: result.policy, clamped: result.clamped || [] });
       return true;
     }
 
@@ -1018,6 +1056,7 @@ function createAdminOps({
         SELECT p.pcd_id AS pcdId, p.player_id AS ownerPlayerId, p.pcd_name AS pcdName, pr.fb_username AS ownerFbUsername, p.status, p.frozen, p.sharing_enabled AS sharingEnabled, p.revision,
                p.unowned_delete_at_ms AS unownedDeleteAtMs, p.updated_at AS updatedAt,
                (SELECT COUNT(*) FROM fb_pcd_chest c WHERE c.pcd_id=p.pcd_id) AS entryCount,
+               (SELECT COUNT(*) FROM fb_pcd_custom_entries ce WHERE ce.pcd_id=p.pcd_id) AS customEntryCount,
                (SELECT COUNT(*) FROM fb_pcd_members m WHERE m.pcd_id=p.pcd_id AND m.status='active') + IF(p.player_id IS NULL, 0, 1) AS memberCount
         FROM fb_pcds p LEFT JOIN fb_ppi pr ON pr.player_id=p.player_id
         WHERE p.allow_op_management=1`;
@@ -1031,6 +1070,7 @@ function createAdminOps({
         frozen: !!r.frozen,
         sharingEnabled: !!r.sharingEnabled,
         entryCount: Number(r.entryCount),
+        customEntryCount: Number(r.customEntryCount || 0),
         memberCount: Number(r.memberCount),
         integrity: 'healthy'
       })) });
@@ -1420,7 +1460,7 @@ function createAdminOps({
       try {
         await penConn.query('SET FOREIGN_KEY_CHECKS=0');
         if (stenConn !== penConn) await stenConn.query('SET FOREIGN_KEY_CHECKS=0');
-        const penFactory = ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_cooldowns','fb_pcd_mgmt_requests','fb_pcd_ownership','fb_state_snapshots','fb_server_state','fb_presence','fb_deletion_requests','fb_export_tokens','fb_consents','fb_identities','fb_onboarding','fb_pcds','fb_ppi','fb_ppi_blocks','fb_super_ender_chest','fb_entity_transfers'];
+        const penFactory = ['fb_pcd_custom_entries','fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_cooldowns','fb_pcd_mgmt_requests','fb_pcd_ownership','fb_state_snapshots','fb_server_state','fb_presence','fb_deletion_requests','fb_export_tokens','fb_consents','fb_identities','fb_onboarding','fb_pcds','fb_ppi','fb_ppi_blocks','fb_super_ender_chest','fb_entity_transfers'];
         const stenFactory = ['fb_rate_limits','fb_portals','fb_portal_arrivals','fb_spi_requests','fb_sten_servers','fb_operator_requests','fb_audit_log','fb_api_sessions'];
         if (action === 'factory') {
           for (const t of penFactory) await penConn.query(`TRUNCATE TABLE \`${t}\``);
@@ -1437,7 +1477,7 @@ function createAdminOps({
           await penConn.query('TRUNCATE TABLE fb_server_state');
         } else if (action === 'pcd') {
           await penConn.query('UPDATE fb_entity_transfers SET ownership_id=NULL, pcd_id=NULL WHERE ownership_id IS NOT NULL OR pcd_id IS NOT NULL');
-          for (const t of ['fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_mgmt_requests','fb_pcd_ownership','fb_pcds']) {
+          for (const t of ['fb_pcd_custom_entries','fb_pcd_chest','fb_pcd_members','fb_pcd_ops','fb_pcd_mgmt_requests','fb_pcd_ownership','fb_pcds']) {
             await penConn.query(`TRUNCATE TABLE \`${t}\``);
           }
         } else if (action === 'ppi') {
@@ -1935,6 +1975,11 @@ function createAdminOps({
       }
       if (!pcd.allowOp) { sendJson(res, 403, { error: 'operator_management_disabled', message: 'Operator Management is disabled on this PCD. Send a management request or ask the owner to enable it in My Cloud.' }); return true; }
       const [entries] = await pool.execute('SELECT entry_id AS entryId, item_kind AS kind, item_record AS itemRecord, source_server AS sourceServer, frozen FROM fb_pcd_chest WHERE pcd_id=? ORDER BY created_at', [pcd.pcdId]);
+      const [customEntriesRows] = await pool.execute(
+        'SELECT entry_id AS entryId, namespace, entry_key AS `key`, schema_version AS schemaVersion, delivery_mode AS deliveryMode, payload_json AS payloadJson, payload_bytes AS payloadBytes, payload_sha256 AS payloadSha256, source_server AS sourceServer, sync_origin AS syncOrigin, frozen, revision, claim_token AS claimToken, claim_expires_ms AS claimExpiresMs, updated_at AS updatedAt FROM fb_pcd_custom_entries WHERE pcd_id=? ORDER BY namespace, entry_key',
+        [pcd.pcdId]
+      );
+      const inspectNow = Date.now();
       const [members] = await pool.execute('SELECT m.player_id AS playerId, m.status, pr.fb_username AS fbUsername, pr.status AS profileStatus FROM fb_pcd_members m LEFT JOIN fb_ppi pr ON pr.player_id=m.player_id WHERE m.pcd_id=? ORDER BY m.created_at', [pcd.pcdId]);
       sendJson(res, 200, {
         pcd: { ...pcd, sharingEnabled: !!pcd.sharingEnabled, frozen: !!pcd.frozen, allowOpManagement: !!pcd.allowOp },
@@ -1950,6 +1995,26 @@ function createAdminOps({
             amount: Number(rec.amount || 1),
             slot: rec.slot ?? null,
             nameTag: typeof rec.state?.nameTag === 'string' ? rec.state.nameTag : (typeof rec.nameTag === 'string' ? rec.nameTag : null)
+          };
+        }),
+        customEntries: customEntriesRows.map(r => {
+          let payload = null;
+          try { payload = typeof r.payloadJson === 'string' ? JSON.parse(r.payloadJson) : r.payloadJson; } catch {}
+          return {
+            entryId: r.entryId,
+            namespace: r.namespace,
+            key: r.key,
+            schemaVersion: Number(r.schemaVersion),
+            deliveryMode: r.deliveryMode,
+            payload,
+            payloadBytes: Number(r.payloadBytes),
+            payloadSha256: r.payloadSha256,
+            sourceServer: r.sourceServer,
+            syncOrigin: r.syncOrigin,
+            frozen: !!r.frozen,
+            revision: Number(r.revision),
+            claimed: Boolean(r.claimToken && Number(r.claimExpiresMs) > inspectNow),
+            updatedAt: r.updatedAt
           };
         }),
         blocked: members.filter(m => m.status === 'blocked'),
@@ -2012,6 +2077,7 @@ function createAdminOps({
           }
           await conn.execute('DELETE FROM fb_pcd_mgmt_requests WHERE pcd_id=?', [pcd.pcd_id]);
           await conn.execute('DELETE FROM fb_pcd_ownership WHERE pcd_id=?', [pcd.pcd_id]);
+          await conn.execute('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=?', [pcd.pcd_id]);
           await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [pcd.pcd_id]);
           await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=?', [pcd.pcd_id]);
           await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [pcd.pcd_id]);
@@ -2035,6 +2101,26 @@ function createAdminOps({
         if (!eRows.length) { sendJson(res, 404, { error: 'entry_not_found' }); return true; }
         const nextFrozen = !eRows[0].frozen;
         await pool.execute('UPDATE fb_pcd_chest SET frozen=? WHERE pcd_id=? AND entry_id=?', [nextFrozen ? 1 : 0, pcd.pcd_id, b.entryId]);
+        sendJson(res, 200, { status: 'updated', entryId: b.entryId, frozen: nextFrozen });
+        return true;
+      }
+      if (action === 'remove_custom_entry') {
+        if (!validUuid(b.entryId)) { sendJson(res, 400, { error: 'Expected entryId' }); return true; }
+        const [eRows] = await pool.execute('SELECT namespace FROM fb_pcd_custom_entries WHERE pcd_id=? AND entry_id=? LIMIT 1', [pcd.pcd_id, b.entryId]);
+        if (!eRows.length) { sendJson(res, 404, { error: 'custom_entry_not_found' }); return true; }
+        await pool.execute('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=? AND entry_id=?', [pcd.pcd_id, b.entryId]);
+        await pool.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [pcd.pcd_id]);
+        await auditEvent('api_pcd_custom_entry_removed', eRows[0].namespace, { pcdId: pcd.pcd_id, playerId: pcd.player_id });
+        sendJson(res, 200, { status: 'custom_entry_removed', entryId: b.entryId });
+        return true;
+      }
+      if (action === 'toggle_custom_entry_freeze') {
+        if (!validUuid(b.entryId)) { sendJson(res, 400, { error: 'Expected entryId' }); return true; }
+        const [eRows] = await pool.execute('SELECT namespace, frozen FROM fb_pcd_custom_entries WHERE pcd_id=? AND entry_id=? LIMIT 1', [pcd.pcd_id, b.entryId]);
+        if (!eRows.length) { sendJson(res, 404, { error: 'custom_entry_not_found' }); return true; }
+        const nextFrozen = !eRows[0].frozen;
+        await pool.execute('UPDATE fb_pcd_custom_entries SET frozen=? WHERE pcd_id=? AND entry_id=?', [nextFrozen ? 1 : 0, pcd.pcd_id, b.entryId]);
+        await auditEvent('api_pcd_custom_entry_freeze', eRows[0].namespace, { pcdId: pcd.pcd_id, playerId: pcd.player_id });
         sendJson(res, 200, { status: 'updated', entryId: b.entryId, frozen: nextFrozen });
         return true;
       }
@@ -2085,10 +2171,12 @@ function createAdminOps({
             if (targetOld.length) {
               await conn.execute('UPDATE fb_pcd_ownership SET pcd_id=? WHERE pcd_id=? AND owner_player_id=?', [pcd.pcd_id, targetOld[0].pcd_id, b.targetPlayerId]);
               await conn.execute('DELETE FROM fb_pcd_ownership WHERE pcd_id=?', [targetOld[0].pcd_id]);
+              await conn.execute('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=?', [targetOld[0].pcd_id]);
               await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [targetOld[0].pcd_id]);
               await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [targetOld[0].pcd_id]);
             }
             await conn.execute('UPDATE fb_pcds SET player_id=?, status=\'active\' WHERE pcd_id=?', [b.targetPlayerId, pcd.pcd_id]);
+            await conn.execute('UPDATE fb_pcd_custom_entries SET player_id=? WHERE pcd_id=?', [b.targetPlayerId, pcd.pcd_id]);
             await conn.execute('UPDATE fb_pcd_chest SET player_id=? WHERE pcd_id=?', [b.targetPlayerId, pcd.pcd_id]);
             await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id=?', [pcd.pcd_id, b.targetPlayerId]);
             const newOwnerPcd = randomUUID();
