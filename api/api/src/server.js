@@ -27,6 +27,26 @@ const {
   hasXuidField,
   stripRawPlayerName
 } = require('./identity');
+const {
+  MAX_BATCH_OPS,
+  MAX_BATCH_BODY_BYTES,
+  MAX_SINGLE_BODY_BYTES,
+  DEFAULT_CUSTOM_PCD_POLICY,
+  POLICY_LIMITS,
+  validateNamespace,
+  validateEntryKey,
+  validateOperationId,
+  validateDeliveryMode,
+  validateSchemaVersion,
+  validateSyncOrigin,
+  validateExpectedRevision,
+  validateAndCanonicalizePayload,
+  normalizeCustomPcdPolicy,
+  validateCustomPcdPolicyPatch,
+  isNamespaceAllowed,
+  createCustomPcdRateLimiter,
+  isCustomPcdFeatureActive
+} = require('./custom-pcd');
 const { createAdminOps } = require('./admin-ops');
 const { createEntityRoutes } = require('./entity-routes');
 const { checkForUpdates, getCachedUpdateSummary } = require('./updater');
@@ -221,8 +241,29 @@ async function refreshOfflineServers() {
   );
 }
 
+const customPcdRateLimiter = createCustomPcdRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  maxBuckets: 10_000
+});
+
+async function runWithDeadlockRetry(fn, maxRetries = 3) {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      const isDeadlock = err && (err.code === 'ER_LOCK_DEADLOCK' || err.errno === 1213);
+      if (!isDeadlock || attempt >= maxRetries) throw err;
+      attempt += 1;
+      await new Promise(resolve => setTimeout(resolve, 15 * attempt));
+    }
+  }
+}
+
 async function runTempDataCleanup() {
   const now = Date.now();
+  customPcdRateLimiter.prune(now);
   await pool.execute('DELETE FROM fb_onboarding WHERE expires_at_ms<=?', [now]);
   await pool.execute('DELETE FROM fb_export_tokens WHERE expires_at_ms<=?', [now]);
   await pool.execute('DELETE FROM fb_api_sessions WHERE expires_at_ms<=?', [now]);
@@ -456,11 +497,13 @@ async function runDeletionSweeper() {
           await conn.execute("UPDATE fb_ppi SET status='deleted', display_name=NULL, fb_username=NULL WHERE player_id=?", [playerId]);
           retainedForShared = true;
         } else {
+          await conn.execute('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=? OR player_id=?', [pcdId, playerId]);
           await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=? OR player_id=?', [pcdId, playerId]);
           await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=?', [pcdId]);
           await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [pcdId]);
         }
       } else {
+        await conn.execute('DELETE FROM fb_pcd_custom_entries WHERE player_id=?', [playerId]);
         await conn.execute('DELETE FROM fb_pcd_chest WHERE player_id=?', [playerId]);
       }
       if (!retainedForShared) await conn.execute('DELETE FROM fb_ppi WHERE player_id=?', [playerId]);
@@ -482,6 +525,7 @@ async function runDeletionSweeper() {
       await conn.execute('DELETE FROM fb_entity_transfers WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcd_ownership WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcd_mgmt_requests WHERE pcd_id=?', [row.pcd_id]);
+      await conn.execute('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=?', [row.pcd_id]);
       await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [row.pcd_id]);
@@ -843,12 +887,16 @@ async function requireBoundSpiServer(req, res, declaredServerId = null) {
   }
   return caller.serverId;
 }
-const DEFAULT_EXPERIMENTAL_FEATURES = Object.freeze({ entityPortalSync: false });
+const DEFAULT_EXPERIMENTAL_FEATURES = Object.freeze({
+  entityPortalSync: false,
+  customPcdEntries: false
+});
 const EXPERIMENTAL_FEATURE_KEYS = new Set(Object.keys(DEFAULT_EXPERIMENTAL_FEATURES));
 function normalizeExperimentalFeatures(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   return {
-    entityPortalSync: src.entityPortalSync === true
+    entityPortalSync: src.entityPortalSync === true,
+    customPcdEntries: src.customPcdEntries === true
   };
 }
 function validateExperimentalFeaturesPatch(patch) {
@@ -892,6 +940,22 @@ async function checkEntityExperimentalFlag(res) {
     return false;
   }
   return true;
+}
+async function getCustomPcdPolicy(conn = pool) {
+  const raw = await getSetting('custom_pcd_policy', DEFAULT_CUSTOM_PCD_POLICY, conn);
+  return normalizeCustomPcdPolicy(raw);
+}
+async function setCustomPcdPolicy(patch, conn = pool) {
+  const current = await getCustomPcdPolicy(conn);
+  const check = validateCustomPcdPolicyPatch(patch, current);
+  if (!check.ok) return check;
+  await setSetting('custom_pcd_policy', check.policy, conn);
+  return { ok: true, policy: check.policy, clamped: check.clamped };
+}
+function formatExperimentalAuditOutcome(features) {
+  const eps = features && features.entityPortalSync === true ? '1' : '0';
+  const cpcd = features && features.customPcdEntries === true ? '1' : '0';
+  return `eps=${eps},cpcd=${cpcd}`.slice(0, 32);
 }
 async function getEntityTransferPolicy(conn = pool) {
   const raw = await getSetting('entity_transfer_policy', DEFAULT_ENTITY_TRANSFER_POLICY, conn);
@@ -1656,6 +1720,13 @@ async function handler(req, res) {
     const [consents] = await pool.execute("SELECT document_key AS documentKey, version, accepted_at AS acceptedAt, server_id AS serverId FROM fb_consents WHERE provider='futurebridge-player' AND subject=? ORDER BY accepted_at DESC", [playerId]);
     const [pcds] = await pool.execute('SELECT pcd_id AS pcdId, pcd_name AS pcdName, is_configured AS configured, sharing_enabled AS sharingEnabled, status, revision, created_at AS createdAt FROM fb_pcds WHERE player_id=? LIMIT 1', [playerId]);
     const [entries] = await pool.execute('SELECT entry_id AS entryId, pcd_id AS pcdId, item_kind AS kind, source_server AS sourceServer, item_record AS record, created_at AS createdAt FROM fb_pcd_chest WHERE player_id=? ORDER BY created_at', [playerId]);
+    const ownExportPcdId = pcds[0]?.pcdId || null;
+    const [customEntries] = ownExportPcdId
+      ? await pool.execute(
+          'SELECT namespace, entry_key AS `key`, schema_version AS schemaVersion, delivery_mode AS deliveryMode, payload_json AS payload, updated_at AS updatedAt FROM fb_pcd_custom_entries WHERE pcd_id=? ORDER BY namespace, entry_key',
+          [ownExportPcdId]
+        )
+      : [[]];
     const [snaps] = await pool.execute('SELECT snapshot_id AS snapshotId, source_server AS sourceServer, schema_version AS schemaVersion, state_json AS state, created_at AS createdAt FROM fb_state_snapshots WHERE player_id=? AND is_latest=1 LIMIT 1', [playerId]);
     const [srvStates] = await pool.execute('SELECT server_id AS serverId, state_json AS state, updated_at AS updatedAt FROM fb_server_state WHERE player_id=?', [playerId]);
     const [ownedEntities] = await pool.execute(
@@ -1674,6 +1745,14 @@ async function handler(req, res) {
       presence: await getPresence(playerId), consents,
       pcd: pcds[0] ? { ...pcds[0], configured: !!pcds[0].configured, sharingEnabled: !!pcds[0].sharingEnabled } : null,
       chestEntries: entries.map(e => ({ ...e, record: parseJson(e.record) })),
+      customEntries: customEntries.map(e => ({
+        namespace: e.namespace,
+        key: e.key,
+        schemaVersion: Number(e.schemaVersion),
+        deliveryMode: e.deliveryMode,
+        payload: parseJson(e.payload),
+        updatedAt: e.updatedAt
+      })),
       ownedEntities,
       entityTransfers: entityTransfers.map(t => ({ ...t, expiresAtMs: Number(t.expiresAtMs), retryCount: Number(t.retryCount || 0) })),
       latestPlayerStateSnapshot: snaps[0] ? { ...snaps[0], state: parseJson(snaps[0].state) } : null,
@@ -2135,10 +2214,12 @@ async function handler(req, res) {
           await conn.query('SET FOREIGN_KEY_CHECKS=0');
           const [recOld] = await conn.execute('SELECT pcd_id FROM fb_pcds WHERE player_id=? LIMIT 1', [recoveringPlayerId]);
           if (recOld.length) {
+            await conn.execute('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=?', [recOld[0].pcd_id]);
             await conn.execute('DELETE FROM fb_pcd_chest WHERE pcd_id=?', [recOld[0].pcd_id]);
             await conn.execute('DELETE FROM fb_pcds WHERE pcd_id=?', [recOld[0].pcd_id]);
           }
           await conn.execute("UPDATE fb_pcds SET player_id=?, pin_hash=NULL, status='active', unowned_delete_at_ms=NULL WHERE pcd_id=?", [recoveringPlayerId, matched.pcd_id]);
+          await conn.execute('UPDATE fb_pcd_custom_entries SET player_id=? WHERE pcd_id=?', [recoveringPlayerId, matched.pcd_id]);
           await conn.execute('UPDATE fb_pcd_chest SET player_id=? WHERE pcd_id=?', [recoveringPlayerId, matched.pcd_id]);
           await conn.execute('DELETE FROM fb_pcd_members WHERE pcd_id=? AND player_id IN (?,?)', [matched.pcd_id, previousOwnerId, recoveringPlayerId]);
           const replacementPcdId = randomUUID();
@@ -2847,7 +2928,7 @@ async function handler(req, res) {
       if (!result.ok) {
         return sendJson(res, 400, { error: result.error, feature: result.feature || null, message: result.message });
       }
-      await auditEvent('experimental_feature_updated', `entityPortalSync=${result.features.entityPortalSync ? 'true' : 'false'}`, { serverId });
+      await auditEvent('experimental_feature_updated', formatExperimentalAuditOutcome(result.features), { serverId });
       return sendJson(res, 200, { status: 'updated', features: result.features });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
   }
@@ -3231,6 +3312,7 @@ async function handler(req, res) {
       portalsEnabled: await getPortalsEnabled(),
       worldSync: await getWorldSyncConfig(),
       experimentalFeatures: await getExperimentalFeatures(),
+      entropySeed: randomBytes(32).toString('hex'),
       homeServer: await getHomeServer(),
       pendingKicks: getPendingKicksForServer(serverId),
       frozenPlayerIds: await getFrozenPlayerIds(),
@@ -3288,6 +3370,717 @@ async function handler(req, res) {
       await pool.execute("INSERT INTO fb_sten_servers(server_id,display_name,status,endpoint,metadata,last_seen_at) VALUES (?,?,'registered',?,?,NULL) ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),endpoint=VALUES(endpoint),metadata=VALUES(metadata),updated_at=CURRENT_TIMESTAMP(3)", [b.serverId, b.displayName.trim(), typeof b.endpoint === 'string' ? b.endpoint.slice(0, 255) : null, metadata]);
       return sendJson(res, 201, { status: 'registered', serverId: b.serverId });
     } catch (e) { return sendJson(res, e.message === 'Invalid JSON' ? 400 : 500, { error: e.message }); }
+  }
+
+  // Custom PCD Chest Entries (FB122426-1131 / Issue #7) — personal own.pcdId scope only.
+  // Matched BEFORE vanilla chestMatch so /v1/chests/:playerId/custom* never collides.
+  const customChestBaseMatch = url.pathname.match(/^\/v1\/chests\/([^/]+)\/custom(?:\/(.*))?$/);
+  if (customChestBaseMatch) {
+    const safeDecode = seg => {
+      try { return { ok: true, value: decodeURIComponent(seg) }; } catch { return { ok: false }; }
+    };
+    const keyDecoded = safeDecode(customChestBaseMatch[1]);
+    if (!keyDecoded.ok) return sendJson(res, 400, { error: 'invalid_path_encoding' });
+    const key = keyDecoded.value;
+    const tail = customChestBaseMatch[2] || '';
+    const rawSegs = tail ? tail.split('/') : [];
+    const decodedSegs = [];
+    for (const seg of rawSegs) {
+      const d = safeDecode(seg);
+      if (!d.ok) return sendJson(res, 400, { error: 'invalid_path_encoding' });
+      decodedSegs.push(d.value);
+    }
+
+    const isList = req.method === 'GET' && decodedSegs.length === 0;
+    const isBatch = req.method === 'POST' && decodedSegs.length === 1 && decodedSegs[0] === 'batch';
+    const isClaimAction = req.method === 'POST' && decodedSegs.length === 2 && ['claim', 'complete', 'release'].includes(decodedSegs[1]);
+    const isPut = req.method === 'PUT' && decodedSegs.length === 2;
+    const isDelete = req.method === 'DELETE' && decodedSegs.length === 2;
+    if (!isList && !isBatch && !isClaimAction && !isPut && !isDelete) {
+      return sendJson(res, 404, { error: 'Not found' });
+    }
+    const isRelease = isClaimAction && decodedSegs[1] === 'release';
+
+    // Phase 1: STEN auth & global fail-closed dual gate (outside PEN tx).
+    const caller = await authorizeAnySpiServer(req);
+    if (!caller) return sendJson(res, 401, { error: 'spi_server_auth_failed' });
+    const sourceServer = caller.serverId || 'admin';
+    if (/^\d{5,20}$/.test(key)) return sendJson(res, 400, { error: 'xuid_not_supported' });
+
+    const expFeatures = await getExperimentalFeatures();
+    const policy = await getCustomPcdPolicy();
+    if (!isRelease && !isCustomPcdFeatureActive(expFeatures, policy)) {
+      if (expFeatures.customPcdEntries !== true) {
+        return sendJson(res, 403, {
+          error: 'experimental_feature_disabled',
+          feature: 'customPcdEntries',
+          message: 'Custom PCD Entries are disabled under Experimental Features.'
+        });
+      }
+      return sendJson(res, 403, {
+        error: 'custom_pcd_disabled',
+        message: 'Custom PCD Entries policy is disabled.'
+      });
+    }
+
+    if (!isList) {
+      if (await getLockdownMode()) {
+        return sendJson(res, 423, { error: 'lockdown_active', message: 'FutureBridge is currently in Lockdown Mode for security.' });
+      }
+      const gFreezes = await adminOps.getFreezeMap();
+      if (gFreezes.PCD || gFreezes.PPI) {
+        return sendJson(res, 423, { error: 'pcd_or_ppi_frozen', message: 'Your PPI or PCD is currently frozen by an administrator.' });
+      }
+    }
+
+    // Phase 2: PEN identity/consent pre-check (outside PEN tx).
+    const playerId = await resolvePlayerKey(key);
+    if (!playerId) return sendJson(res, 404, { error: 'ppi_not_found', message: 'PPI player identity not found' });
+    if (!(await hasCurrentConsent(playerId))) return await consentRequiredResponse(res);
+
+    const parsePayloadJson = v => (typeof v === 'string' ? JSON.parse(v) : v);
+    const readCustomBody = async (maxBytes) => {
+      try {
+        return { ok: true, body: await readJson(req, { maxBytes }) };
+      } catch (e) {
+        if (e && e.code === 'PAYLOAD_TOO_LARGE') {
+          sendJson(res, 413, { error: 'payload_too_large', message: 'Request body exceeds maximum allowed size.' });
+          return { ok: false };
+        }
+        sendJson(res, 400, { error: 'invalid_json', message: 'Invalid JSON request body.' });
+        return { ok: false };
+      }
+    };
+
+    const getPenConn = () => (pool.penPool || pool).getConnection();
+
+    // A. GET /v1/chests/:playerId/custom[?namespace=<ns>]
+    if (isList) {
+      const nsFilterRaw = url.searchParams.get('namespace');
+      let nsFilter = null;
+      if (nsFilterRaw !== null) {
+        const vNs = validateNamespace(nsFilterRaw);
+        if (!vNs.ok) return sendJson(res, 400, { error: vNs.error, message: vNs.message });
+        if (!isNamespaceAllowed(vNs.value, policy)) {
+          await auditEvent('custom_pcd_namespace_denied', vNs.value, { playerId, serverId: caller.serverId || null });
+          return sendJson(res, 403, { error: 'namespace_not_allowed', namespace: vNs.value });
+        }
+        nsFilter = vNs.value;
+      }
+      const own = await ensurePlayerPcd(playerId);
+      const [pcdRows] = await (pool.penPool || pool).execute('SELECT revision FROM fb_pcds WHERE pcd_id=? LIMIT 1', [own.pcdId]);
+      const querySql = nsFilter
+        ? 'SELECT entry_id, namespace, entry_key, schema_version, delivery_mode, payload_json, payload_bytes, payload_sha256, source_server, sync_origin, claim_token, claim_expires_ms, revision, updated_at FROM fb_pcd_custom_entries WHERE pcd_id=? AND frozen=0 AND namespace=? ORDER BY namespace ASC, entry_key ASC'
+        : 'SELECT entry_id, namespace, entry_key, schema_version, delivery_mode, payload_json, payload_bytes, payload_sha256, source_server, sync_origin, claim_token, claim_expires_ms, revision, updated_at FROM fb_pcd_custom_entries WHERE pcd_id=? AND frozen=0 ORDER BY namespace ASC, entry_key ASC';
+      const queryParams = nsFilter ? [own.pcdId, nsFilter] : [own.pcdId];
+      const [rows] = await (pool.penPool || pool).execute(querySql, queryParams);
+      const now = Date.now();
+      const entries = [];
+      for (const row of rows) {
+        if (!isNamespaceAllowed(row.namespace, policy)) continue;
+        entries.push({
+          entryId: row.entry_id,
+          namespace: row.namespace,
+          key: row.entry_key,
+          schemaVersion: Number(row.schema_version),
+          deliveryMode: row.delivery_mode,
+          payload: parsePayloadJson(row.payload_json),
+          payloadBytes: Number(row.payload_bytes),
+          payloadSha256: row.payload_sha256,
+          sourceServer: row.source_server,
+          syncOrigin: row.sync_origin,
+          revision: Number(row.revision),
+          claimed: Boolean(row.claim_token && Number(row.claim_expires_ms) > now),
+          updatedAt: row.updated_at
+        });
+      }
+      return sendJson(res, 200, {
+        playerId,
+        pcdId: own.pcdId,
+        revision: Number(pcdRows[0]?.revision || 0),
+        entries
+      });
+    }
+
+    // B. PUT /v1/chests/:playerId/custom/:namespace/:key
+    if (isPut) {
+      const vNs = validateNamespace(decodedSegs[0]);
+      if (!vNs.ok) return sendJson(res, 400, { error: vNs.error, message: vNs.message });
+      const vKey = validateEntryKey(decodedSegs[1]);
+      if (!vKey.ok) return sendJson(res, 400, { error: vKey.error, message: vKey.message });
+      if (!isNamespaceAllowed(vNs.value, policy)) {
+        await auditEvent('custom_pcd_namespace_denied', vNs.value, { playerId, serverId: caller.serverId || null });
+        return sendJson(res, 403, { error: 'namespace_not_allowed', namespace: vNs.value });
+      }
+      const parsed = await readCustomBody(MAX_SINGLE_BODY_BYTES);
+      if (!parsed.ok) return;
+      const b = parsed.body;
+      if (!b || typeof b !== 'object' || Array.isArray(b)) {
+        return sendJson(res, 400, { error: 'invalid_json', message: 'Request body must be a JSON object.' });
+      }
+      const vMode = validateDeliveryMode(b.deliveryMode);
+      if (!vMode.ok) return sendJson(res, 400, { error: vMode.error, message: vMode.message });
+      const vVer = validateSchemaVersion(b.schemaVersion);
+      if (!vVer.ok) return sendJson(res, 400, { error: vVer.error, message: vVer.message });
+      const vOrigin = validateSyncOrigin(b.syncOrigin);
+      if (!vOrigin.ok) return sendJson(res, 400, { error: vOrigin.error, message: vOrigin.message });
+      const vExpRev = validateExpectedRevision(b.expectedRevision);
+      if (!vExpRev.ok) return sendJson(res, 400, { error: vExpRev.error, message: vExpRev.message });
+      const vPayload = validateAndCanonicalizePayload(b.payload, policy.maxEntryBytes);
+      if (!vPayload.ok) {
+        const status = vPayload.error === 'payload_too_large' ? 413 : 400;
+        return sendJson(res, status, {
+          error: vPayload.error,
+          message: vPayload.message,
+          ...(vPayload.payloadBytes !== undefined ? { payloadBytes: vPayload.payloadBytes, maxEntryBytes: vPayload.maxEntryBytes } : {})
+        });
+      }
+      const rl = customPcdRateLimiter.consume(sourceServer, playerId, vNs.value, 1);
+      if (!rl.allowed) {
+        return sendJson(res, 429, { error: 'rate_limited', namespace: vNs.value, retryAfterSeconds: rl.retryAfterSeconds }, { 'Retry-After': String(rl.retryAfterSeconds) });
+      }
+
+      const outcome = await runWithDeadlockRetry(async () => {
+        const penConn = await getPenConn();
+        try {
+          await penConn.beginTransaction();
+          const own = await ensurePlayerPcd(playerId, penConn);
+          const [pcdRows] = await penConn.execute('SELECT pcd_id, frozen, revision FROM fb_pcds WHERE pcd_id=? FOR UPDATE', [own.pcdId]);
+          const [ppiRows] = await penConn.execute('SELECT frozen FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
+          if (ppiRows[0]?.frozen || pcdRows[0]?.frozen) {
+            await penConn.rollback();
+            return { status: 423, body: { error: 'pcd_or_ppi_frozen', message: 'Your PPI or PCD is currently frozen by an administrator.' } };
+          }
+          const now = Date.now();
+          const [existingRows] = await penConn.execute(
+            'SELECT entry_id, payload_bytes, frozen, revision, delivery_mode, claim_token, claim_expires_ms FROM fb_pcd_custom_entries WHERE pcd_id=? AND namespace=? AND entry_key=? FOR UPDATE',
+            [own.pcdId, vNs.value, vKey.value]
+          );
+          const existing = existingRows[0] || null;
+          if (existing) {
+            if (existing.frozen) {
+              await penConn.rollback();
+              return { status: 423, body: { error: 'entry_frozen', message: 'This custom PCD entry is frozen by an administrator.' } };
+            }
+            if (existing.delivery_mode === 'consume_once' && existing.claim_token && Number(existing.claim_expires_ms) > now) {
+              await penConn.rollback();
+              return { status: 409, body: { error: 'entry_claimed', expiresAt: Number(existing.claim_expires_ms) } };
+            }
+            if (vExpRev.value !== undefined && Number(existing.revision) !== vExpRev.value) {
+              await penConn.rollback();
+              return { status: 409, body: { error: 'revision_conflict', currentRevision: Number(existing.revision) } };
+            }
+          } else if (vExpRev.value !== undefined && vExpRev.value > 0) {
+            await penConn.rollback();
+            return { status: 409, body: { error: 'revision_conflict', currentRevision: 0 } };
+          }
+
+          const [aggRows] = await penConn.execute(
+            'SELECT COUNT(DISTINCT namespace) AS nsCount, COALESCE(SUM(payload_bytes), 0) AS totalBytes FROM fb_pcd_custom_entries WHERE pcd_id=?',
+            [own.pcdId]
+          );
+          const [nsRows] = await penConn.execute(
+            'SELECT COUNT(*) AS nsEntries FROM fb_pcd_custom_entries WHERE pcd_id=? AND namespace=?',
+            [own.pcdId, vNs.value]
+          );
+          const curTotalBytes = Number(aggRows[0]?.totalBytes || 0);
+          const curNsCount = Number(aggRows[0]?.nsCount || 0);
+          const curNsEntries = Number(nsRows[0]?.nsEntries || 0);
+          const nextTotalBytes = curTotalBytes - (existing ? Number(existing.payload_bytes) : 0) + vPayload.payloadBytes;
+          const nextNsEntries = curNsEntries + (existing ? 0 : 1);
+          const nextNsCount = curNsCount + (curNsEntries === 0 ? 1 : 0);
+
+          if (nextNsCount > policy.maxNamespacesPerPcd) {
+            await penConn.rollback();
+            return { status: 422, audit: 'custom_pcd_quota_exceeded', pcdId: own.pcdId, body: { error: 'quota_exceeded', quota: 'maxNamespacesPerPcd', limit: policy.maxNamespacesPerPcd, current: nextNsCount } };
+          }
+          if (nextNsEntries > policy.maxEntriesPerNamespace) {
+            await penConn.rollback();
+            return { status: 422, audit: 'custom_pcd_quota_exceeded', pcdId: own.pcdId, body: { error: 'quota_exceeded', quota: 'maxEntriesPerNamespace', limit: policy.maxEntriesPerNamespace, current: nextNsEntries } };
+          }
+          if (nextTotalBytes > policy.maxTotalBytesPerPcd) {
+            await penConn.rollback();
+            return { status: 422, audit: 'custom_pcd_quota_exceeded', pcdId: own.pcdId, body: { error: 'quota_exceeded', quota: 'maxTotalBytesPerPcd', limit: policy.maxTotalBytesPerPcd, current: nextTotalBytes } };
+          }
+
+          let entryId;
+          let entryRevision;
+          if (existing) {
+            entryId = existing.entry_id;
+            entryRevision = Number(existing.revision) + 1;
+            await penConn.execute(
+              'UPDATE fb_pcd_custom_entries SET schema_version=?, delivery_mode=?, payload_json=?, payload_bytes=?, payload_sha256=?, source_server=?, sync_origin=?, revision=? WHERE entry_id=? AND pcd_id=?',
+              [vVer.value, vMode.value, vPayload.canonicalJson, vPayload.payloadBytes, vPayload.payloadSha256, sourceServer, vOrigin.value, entryRevision, entryId, own.pcdId]
+            );
+          } else {
+            entryId = randomUUID();
+            entryRevision = 1;
+            await penConn.execute(
+              'INSERT INTO fb_pcd_custom_entries(entry_id, pcd_id, player_id, namespace, entry_key, schema_version, delivery_mode, payload_json, payload_bytes, payload_sha256, source_server, sync_origin, revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)',
+              [entryId, own.pcdId, playerId, vNs.value, vKey.value, vVer.value, vMode.value, vPayload.canonicalJson, vPayload.payloadBytes, vPayload.payloadSha256, sourceServer, vOrigin.value]
+            );
+          }
+          await penConn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [own.pcdId]);
+          const [newPcdRows] = await penConn.execute('SELECT revision FROM fb_pcds WHERE pcd_id=? LIMIT 1', [own.pcdId]);
+          await penConn.commit();
+          return {
+            status: existing ? 200 : 201,
+            audit: 'custom_pcd_write',
+            pcdId: own.pcdId,
+            body: {
+              status: existing ? 'updated' : 'created',
+              entryId,
+              pcdId: own.pcdId,
+              namespace: vNs.value,
+              key: vKey.value,
+              revision: entryRevision,
+              pcdRevision: Number(newPcdRows[0]?.revision || 0),
+              payloadBytes: vPayload.payloadBytes,
+              payloadSha256: vPayload.payloadSha256,
+              sourceServer
+            }
+          };
+        } catch (err) {
+          try { await penConn.rollback(); } catch {}
+          throw err;
+        } finally {
+          penConn.release();
+        }
+      });
+      if (outcome.audit) {
+        await auditEvent(outcome.audit, vNs.value, { playerId, pcdId: outcome.pcdId || null, serverId: caller.serverId || null });
+      }
+      return sendJson(res, outcome.status, outcome.body);
+    }
+
+    // C. POST /v1/chests/:playerId/custom/batch
+    if (isBatch) {
+      const parsed = await readCustomBody(MAX_BATCH_BODY_BYTES);
+      if (!parsed.ok) return;
+      const b = parsed.body;
+      if (!b || typeof b !== 'object' || Array.isArray(b)) {
+        return sendJson(res, 400, { error: 'invalid_json', message: 'Request body must be a JSON object.' });
+      }
+      const vOpId = validateOperationId(b.operationId);
+      if (!vOpId.ok) return sendJson(res, 400, { error: vOpId.error, message: vOpId.message });
+      const vOrigin = validateSyncOrigin(b.syncOrigin);
+      if (!vOrigin.ok) return sendJson(res, 400, { error: vOrigin.error, message: vOrigin.message });
+      if (!Array.isArray(b.ops) || b.ops.length < 1 || b.ops.length > MAX_BATCH_OPS) {
+        return sendJson(res, 400, { error: 'batch_limit_exceeded', message: `ops must be an array of 1 to ${MAX_BATCH_OPS} operations.` });
+      }
+      const validatedOps = [];
+      const seenTargets = new Set();
+      const nsCostMap = new Map();
+      for (let i = 0; i < b.ops.length; i += 1) {
+        const rawOp = b.ops[i];
+        if (!rawOp || typeof rawOp !== 'object' || Array.isArray(rawOp) || (rawOp.op !== 'set' && rawOp.op !== 'delete')) {
+          return sendJson(res, 400, { error: 'invalid_batch_op', index: i, message: 'Each op must have op="set" or op="delete".' });
+        }
+        const vNs = validateNamespace(rawOp.namespace);
+        if (!vNs.ok) return sendJson(res, 400, { error: vNs.error, index: i, message: vNs.message });
+        const vKey = validateEntryKey(rawOp.key);
+        if (!vKey.ok) return sendJson(res, 400, { error: vKey.error, index: i, message: vKey.message });
+        if (!isNamespaceAllowed(vNs.value, policy)) {
+          await auditEvent('custom_pcd_namespace_denied', vNs.value, { playerId, serverId: caller.serverId || null });
+          return sendJson(res, 403, { error: 'namespace_not_allowed', index: i, namespace: vNs.value });
+        }
+        const targetKey = `${vNs.value}\0${vKey.value}`;
+        if (seenTargets.has(targetKey)) {
+          return sendJson(res, 400, { error: 'duplicate_batch_target', index: i, namespace: vNs.value, key: vKey.value });
+        }
+        seenTargets.add(targetKey);
+        const vExpRev = validateExpectedRevision(rawOp.expectedRevision);
+        if (!vExpRev.ok) return sendJson(res, 400, { error: vExpRev.error, index: i, message: vExpRev.message });
+        nsCostMap.set(vNs.value, (nsCostMap.get(vNs.value) || 0) + 1);
+        if (rawOp.op === 'set') {
+          const vMode = validateDeliveryMode(rawOp.deliveryMode);
+          if (!vMode.ok) return sendJson(res, 400, { error: vMode.error, index: i, message: vMode.message });
+          const vVer = validateSchemaVersion(rawOp.schemaVersion);
+          if (!vVer.ok) return sendJson(res, 400, { error: vVer.error, index: i, message: vVer.message });
+          const vPayload = validateAndCanonicalizePayload(rawOp.payload, policy.maxEntryBytes);
+          if (!vPayload.ok) {
+            const status = vPayload.error === 'payload_too_large' ? 413 : 400;
+            return sendJson(res, status, { error: vPayload.error, index: i, message: vPayload.message });
+          }
+          validatedOps.push({
+            index: i,
+            op: 'set',
+            namespace: vNs.value,
+            key: vKey.value,
+            targetKey,
+            deliveryMode: vMode.value,
+            schemaVersion: vVer.value,
+            expectedRevision: vExpRev.value,
+            canonicalJson: vPayload.canonicalJson,
+            payloadBytes: vPayload.payloadBytes,
+            payloadSha256: vPayload.payloadSha256
+          });
+        } else {
+          validatedOps.push({
+            index: i,
+            op: 'delete',
+            namespace: vNs.value,
+            key: vKey.value,
+            targetKey,
+            expectedRevision: vExpRev.value
+          });
+        }
+      }
+      for (const [ns, cost] of nsCostMap.entries()) {
+        const rl = customPcdRateLimiter.consume(sourceServer, playerId, ns, cost);
+        if (!rl.allowed) {
+          return sendJson(res, 429, { error: 'rate_limited', namespace: ns, retryAfterSeconds: rl.retryAfterSeconds }, { 'Retry-After': String(rl.retryAfterSeconds) });
+        }
+      }
+
+      const outcome = await runWithDeadlockRetry(async () => {
+        const penConn = await getPenConn();
+        try {
+          await penConn.beginTransaction();
+          // Strict acyclic InnoDB lock DAG: fb_pcd_ops -> fb_pcd_chest -> fb_pcds -> fb_pcd_custom_entries
+          const [existingOp] = await penConn.execute(
+            'SELECT result FROM fb_pcd_ops WHERE player_id=? AND operation_id=? FOR UPDATE',
+            [playerId, vOpId.scoped]
+          );
+          const own = await ensurePlayerPcd(playerId, penConn);
+          if (existingOp.length) {
+            await penConn.commit();
+            const prior = parsePayloadJson(existingOp[0].result);
+            return { status: 200, body: { status: 'already-applied', playerId, pcdId: own.pcdId, ...prior } };
+          }
+          const [pcdRows] = await penConn.execute('SELECT pcd_id, frozen, revision FROM fb_pcds WHERE pcd_id=? FOR UPDATE', [own.pcdId]);
+          const [ppiRows] = await penConn.execute('SELECT frozen FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
+          if (ppiRows[0]?.frozen || pcdRows[0]?.frozen) {
+            await penConn.rollback();
+            return { status: 423, body: { error: 'pcd_or_ppi_frozen', message: 'Your PPI or PCD is currently frozen by an administrator.' } };
+          }
+          const [currentRows] = await penConn.execute(
+            'SELECT entry_id, namespace, entry_key, payload_bytes, frozen, revision, delivery_mode, claim_token, claim_expires_ms FROM fb_pcd_custom_entries WHERE pcd_id=? FOR UPDATE',
+            [own.pcdId]
+          );
+          const stateMap = new Map();
+          for (const r of currentRows) {
+            stateMap.set(`${r.namespace}\0${r.entry_key}`, {
+              entryId: r.entry_id,
+              namespace: r.namespace,
+              key: r.entry_key,
+              payloadBytes: Number(r.payload_bytes),
+              frozen: Boolean(r.frozen),
+              revision: Number(r.revision),
+              deliveryMode: r.delivery_mode,
+              claimToken: r.claim_token,
+              claimExpiresMs: Number(r.claim_expires_ms || 0)
+            });
+          }
+          const now = Date.now();
+          const plannedWrites = [];
+          const simBytes = new Map();
+          for (const entry of stateMap.values()) {
+            simBytes.set(`${entry.namespace}\0${entry.key}`, entry.payloadBytes);
+          }
+          const simNsMap = new Map();
+          for (const entry of stateMap.values()) {
+            simNsMap.set(entry.namespace, (simNsMap.get(entry.namespace) || 0) + 1);
+          }
+          let totalBytes = [...simBytes.values()].reduce((acc, n) => acc + n, 0);
+
+          for (const op of validatedOps) {
+            const existing = stateMap.get(op.targetKey) || null;
+            if (existing) {
+              if (existing.frozen) {
+                await penConn.rollback();
+                return { status: 423, body: { error: 'entry_frozen', index: op.index, namespace: op.namespace, key: op.key } };
+              }
+              if (existing.deliveryMode === 'consume_once' && existing.claimToken && existing.claimExpiresMs > now) {
+                await penConn.rollback();
+                return { status: 409, body: { error: 'entry_claimed', index: op.index, namespace: op.namespace, key: op.key } };
+              }
+              if (op.expectedRevision !== undefined && existing.revision !== op.expectedRevision) {
+                await penConn.rollback();
+                return { status: 409, body: { error: 'revision_conflict', index: op.index, namespace: op.namespace, key: op.key, currentRevision: existing.revision } };
+              }
+            } else if (op.expectedRevision !== undefined && op.expectedRevision > 0) {
+              await penConn.rollback();
+              return { status: 409, body: { error: 'revision_conflict', index: op.index, namespace: op.namespace, key: op.key, currentRevision: 0 } };
+            }
+
+            if (op.op === 'set') {
+              if (existing) {
+                totalBytes = totalBytes - existing.payloadBytes + op.payloadBytes;
+                plannedWrites.push({ op, kind: 'update', entryId: existing.entryId, revision: existing.revision + 1 });
+              } else {
+                totalBytes += op.payloadBytes;
+                simNsMap.set(op.namespace, (simNsMap.get(op.namespace) || 0) + 1);
+                plannedWrites.push({ op, kind: 'insert', entryId: randomUUID(), revision: 1 });
+              }
+            } else if (existing) {
+              totalBytes -= existing.payloadBytes;
+              const nextCnt = (simNsMap.get(op.namespace) || 1) - 1;
+              if (nextCnt <= 0) simNsMap.delete(op.namespace);
+              else simNsMap.set(op.namespace, nextCnt);
+              plannedWrites.push({ op, kind: 'delete', entryId: existing.entryId, revision: existing.revision });
+            } else {
+              plannedWrites.push({ op, kind: 'noop', entryId: null, revision: 0 });
+            }
+          }
+
+          if (simNsMap.size > policy.maxNamespacesPerPcd) {
+            await penConn.rollback();
+            return { status: 422, auditQuotaNs: [...simNsMap.keys()][0] || 'unknown', pcdId: own.pcdId, body: { error: 'quota_exceeded', quota: 'maxNamespacesPerPcd', limit: policy.maxNamespacesPerPcd, current: simNsMap.size } };
+          }
+          for (const [ns, cnt] of simNsMap.entries()) {
+            if (cnt > policy.maxEntriesPerNamespace) {
+              await penConn.rollback();
+              return { status: 422, auditQuotaNs: ns, pcdId: own.pcdId, body: { error: 'quota_exceeded', quota: 'maxEntriesPerNamespace', namespace: ns, limit: policy.maxEntriesPerNamespace, current: cnt } };
+            }
+          }
+          if (totalBytes > policy.maxTotalBytesPerPcd) {
+            await penConn.rollback();
+            return { status: 422, auditQuotaNs: validatedOps[0].namespace, pcdId: own.pcdId, body: { error: 'quota_exceeded', quota: 'maxTotalBytesPerPcd', limit: policy.maxTotalBytesPerPcd, current: totalBytes } };
+          }
+
+          const results = [];
+          const writeNs = new Set();
+          const deleteNs = new Set();
+          for (const pw of plannedWrites) {
+            const { op } = pw;
+            if (pw.kind === 'insert') {
+              await penConn.execute(
+                'INSERT INTO fb_pcd_custom_entries(entry_id, pcd_id, player_id, namespace, entry_key, schema_version, delivery_mode, payload_json, payload_bytes, payload_sha256, source_server, sync_origin, revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)',
+                [pw.entryId, own.pcdId, playerId, op.namespace, op.key, op.schemaVersion, op.deliveryMode, op.canonicalJson, op.payloadBytes, op.payloadSha256, sourceServer, vOrigin.value]
+              );
+              writeNs.add(op.namespace);
+              results.push({ index: op.index, op: 'set', namespace: op.namespace, key: op.key, entryId: pw.entryId, revision: 1, status: 'created' });
+            } else if (pw.kind === 'update') {
+              await penConn.execute(
+                'UPDATE fb_pcd_custom_entries SET schema_version=?, delivery_mode=?, payload_json=?, payload_bytes=?, payload_sha256=?, source_server=?, sync_origin=?, revision=? WHERE entry_id=? AND pcd_id=?',
+                [op.schemaVersion, op.deliveryMode, op.canonicalJson, op.payloadBytes, op.payloadSha256, sourceServer, vOrigin.value, pw.revision, pw.entryId, own.pcdId]
+              );
+              writeNs.add(op.namespace);
+              results.push({ index: op.index, op: 'set', namespace: op.namespace, key: op.key, entryId: pw.entryId, revision: pw.revision, status: 'updated' });
+            } else if (pw.kind === 'delete') {
+              await penConn.execute('DELETE FROM fb_pcd_custom_entries WHERE entry_id=? AND pcd_id=?', [pw.entryId, own.pcdId]);
+              deleteNs.add(op.namespace);
+              results.push({ index: op.index, op: 'delete', namespace: op.namespace, key: op.key, entryId: pw.entryId, revision: pw.revision, status: 'deleted' });
+            } else {
+              results.push({ index: op.index, op: 'delete', namespace: op.namespace, key: op.key, entryId: null, revision: 0, status: 'absent' });
+            }
+          }
+          await penConn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [own.pcdId]);
+          const [newPcdRows] = await penConn.execute('SELECT revision FROM fb_pcds WHERE pcd_id=? LIMIT 1', [own.pcdId]);
+          const pcdRevision = Number(newPcdRows[0]?.revision || 0);
+          const summary = {
+            operationId: vOpId.value,
+            appliedCount: results.filter(r => r.status !== 'absent').length,
+            pcdRevision,
+            results
+          };
+          await penConn.execute('INSERT INTO fb_pcd_ops(player_id, operation_id, result) VALUES (?,?,?)', [playerId, vOpId.scoped, JSON.stringify(summary)]);
+          await penConn.commit();
+          return {
+            status: 200,
+            pcdId: own.pcdId,
+            writeNs: [...writeNs],
+            deleteNs: [...deleteNs],
+            body: { status: 'applied', playerId, pcdId: own.pcdId, ...summary }
+          };
+        } catch (err) {
+          try { await penConn.rollback(); } catch {}
+          throw err;
+        } finally {
+          penConn.release();
+        }
+      });
+      if (outcome.auditQuotaNs) {
+        await auditEvent('custom_pcd_quota_exceeded', outcome.auditQuotaNs, { playerId, pcdId: outcome.pcdId || null, serverId: caller.serverId || null });
+      }
+      if (outcome.writeNs) {
+        for (const ns of outcome.writeNs) await auditEvent('custom_pcd_write', ns, { playerId, pcdId: outcome.pcdId, serverId: caller.serverId || null });
+      }
+      if (outcome.deleteNs) {
+        for (const ns of outcome.deleteNs) await auditEvent('custom_pcd_delete', ns, { playerId, pcdId: outcome.pcdId, serverId: caller.serverId || null });
+      }
+      return sendJson(res, outcome.status, outcome.body);
+    }
+
+    // D. DELETE /v1/chests/:playerId/custom/:namespace/:key
+    if (isDelete) {
+      const vNs = validateNamespace(decodedSegs[0]);
+      if (!vNs.ok) return sendJson(res, 400, { error: vNs.error, message: vNs.message });
+      const vKey = validateEntryKey(decodedSegs[1]);
+      if (!vKey.ok) return sendJson(res, 400, { error: vKey.error, message: vKey.message });
+      if (!isNamespaceAllowed(vNs.value, policy)) {
+        await auditEvent('custom_pcd_namespace_denied', vNs.value, { playerId, serverId: caller.serverId || null });
+        return sendJson(res, 403, { error: 'namespace_not_allowed', namespace: vNs.value });
+      }
+      const rl = customPcdRateLimiter.consume(sourceServer, playerId, vNs.value, 1);
+      if (!rl.allowed) {
+        return sendJson(res, 429, { error: 'rate_limited', namespace: vNs.value, retryAfterSeconds: rl.retryAfterSeconds }, { 'Retry-After': String(rl.retryAfterSeconds) });
+      }
+
+      const outcome = await runWithDeadlockRetry(async () => {
+        const penConn = await getPenConn();
+        try {
+          await penConn.beginTransaction();
+          const own = await ensurePlayerPcd(playerId, penConn);
+          const [pcdRows] = await penConn.execute('SELECT pcd_id, frozen FROM fb_pcds WHERE pcd_id=? FOR UPDATE', [own.pcdId]);
+          const [ppiRows] = await penConn.execute('SELECT frozen FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
+          if (ppiRows[0]?.frozen || pcdRows[0]?.frozen) {
+            await penConn.rollback();
+            return { status: 423, body: { error: 'pcd_or_ppi_frozen', message: 'Your PPI or PCD is currently frozen by an administrator.' } };
+          }
+          const [rows] = await penConn.execute(
+            'SELECT entry_id, frozen, delivery_mode, claim_token, claim_expires_ms FROM fb_pcd_custom_entries WHERE pcd_id=? AND namespace=? AND entry_key=? FOR UPDATE',
+            [own.pcdId, vNs.value, vKey.value]
+          );
+          if (!rows.length) {
+            await penConn.rollback();
+            return { status: 404, body: { error: 'custom_entry_not_found' } };
+          }
+          const row = rows[0];
+          if (row.frozen) {
+            await penConn.rollback();
+            return { status: 423, body: { error: 'entry_frozen' } };
+          }
+          if (row.delivery_mode === 'consume_once' && row.claim_token && Number(row.claim_expires_ms) > Date.now()) {
+            await penConn.rollback();
+            return { status: 409, body: { error: 'entry_claimed', expiresAt: Number(row.claim_expires_ms) } };
+          }
+          await penConn.execute('DELETE FROM fb_pcd_custom_entries WHERE entry_id=? AND pcd_id=?', [row.entry_id, own.pcdId]);
+          await penConn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [own.pcdId]);
+          await penConn.commit();
+          return {
+            status: 200,
+            audit: 'custom_pcd_delete',
+            pcdId: own.pcdId,
+            body: { status: 'deleted', entryId: row.entry_id, pcdId: own.pcdId, namespace: vNs.value, key: vKey.value }
+          };
+        } catch (err) {
+          try { await penConn.rollback(); } catch {}
+          throw err;
+        } finally {
+          penConn.release();
+        }
+      });
+      if (outcome.audit) {
+        await auditEvent(outcome.audit, vNs.value, { playerId, pcdId: outcome.pcdId, serverId: caller.serverId || null });
+      }
+      return sendJson(res, outcome.status, outcome.body);
+    }
+
+    // E. POST /v1/chests/:playerId/custom/:entryId/(claim|complete|release)
+    if (isClaimAction) {
+      const entryId = decodedSegs[0];
+      const action = decodedSegs[1];
+      if (!validUuid(entryId)) return sendJson(res, 400, { error: 'invalid_entry_id', message: 'entryId must be a valid UUID.' });
+      const parsed = await readCustomBody(MAX_SINGLE_BODY_BYTES);
+      if (!parsed.ok) return;
+      const b = parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body) ? parsed.body : {};
+
+      const outcome = await runWithDeadlockRetry(async () => {
+        const penConn = await getPenConn();
+        try {
+          await penConn.beginTransaction();
+          const own = await ensurePlayerPcd(playerId, penConn);
+          const [pcdRows] = await penConn.execute('SELECT pcd_id, frozen FROM fb_pcds WHERE pcd_id=? FOR UPDATE', [own.pcdId]);
+          const [ppiRows] = await penConn.execute('SELECT frozen FROM fb_ppi WHERE player_id=? LIMIT 1', [playerId]);
+          if (ppiRows[0]?.frozen || pcdRows[0]?.frozen) {
+            await penConn.rollback();
+            return { status: 423, body: { error: 'pcd_or_ppi_frozen', message: 'Your PPI or PCD is currently frozen by an administrator.' } };
+          }
+          const [rows] = await penConn.execute('SELECT * FROM fb_pcd_custom_entries WHERE pcd_id=? AND entry_id=? FOR UPDATE', [own.pcdId, entryId]);
+          if (!rows.length) {
+            await penConn.rollback();
+            return { status: 404, body: { error: 'custom_entry_not_found' } };
+          }
+          const entry = rows[0];
+          if (action !== 'release' && !isNamespaceAllowed(entry.namespace, policy)) {
+            await penConn.rollback();
+            return { status: 403, body: { error: 'namespace_not_allowed', namespace: entry.namespace } };
+          }
+          const rl = customPcdRateLimiter.consume(sourceServer, playerId, entry.namespace, 1);
+          if (!rl.allowed) {
+            await penConn.rollback();
+            return {
+              status: 429,
+              headers: { 'Retry-After': String(rl.retryAfterSeconds) },
+              body: { error: 'rate_limited', namespace: entry.namespace, retryAfterSeconds: rl.retryAfterSeconds }
+            };
+          }
+          if (entry.delivery_mode !== 'consume_once') {
+            await penConn.rollback();
+            return { status: 409, body: { error: 'not_consume_once' } };
+          }
+          if (entry.frozen) {
+            await penConn.rollback();
+            return { status: 423, body: { error: 'entry_frozen' } };
+          }
+          const now = Date.now();
+          if (action === 'claim') {
+            if (entry.claim_token && Number(entry.claim_expires_ms) > now) {
+              await penConn.rollback();
+              return { status: 409, body: { error: 'entry_claimed', expiresAt: Number(entry.claim_expires_ms) } };
+            }
+            const token = randomUUID();
+            const leaseMs = Number.isInteger(b.leaseMs) ? Math.max(3000, Math.min(b.leaseMs, 60000)) : 15000;
+            const expiry = now + leaseMs;
+            await penConn.execute(
+              'UPDATE fb_pcd_custom_entries SET claim_token=?, claim_owner=?, claim_expires_ms=? WHERE entry_id=? AND pcd_id=?',
+              [token, sourceServer, expiry, entryId, own.pcdId]
+            );
+            await penConn.commit();
+            return {
+              status: 200,
+              body: {
+                status: 'claimed',
+                pcdId: own.pcdId,
+                entryId,
+                namespace: entry.namespace,
+                key: entry.entry_key,
+                schemaVersion: Number(entry.schema_version),
+                revision: Number(entry.revision),
+                payload: parsePayloadJson(entry.payload_json),
+                claimToken: token,
+                expiresAt: expiry
+              }
+            };
+          }
+          if (typeof b.claimToken !== 'string' || !entry.claim_token || !safeTokenEqual(b.claimToken, String(entry.claim_token))) {
+            await penConn.rollback();
+            return { status: 409, body: { error: 'invalid_claim_token' } };
+          }
+          if (action === 'complete') {
+            if (!(Number(entry.claim_expires_ms) > now)) {
+              await penConn.rollback();
+              return { status: 409, body: { error: 'claim_expired' } };
+            }
+            await penConn.execute('DELETE FROM fb_pcd_custom_entries WHERE pcd_id=? AND entry_id=?', [own.pcdId, entryId]);
+            await penConn.execute('UPDATE fb_pcds SET revision=revision+1 WHERE pcd_id=?', [own.pcdId]);
+            await penConn.commit();
+            return {
+              status: 200,
+              audit: 'custom_pcd_delete',
+              auditNs: entry.namespace,
+              pcdId: own.pcdId,
+              body: { status: 'completed', pcdId: own.pcdId, entryId }
+            };
+          }
+          // release (allowed even when feature flag or policy is disabled)
+          await penConn.execute('UPDATE fb_pcd_custom_entries SET claim_token=NULL, claim_owner=NULL, claim_expires_ms=NULL WHERE pcd_id=? AND entry_id=?', [own.pcdId, entryId]);
+          await penConn.commit();
+          return { status: 200, body: { status: 'released', pcdId: own.pcdId, entryId } };
+        } catch (err) {
+          try { await penConn.rollback(); } catch {}
+          throw err;
+        } finally {
+          penConn.release();
+        }
+      });
+      if (outcome.audit) {
+        await auditEvent(outcome.audit, outcome.auditNs, { playerId, pcdId: outcome.pcdId, serverId: caller.serverId || null });
+      }
+      return sendJson(res, outcome.status, outcome.body, outcome.headers || null);
+    }
   }
 
   // PCD chest operations (routed through effective PCD!)
@@ -3426,6 +4219,7 @@ const adminOps = createAdminOps({
   getPortalFlowBlocked, setPortalFlowBlocked: v => { portalVersion++; return setSetting('portal_flow_blocked', v); },
   getEntityTransferPolicy, setEntityTransferPolicy,
   getExperimentalFeatures, setExperimentalFeatures,
+  getCustomPcdPolicy, setCustomPcdPolicy,
   tier0HardBlockedEntities: [...TIER0_HARD_BLOCKED_ENTITIES],
   bumpPortalVersion: () => { portalVersion++; },
   recalculatePortalPair,

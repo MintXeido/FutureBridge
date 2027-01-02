@@ -811,8 +811,9 @@ $lists = $sum['lists'] ?? ['allowlist'=>[],'blocklist'=>[]];
 $servers = $sum['servers'] ?? [];
 $adminProfile = $sum['adminProfile'] ?? [];
 $worldSync = $settings['worldSync'] ?? ['enabled'=>false,'weather'=>'clear','timeOfDay'=>1000,'gamerules'=>[]];
-$experimentalFeatures = $settings['experimentalFeatures'] ?? ['entityPortalSync'=>false];
+$experimentalFeatures = $settings['experimentalFeatures'] ?? ['entityPortalSync'=>false,'customPcdEntries'=>false];
 $entityPortalSyncEnabled = !empty($experimentalFeatures['entityPortalSync']);
+$customPcdEntriesEnabled = !empty($experimentalFeatures['customPcdEntries']);
 $pendingOpCount = (int)($sum['pendingOperatorRequests'] ?? 0);
 $updateSummary = $sum['updateSummary'] ?? ['updateAvailable'=>false,'latestTag'=>null,'status'=>'unchecked'];
 $updateAvailable = !empty($updateSummary['updateAvailable']);
@@ -1737,9 +1738,9 @@ docker compose --profile web --profile db-console up -d</div>
           <div class="card" id="experimental-features">
             <div class="card-header">
               <div class="card-title-wrap"><?= ico('bolt') ?><h2 class="card-title">Experimental Features (WIP)</h2></div>
-              <span class="badge <?= $entityPortalSyncEnabled ? 'badge-yellow' : 'badge-gray' ?>"><?= $entityPortalSyncEnabled ? 'ACTIVE WIP' : 'OFF' ?></span>
+              <span class="badge <?= ($entityPortalSyncEnabled || $customPcdEntriesEnabled) ? 'badge-yellow' : 'badge-gray' ?>"><?= ($entityPortalSyncEnabled || $customPcdEntriesEnabled) ? 'ACTIVE WIP' : 'OFF' ?></span>
             </div>
-            <div class="flash flash-warn" role="status">Work-in-progress toggles protect API and in-game stability. Disable immediately if any server exhibits instability; quarantined entities remain recoverable.</div>
+            <div class="flash flash-warn" role="status">Work-in-progress toggles protect API and in-game stability. Disable immediately if any server exhibits instability; quarantined entities and claimed entries remain recoverable.</div>
             <div class="policy-row">
               <div>
                 <div class="strong">Entity Portal Sync <span class="mono dim small">(FB122526-1226)</span></div>
@@ -1754,7 +1755,21 @@ docker compose --profile web --profile db-console up -d</div>
                 <button class="btn btn-sm <?= $entityPortalSyncEnabled ? 'btn-danger' : 'btn-primary' ?>" type="submit"><?= $entityPortalSyncEnabled ? 'ON — Disable' : 'OFF — Enable' ?></button>
               </form>
             </div>
-            <p class="dim small mt-1 mb-0">Configure policy, allowlists, and quarantine recovery in <a href="/dashboard?tab=portals">Portals</a>.</p>
+            <div class="policy-row">
+              <div>
+                <div class="strong">Custom PCD Chest Entries <span class="mono dim small">(FB122426-1131)</span></div>
+                <div class="dim small">Namespaced custom add-on PCD entries with dual-gate policy control. Fail-closed OFF by default.</div>
+              </div>
+              <form method="post" action="/dashboard" data-confirm-title="<?= $customPcdEntriesEnabled ? 'Disable Custom PCD Entries?' : 'Enable Experimental Custom PCD Entries?' ?>" data-confirm="<?= $customPcdEntriesEnabled ? 'Block custom PCD reads, writes, claims, and completes immediately? In-flight consume_once releases remain allowed.' : 'Enable WIP Custom PCD Chest Entries? Both this flag and the Custom PCD Policy must be enabled for traffic to flow.' ?>">
+                <input type="hidden" name="csrf_token" value="<?= h(csrf_token()) ?>">
+                <input type="hidden" name="return_tab" value="spi">
+                <input type="hidden" name="action" value="toggle_experimental_feature">
+                <input type="hidden" name="feature" value="customPcdEntries">
+                <input type="hidden" name="enabled" value="<?= $customPcdEntriesEnabled ? '0' : '1' ?>">
+                <button class="btn btn-sm <?= $customPcdEntriesEnabled ? 'btn-danger' : 'btn-primary' ?>" type="submit"><?= $customPcdEntriesEnabled ? 'ON — Disable' : 'OFF — Enable' ?></button>
+              </form>
+            </div>
+            <p class="dim small mt-1 mb-0">Configure entity transfer policy, allowlists, and quarantine recovery in <a href="/dashboard?tab=portals">Portals</a>.</p>
           </div>
         </div>
       </div>
