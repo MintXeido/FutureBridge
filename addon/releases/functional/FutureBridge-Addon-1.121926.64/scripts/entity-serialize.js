@@ -298,7 +298,9 @@ export function serializeEntityForTransfer(raw, { policy = {}, maxBytes = ENTITY
 
   const containerState = { leafItems: 0 };
   if (Array.isArray(raw.equipment) && raw.equipment.length > 0) {
-    entity.equipment = stripRawPlayerIdentifiers(raw.equipment.slice(0, 6));
+    const eqCheck = sanitizeContainerItems(raw.equipment.slice(0, 6), 1, containerState);
+    if (!eqCheck.ok) return eqCheck;
+    if (eqCheck.items.length > 0) entity.equipment = eqCheck.items;
   }
   const rawInv = raw.inventoryItems ?? raw.containerItems ?? raw.container;
   if (rawInv !== undefined && rawInv !== null) {
