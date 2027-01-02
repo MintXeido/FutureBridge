@@ -556,9 +556,8 @@ export function createCustomPcdBridge({
 
   function handleCustomSet(rawMessage) {
     if (!isFeatureEnabled()) return;
-    if (!ALLOW_OUT_OF_BAND_WRITES) {
-      // Out-of-band writes are disabled in v1; require an active fsync syncToken.
-    }
+    // Out-of-band writes are disabled in v1 (ALLOW_OUT_OF_BAND_WRITES = false);
+    // every write path below strictly requires an active fsync syncToken.
     const parsed = parseJsonSafe(rawMessage);
     if (!parsed.ok || !parsed.value || typeof parsed.value !== "object") return;
     const frame = parsed.value;
@@ -1047,6 +1046,7 @@ export function createCustomPcdBridge({
     if (!isEnrolled() || !session?.consented || !session?.playerId || session?.frozen) {
       return { active: false, reason: "ineligible_session" };
     }
+    if (visitorModeApplies(player)) return { active: false, reason: "visitor_mode" };
 
     const effectivePcdId = pcdId || session.ownPcdId || null;
     // Synchronously mint >=128-bit token while player entity is valid.
