@@ -4779,6 +4779,15 @@ async function drainModeBSpawnQueue() {
         // Owner went offline while queued — hold until owner returns (zero orphan/drop).
         return { ok: false, hold: true };
       }
+      if (!entry.ownerPlayerId && !isModeBEntityTransferEnabled(experimentalFeaturesCached, entityTransferPolicyCached)) {
+        // Re-check Mode B gate/policy before spawning unattended entries; release if downgraded.
+        await apiRequest('/v1/entities/release', HttpRequestMethod.Post, {
+          targetServerId: currentServerId(),
+          transferId: tid,
+          reason: "mode_b_gate_disabled"
+        }).catch(() => {});
+        return { ok: false, error: "mode_b_gate_disabled" };
+      }
       const exitPos = entry.portal
         ? findSafeEntityExit(dim, entry.portal, { typeId: payload.typeId })
         : { x: loc.x + 1, y: loc.y, z: loc.z + 1, safe: true };
@@ -4812,7 +4821,7 @@ async function drainModeBSpawnQueue() {
     }).catch(() => {});
   }
   for (const failedItem of result.failed) {
-    if (failedItem.error !== "no_safe_exit") {
+    if (failedItem.error !== "no_safe_exit" && failedItem.error !== "mode_b_gate_disabled") {
       await apiRequest('/v1/entities/quarantine', HttpRequestMethod.Post, {
         targetServerId: currentServerId(),
         transferId: failedItem.entry.transferId,
@@ -4918,8 +4927,33 @@ async function scanAndStageModeBEntities() {
         } catch {}
 
         if (isCompositeVehicleType(ent.typeId) || passengers.length > 0) {
-          const vehicleRaw = { id: ent.id, ...serializeEntityCompanion(ent, desc.isTamed) };
-          const passengersRaw = passengers.map(r => ({ id: r.id, ...serializeEntityCompanion(r, false) }));
+          const vehicleRaw = {
+            id: ent.id,
+            ...serializeEntityCompanion(ent, desc.isTamed),
+            isTamed: desc.isTamed,
+            isOwned: desc.isOwned,
+            ownerPlayerId: desc.ownerPlayerId
+          };
+          const passengersRaw = passengers.map(r => {
+            let rIsTamed = false;
+            let rOwnerPlayerId = null;
+            try {
+              const rTameable = r.getComponent("minecraft:tameable");
+              if (rTameable?.isTamed || rTameable?.tamedToPlayerId) {
+                rIsTamed = rTameable?.isTamed === true;
+                rOwnerPlayerId = rTameable?.tamedToPlayerId
+                  ? (playerById.get(rTameable.tamedToPlayerId) || "__offline_owner__")
+                  : null;
+              }
+            } catch {}
+            return {
+              id: r.id,
+              ...serializeEntityCompanion(r, rIsTamed),
+              isTamed: rIsTamed,
+              isOwned: rIsTamed || rOwnerPlayerId != null,
+              ownerPlayerId: rOwnerPlayerId
+            };
+          });
           const group = buildCompositeVehicleGroup(vehicleRaw, passengersRaw, {
             policy: entityTransferPolicyCached,
             maxBatch: maxBatch - stagedItems.length,
@@ -4938,7 +4972,11 @@ async function scanAndStageModeBEntities() {
           continue;
         }
 
-        const rawMeta = serializeEntityCompanion(ent, desc.isTamed);
+        if (desc.isTamed || desc.isOwned || desc.ownerPlayerId != null) {
+          modeBDwellTracker.forgetEntity(portalKey, desc.id);
+          continue;
+        }
+        const rawMeta = serializeEntityCompanion(ent, false);
         const ser = serializeEntityForTransfer(rawMeta, { policy: entityTransferPolicyCached });
         if (!ser.ok) {
           modeBDwellTracker.forgetEntity(portalKey, desc.id);
@@ -4971,31 +5009,46 @@ async function scanAndStageModeBEntities() {
       savePendingCommits();
 
       const removed = [];
-      try {
-        for (const ent of validEntities) {
+      const removedTransferIds = [];
+      const failedTransferIds = [];
+      for (let i = 0; i < validEntities.length; i++) {
+        const ent = validEntities[i];
+        const tid = transferIds[i];
+        try {
           if (ent && ent.isValid !== false) {
             ent.remove();
             removed.push(ent);
+            if (tid) removedTransferIds.push(tid);
             modeBDwellTracker.forgetEntity(portalKey, ent.id);
+          } else if (tid) {
+            failedTransferIds.push(tid);
           }
-        }
-      } catch (rmErr) {
-        console.warn(`[FutureBridge Entities] Mode B pre-commit remove error: ${rmErr}`);
-        if (removed.length === 0) {
-          entityPendingCommits.delete(opId);
-          savePendingCommits();
-          await apiRequest('/v1/entities/cancel', HttpRequestMethod.Post, {
-            sourceServerId: currentServerId(),
-            transferIds,
-            reason: "remove_failed_before_commit"
-          }).catch(() => {});
-          continue;
+        } catch (rmErr) {
+          console.warn(`[FutureBridge Entities] Mode B pre-commit remove error: ${rmErr}`);
+          if (tid) failedTransferIds.push(tid);
         }
       }
 
+      if (failedTransferIds.length > 0) {
+        await apiRequest('/v1/entities/cancel', HttpRequestMethod.Post, {
+          sourceServerId: currentServerId(),
+          transferIds: failedTransferIds,
+          reason: "remove_failed_before_commit"
+        }).catch(() => {});
+      }
+
+      if (removedTransferIds.length === 0) {
+        entityPendingCommits.delete(opId);
+        savePendingCommits();
+        continue;
+      }
+
+      entityPendingCommits.set(opId, removedTransferIds);
+      savePendingCommits();
+
       const commitResp = await apiRequest('/v1/entities/commit', HttpRequestMethod.Post, {
         sourceServerId: currentServerId(),
-        transferIds
+        transferIds: removedTransferIds
       });
       if (commitResp.status >= 200 && commitResp.status < 300) {
         entityPendingCommits.delete(opId);

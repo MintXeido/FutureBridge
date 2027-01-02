@@ -155,13 +155,12 @@ export function createModeBDwellTracker({ dwellMs = MODE_B_DWELL_MS } = {}) {
         continue;
       }
 
-      // Offline-owner pet hold policy: never orphan or auto-send owned pets while owner is offline.
-      if (ent.isTamed === true || ent.isOwned === true || (typeof ent.ownerPlayerId === "string" && ent.ownerPlayerId.trim())) {
-        const presence = evaluateOwnerPresence(ent, onlinePlayerIds);
-        if (presence.action !== "allow_owned") {
-          dwellStart.delete(key);
-          continue;
-        }
+      // Unattended Mode B policy: exclude ALL tamed/owned entities (even when owner is online).
+      // Owned pets must only transfer via Mode A accompanied transfer.
+      const hasOwnerId = typeof ent.ownerPlayerId === "string" && ent.ownerPlayerId.trim().length > 0;
+      if (ent.isTamed === true || ent.isOwned === true || ent.tamed === true || hasOwnerId) {
+        dwellStart.delete(key);
+        continue;
       }
 
       presentKeys.add(key);
@@ -364,6 +363,15 @@ export function buildCompositeVehicleGroup(
     const pType = typeof p.typeId === "string" ? p.typeId.trim().toLowerCase() : "";
     if (pType === "minecraft:player") {
       return { ok: false, error: "player_passenger_present", message: "Cannot transfer vehicle with player passenger in unattended mode." };
+    }
+    const pHasOwnerId = typeof p.ownerPlayerId === "string" && p.ownerPlayerId.trim().length > 0;
+    if (p.isTamed === true || p.isOwned === true || p.tamed === true || pHasOwnerId) {
+      return {
+        ok: false,
+        error: "tamed_passenger_held",
+        reason: "tamed_passenger_held",
+        message: "Cannot transfer vehicle with tamed or owned passenger in unattended mode."
+      };
     }
     if (p.id && seenIds.has(p.id)) continue;
     if (p.id) seenIds.add(p.id);

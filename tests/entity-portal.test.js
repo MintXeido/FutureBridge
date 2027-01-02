@@ -297,7 +297,10 @@ test('Stage 5 Mode B: fail-closed gate, 3.0s dwell scanner, Tier-0/denylist, and
     { id: 't0', typeId: 'minecraft:wither', location: inside },
     { id: 'v1', typeId: 'minecraft:villager_v2', location: inside },
     { id: 'out1', typeId: 'minecraft:cow', location: outside },
-    { id: 'pet-off', typeId: 'minecraft:wolf', location: inside, isTamed: true, ownerPlayerId: 'owner-offline' }
+    { id: 'pet-off', typeId: 'minecraft:wolf', location: inside, isTamed: true, ownerPlayerId: 'owner-offline' },
+    { id: 'pet-on', typeId: 'minecraft:wolf', location: inside, isTamed: true, isOwned: true, ownerPlayerId: 'owner-online' },
+    { id: 'pet-owner-only', typeId: 'minecraft:cat', location: inside, ownerPlayerId: 'owner-online' },
+    { id: 'pet-tamed-no-owner', typeId: 'minecraft:parrot', location: inside, isTamed: true, ownerPlayerId: null }
   ];
 
   // Gate OFF: entityPortalSync false
@@ -317,19 +320,23 @@ test('Stage 5 Mode B: fail-closed gate, 3.0s dwell scanner, Tier-0/denylist, and
   // Gate ON at t=1000: starts dwell tracking, returns empty (under-dwell)
   const expOn = { entityPortalSync: true };
   const polOn = { enabled: true, mode: 'all_allowed', maxBatchSize: 5 };
-  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, { nowMs: 1000, experimentalFeatures: expOn, policy: polOn }), []);
+  const onlineOwners = new Set(['owner-online']);
+  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, { nowMs: 1000, experimentalFeatures: expOn, policy: polOn, onlinePlayerIds: onlineOwners }), []);
 
   // At t=3999 (2999ms): still under dwell
-  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, { nowMs: 3999, experimentalFeatures: expOn, policy: polOn }), []);
+  assert.deepEqual(tracker.updateAndGetReady(mobs, portal, { nowMs: 3999, experimentalFeatures: expOn, policy: polOn, onlinePlayerIds: onlineOwners }), []);
 
-  // At t=4000 (3000ms): eligible, Tier-0/villager/offline-pet excluded, capped at maxBatch=5
-  const ready = tracker.updateAndGetReady(mobs, portal, { nowMs: 4000, experimentalFeatures: expOn, policy: polOn });
+  // At t=4000 (3000ms): eligible, Tier-0/villager/ALL tamed+owned pets (even online) excluded, capped at maxBatch=5
+  const ready = tracker.updateAndGetReady(mobs, portal, { nowMs: 4000, experimentalFeatures: expOn, policy: polOn, onlinePlayerIds: onlineOwners });
   assert.equal(ready.length, 5);
   const readyIds = ready.map(r => r.id);
   assert.ok(!readyIds.includes('t0'));
   assert.ok(!readyIds.includes('v1'));
   assert.ok(!readyIds.includes('out1'));
   assert.ok(!readyIds.includes('pet-off'));
+  assert.ok(!readyIds.includes('pet-on'));
+  assert.ok(!readyIds.includes('pet-owner-only'));
+  assert.ok(!readyIds.includes('pet-tamed-no-owner'));
 });
 
 test('Stage 5 Mode B: hybrid queue-until-loaded holds unloaded chunks, spawns loaded, bounds FIFO and TTL', async () => {
@@ -444,4 +451,27 @@ test('Stage 5 Mode B: composite vehicle passenger handling and offline-owner pet
   assert.equal(mod.evaluateOwnerPresence({ ownerPlayerId: 'player-a' }, online).action, 'allow_owned');
   assert.equal(mod.evaluateOwnerPresence({ ownerPlayerId: 'player-b' }, online).action, 'hold_offline_owner');
   assert.equal(mod.evaluateOwnerPresence({ ownerPlayerId: null }, online).action, 'allow_unattended');
+
+  // Cycle 1 security fix: composite vehicle carrying any tamed/owned passenger is atomically rejected
+  for (const petRider of [
+    { id: 'pet-1', typeId: 'minecraft:wolf', isTamed: true, isOwned: true, ownerPlayerId: 'player-a' },
+    { id: 'pet-2', typeId: 'minecraft:cat', isTamed: true, ownerPlayerId: null },
+    { id: 'pet-3', typeId: 'minecraft:parrot', isOwned: true },
+    { id: 'pet-4', typeId: 'minecraft:wolf', ownerPlayerId: 'player-b' }
+  ]) {
+    const heldGroup = mod.buildCompositeVehicleGroup(
+      { id: 'boat-pet', typeId: 'minecraft:boat' },
+      [{ id: 'wild-1', typeId: 'minecraft:sheep' }, petRider],
+      { policy: { mode: 'all_allowed' } }
+    );
+    assert.equal(heldGroup.ok, false, `Expected vehicle with ${petRider.id} to be rejected`);
+    assert.equal(heldGroup.error, 'tamed_passenger_held');
+    assert.equal(heldGroup.reason, 'tamed_passenger_held');
+  }
+
+  // Verify main.js passenger tameable inspection and Low hardening invariants
+  const mainJs = fs.readFileSync(path.join(ADDON_SCRIPTS, 'main.js'), 'utf8');
+  assert.ok(mainJs.includes('const rTameable = r.getComponent("minecraft:tameable");'), 'Must inspect minecraft:tameable on vehicle passengers');
+  assert.ok(mainJs.includes('reason: "mode_b_gate_disabled"'), 'drainModeBSpawnQueue must release unattended entries when Mode B gate is downgraded');
+  assert.ok(mainJs.includes('removedTransferIds'), 'scanAndStageModeBEntities must commit only transferIds whose ent.remove() succeeded');
 });
